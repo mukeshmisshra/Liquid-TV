@@ -131,6 +131,9 @@ def find_tv():
                 break
             for addr in _dnssd_addresses():  # macOS sees the TV even when adb's own mDNS does not
                 _adb("connect", addr, timeout=10)
+                # The announced TLS port can be stale after Wi-Fi reconnects; the TV also keeps
+                # classic adb on 5555, which works once this Mac is authorised.
+                _adb("connect", addr.rsplit(":", 1)[0] + ":5555", timeout=10)
             tvs = _online_tvs()
             if tvs:
                 break
