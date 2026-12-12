@@ -392,7 +392,6 @@ object TvGuardianAgent {
             append("- Poster Cache: $cacheFiles files (${cacheBytes / 1024}KB), $staleFiles stale >${staleDays}d\n")
             append("- Network: $netInfo, wifiSleepPolicy=$wifiSleep\n")
             append("- AdBlock DNS: ${adBlock.label}, AnimationScale=$animScale\n")
-            append("- YouTube Ad Monitor: ActiveAdNow=${RemoteButtonService.isYouTubeAdActiveRecently()}, AutoSkippedCount=${RemoteButtonService.youtubeAdsAutoSkipped}\n")
             append("- LocationMode=$locationMode, CachedCity=${city.ifBlank { "none" }}\n")
             append("- ScreenOffTimeout=${timeoutMs / 60000}min, Volume=$volPct% (muted=$muted)\n")
             if (subAlert.isNotBlank()) {

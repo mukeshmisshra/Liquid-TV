@@ -2271,7 +2271,6 @@ class MainActivity : android.app.Activity() {
     private fun showAdBlockSheet() {
         val active = AdBlockController.currentProfile(this)
         val liveSuffix = lastAdBlockResult?.let { " • ${it.blockedCount}/${it.totalTested} Blocked" } ?: ""
-        val skippedNote = if (RemoteButtonService.youtubeAdsAutoSkipped > 0) " • ${RemoteButtonService.youtubeAdsAutoSkipped} YT Skip" else ""
         val actions = listOf(
             "${if (active == AdBlockProfile.HAGEZI_PRO_PLUS) "✓ " else ""}🛡  HaGeZi Pro++ (Recommended • TV Safe)" to {
                 applyAdBlockProfile(AdBlockProfile.HAGEZI_PRO_PLUS)
@@ -2285,16 +2284,13 @@ class MainActivity : android.app.Activity() {
             "🔍  Verify Live Ad-Block Test Now" to {
                 runLiveAdBlockCheck(openSheet = true)
             },
-            "⚡  YouTube Ad-Skip & SmartTube Guard: Active" to {
-                showAdBlockSheet()
-            },
             "${if (active == AdBlockProfile.OFF) "✓ " else ""}⏸  Pause AdBlock (Automatic DNS)" to {
                 applyAdBlockProfile(AdBlockProfile.OFF)
             },
             "✕  Close" to {}
         )
         showGlassActionSheet(
-            heading = "TV AdBlock Shield  •  ${active.label}$liveSuffix$skippedNote",
+            heading = "TV AdBlock Shield  •  ${active.label}$liveSuffix",
             accent = if (active == AdBlockProfile.OFF) LiquidTheme.ACCENT_GOLD else LiquidTheme.ACCENT_GREEN,
             returnFocus = adBlockPill,
             actions = actions

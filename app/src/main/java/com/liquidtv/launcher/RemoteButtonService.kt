@@ -169,66 +169,6 @@ class RemoteButtonService : AccessibilityService() {
             openGeminiVoice()
             return
         }
-        if (pkg == YOUTUBE_TV_PKG) {
-            tryAutoSkipYouTubeAd()
-        }
-    }
-
-    private fun tryAutoSkipYouTubeAd() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastSkipScanAtMs < 300L || now - lastSkipClickAtMs < 1500L) return
-        lastSkipScanAtMs = now
-        if (AdBlockController.currentProfile(this) == AdBlockProfile.OFF) return
-
-        val root = rootInActiveWindow ?: return
-        val hasAdBadge = hasTextMatching(root, listOf("Sponsored", "Ad •", "Ad ·", "विज्ञापन"))
-        val skipNode = findYouTubeSkipNode(root, hasAdBadge)
-        if (hasAdBadge || skipNode != null) {
-            lastAdSeenAtMs = SystemClock.elapsedRealtime()
-        }
-        if (skipNode == null) return
-        var target: AccessibilityNodeInfo? = skipNode
-        while (target != null && !target.isClickable) {
-            target = target.parent
-        }
-        val clickTarget = target ?: skipNode
-        clickTarget.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        if (clickTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            lastSkipClickAtMs = now
-            youtubeAdsAutoSkipped++
-            Log.i("LiquidTV_AdSkip", "Auto-skipped YouTube TV ad (total=$youtubeAdsAutoSkipped)")
-        }
-    }
-
-    private fun findYouTubeSkipNode(node: AccessibilityNodeInfo?, hasAdBadge: Boolean): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val resId = node.viewIdResourceName.orEmpty().lowercase()
-        val txt = node.text?.toString()?.trim().orEmpty()
-        val desc = node.contentDescription?.toString()?.trim().orEmpty()
-        val isSkipById = resId.contains("skip_ad")
-        val isExplicitSkip = SKIP_AD_EXACT.any { txt.equals(it, ignoreCase = true) || desc.equals(it, ignoreCase = true) }
-        val isContextualSkip = hasAdBadge && (txt.equals("Skip", ignoreCase = true) || desc.equals("Skip", ignoreCase = true))
-        if (isSkipById || isExplicitSkip || isContextualSkip) {
-            return node
-        }
-        for (i in 0 until node.childCount) {
-            val found = findYouTubeSkipNode(node.getChild(i), hasAdBadge)
-            if (found != null) return found
-        }
-        return null
-    }
-
-    private fun hasTextMatching(node: AccessibilityNodeInfo?, needles: List<String>, depth: Int = 0): Boolean {
-        if (node == null || depth > 8) return false
-        val txt = node.text?.toString().orEmpty()
-        val desc = node.contentDescription?.toString().orEmpty()
-        if (needles.any { txt.contains(it, ignoreCase = true) || desc.contains(it, ignoreCase = true) }) {
-            return true
-        }
-        for (i in 0 until node.childCount) {
-            if (hasTextMatching(node.getChild(i), needles, depth + 1)) return true
-        }
-        return false
     }
 
     override fun onInterrupt() = Unit
@@ -399,7 +339,6 @@ class RemoteButtonService : AccessibilityService() {
     companion object {
         const val ACTION_OPEN_GEMINI = "com.liquidtv.launcher.ACTION_OPEN_GEMINI"
         private const val KATNISS_PKG = "com.google.android.katniss"
-        private const val YOUTUBE_TV_PKG = "com.google.android.youtube.tv"
         private const val MTK_GOOGLE_SEARCH_KEYCODE = 261
         private const val MIC_LONG_PRESS_MS = 600L
         const val ACTION_SHOW_PICTURE_MODE = "com.liquidtv.launcher.SHOW_PICTURE_MODE"
@@ -410,26 +349,6 @@ class RemoteButtonService : AccessibilityService() {
             svc.showPictureModeOverlay()
             return true
         }
-        private val SKIP_AD_EXACT = listOf("Skip ad", "Skip ads", "विज्ञापन छोड़ें", "स्किप करें")
-
-        @Volatile
-        var youtubeAdsAutoSkipped: Int = 0
-            private set
-
-        @Volatile
-        private var lastAdSeenAtMs: Long = 0L
-
-        fun isYouTubeAdActiveRecently(windowMs: Long = 15_000L): Boolean {
-            val seen = lastAdSeenAtMs
-            return seen > 0L && (SystemClock.elapsedRealtime() - seen) <= windowMs
-        }
-
-        @Volatile
-        private var lastSkipScanAtMs: Long = 0L
-
-        @Volatile
-        private var lastSkipClickAtMs: Long = 0L
-
         @Volatile
         private var lastGeminiLaunchAtMs: Long = 0L
 
