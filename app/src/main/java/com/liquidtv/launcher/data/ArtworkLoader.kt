@@ -1,0 +1,186 @@
+package com.liquidtv.launcher.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+class ArtworkLoader(context: Context) {
+    private val cacheDir = File(context.cacheDir, "posters_v2").apply { mkdirs() }
+    private val memoryCache = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    fun trimForBackground() {
+        memoryCache.trimToSize(1024 * 1024)
+    }
+
+    suspend fun loadArtwork(item: MediaItem, widthPx: Int = 360, heightPx: Int = 220): Bitmap? =
+        withContext(Dispatchers.IO) {
+            val cacheKey = "${item.id}_${widthPx}x${heightPx}"
+            memoryCache.get(cacheKey)?.let { return@withContext it }
+
+            val diskFile = File(cacheDir, "${item.id}.jpg")
+            if (diskFile.exists() && diskFile.length() > 1024) {
+                decodeSampledFile(diskFile.absolutePath, widthPx, heightPx)?.let { bmp ->
+                    memoryCache.put(cacheKey, bmp)
+                    return@withContext bmp
+                }
+            }
+
+            val urlStr = item.posterUrl?.takeIf { it.isNotBlank() } ?: fetchArtworkUrl(item) ?: return@withContext null
+            val bytes = downloadBytes(urlStr) ?: return@withContext null
+            try {
+                diskFile.writeBytes(bytes)
+            } catch (_: Exception) {
+            }
+
+            decodeSampled(bytes, widthPx, heightPx)?.also { bmp ->
+                memoryCache.put(cacheKey, bmp)
+            }
+        }
+
+    private fun fetchArtworkUrl(item: MediaItem): String? {
+        val encoded = URLEncoder.encode(item.artworkTerm, "UTF-8")
+        // Use TVMaze for shows, iTunes Search for movies (no API key required)
+        if (!item.isMovie) {
+            try {
+                val json = downloadText("https://api.tvmaze.com/singlesearch/shows?q=$encoded")
+                if (json != null) {
+                    val obj = JSONObject(json)
+                    val img = obj.optJSONObject("image")
+                    val url = img?.optString("medium")?.takeIf { it.isNotBlank() }
+                        ?: img?.optString("original")?.takeIf { it.isNotBlank() }
+                    if (url != null) return url
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        for (country in listOf("IN", "US")) {
+            try {
+                val entity = if (item.isMovie) "movie" else "tvSeason"
+                val json = downloadText(
+                    "https://itunes.apple.com/search?term=$encoded&country=$country&entity=$entity&limit=3"
+                )
+                if (json != null) {
+                    val results: JSONArray = JSONObject(json).optJSONArray("results") ?: continue
+                    for (i in 0 until results.length()) {
+                        val obj = results.getJSONObject(i)
+                        val art = obj.optString("artworkUrl100")
+                        if (art.isNotBlank()) {
+                            return art.replace("100x100bb", "480x480bb")
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        // Prefer native 16:9 trailer frame when item has a known YouTube trailer and iTunes/TVMaze missed
+        item.trailerVideoId?.takeIf { it.isNotBlank() }?.let { vid ->
+            return "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+        }
+
+        // Wikipedia REST summary poster fallback for remaining movies & shows
+        val wikiSlugBase = item.artworkTerm.trim().replace(" ", "_")
+        val wikiSlugs = if (item.isMovie) {
+            listOf("${wikiSlugBase}_(film)", wikiSlugBase)
+        } else {
+            listOf("${wikiSlugBase}_(TV_series)", wikiSlugBase)
+        }
+        for (slug in wikiSlugs) {
+            try {
+                val encSlug = URLEncoder.encode(slug, "UTF-8").replace("+", "_")
+                val json = downloadText("https://en.wikipedia.org/api/rest_v1/page/summary/$encSlug") ?: continue
+                val obj = JSONObject(json)
+                val thumb = obj.optJSONObject("thumbnail")?.optString("source")
+                    ?: obj.optJSONObject("originalimage")?.optString("source")
+                if (!thumb.isNullOrBlank()) return thumb
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun downloadText(urlStr: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4500
+                readTimeout = 4500
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "LiquidTV/1.0 (https://liquidtv.local)")
+            }
+            if (conn.responseCode == 200) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun downloadBytes(urlStr: String): ByteArray? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "LiquidTV/1.0 (https://liquidtv.local)")
+            }
+            if (conn.responseCode == 200) {
+                conn.inputStream.use { it.readBytes() }
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun decodeSampledFile(path: String, reqW: Int, reqH: Int): Bitmap? {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, opts)
+            var inSample = 1
+            while (opts.outHeight / (inSample * 2) >= reqH && opts.outWidth / (inSample * 2) >= reqW) {
+                inSample *= 2
+            }
+            val finalOpts = BitmapFactory.Options().apply {
+                inSampleSize = inSample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeFile(path, finalOpts)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decodeSampled(bytes: ByteArray, reqW: Int, reqH: Int): Bitmap? {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            var inSample = 1
+            while (opts.outHeight / (inSample * 2) >= reqH && opts.outWidth / (inSample * 2) >= reqW) {
+                inSample *= 2
+            }
+            val finalOpts = BitmapFactory.Options().apply {
+                inSampleSize = inSample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, finalOpts)
+        } catch (_: Exception) {
+            null
+        }
+    }
+}

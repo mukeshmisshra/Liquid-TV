@@ -1,0 +1,600 @@
+package com.liquidtv.launcher.data
+
+import android.Manifest
+import android.app.ActivityManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
+import android.os.StatFs
+import android.provider.Settings
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.liquidtv.launcher.RemoteButtonService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Autonomous AI TV Guardian Agent powered by Google Gemini API.
+ * Watches Wi-Fi / validated Internet connectivity, boots, and periodic intervals,
+ * collects full live TV diagnostics, consults Gemini AI to decide optimization actions,
+ * and executes safe system/RAM/cache/AdBlock/display/audio refinements autonomously.
+ */
+object TvGuardianAgent {
+
+    private const val TAG = "LiquidTV_Agent"
+    private const val MIN_AUTO_INTERVAL_MS = 15 * 60_000L
+
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var callback: ConnectivityManager.NetworkCallback? = null
+    private var periodicJob: Job? = null
+
+    @Volatile
+    private var lastAutoRunAtMs: Long = 0L
+
+    @Volatile
+    private var lastNetworkKey: String = ""
+
+    @Volatile
+    private var cachedApps: List<AppEntry> = emptyList()
+
+    @Volatile
+    private var cachedAppsAtMs: Long = 0L
+
+    private const val APPS_CACHE_MS = 6 * 60 * 60_000L
+
+    /**
+     * Installed-app list for background cycles. Loading every app with its banner/icon is
+     * expensive on a 1GB TV, so reuse the last list for a few hours instead of reloading it
+     * (previously via runBlocking) on every cycle.
+     */
+    private suspend fun cachedAppsOrLoad(appRepo: AppRepository): List<AppEntry> {
+        val now = System.currentTimeMillis()
+        if (cachedApps.isNotEmpty() && now - cachedAppsAtMs < APPS_CACHE_MS) return cachedApps
+        // Skip heavy banner/icon drawables in background cycles to save RAM on 1GB TVs
+        val loaded = try { appRepo.loadApps(includeDrawables = false) } catch (_: Exception) { emptyList() }
+        if (loaded.isNotEmpty()) {
+            cachedApps = loaded
+            cachedAppsAtMs = now
+        }
+        return loaded.ifEmpty { cachedApps }
+    }
+
+    fun registerPersistent(context: Context) {
+        val appCtx = context.applicationContext
+        val prefs = PrefsManager(appCtx)
+        val catalog = CatalogRepository()
+        val artwork = ArtworkLoader(appCtx)
+        val appRepo = AppRepository(appCtx, prefs)
+        register(appCtx, catalog, artwork, appRepo, prefs) { cachedApps }
+        scope.launch { cachedAppsOrLoad(appRepo) }
+    }
+
+    fun register(
+        context: Context,
+        catalog: CatalogRepository,
+        artworkLoader: ArtworkLoader,
+        appRepo: AppRepository,
+        prefs: PrefsManager,
+        appsProvider: () -> List<AppEntry>
+    ) {
+        val appCtx = context.applicationContext
+        val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        if (callback == null) {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                .build()
+
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    maybeRunAuto(appCtx, catalog, artworkLoader, appRepo, prefs, appsProvider, network.toString())
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                        maybeRunAuto(appCtx, catalog, artworkLoader, appRepo, prefs, appsProvider, network.toString())
+                    }
+                }
+            }
+            callback = cb
+            try {
+                cm.registerNetworkCallback(req, cb)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not register NetworkCallback: ${e.message}")
+            }
+        }
+
+        if (periodicJob == null) {
+            periodicJob = scope.launch {
+                while (isActive) {
+                    delay(MIN_AUTO_INTERVAL_MS)
+                    if (isInternetValidated(appCtx)) {
+                        maybeRunAuto(appCtx, catalog, artworkLoader, appRepo, prefs, appsProvider, lastNetworkKey)
+                    }
+                }
+            }
+        }
+    }
+
+    fun unregister(context: Context) {
+        if (RemoteButtonService.isBound()) return
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        callback?.let {
+            try {
+                cm?.unregisterNetworkCallback(it)
+            } catch (_: Exception) {
+            }
+        }
+        callback = null
+        periodicJob?.cancel()
+        periodicJob = null
+    }
+
+    /** Starts a boot/update cycle in the agent's own scope and returns its Job without blocking. */
+    fun launchFromBootOrBroadcast(context: Context): Job {
+        val appCtx = context.applicationContext
+        return scope.launch {
+            if (!isInternetValidated(appCtx)) return@launch
+            val now = System.currentTimeMillis()
+            val minWait = if (DataSaver.isMetered(appCtx)) DataSaver.METERED_AGENT_INTERVAL_MS else 60_000L
+            if (now - lastAutoRunAtMs < minWait) return@launch
+            lastAutoRunAtMs = now
+            val prefs = PrefsManager(appCtx)
+            val catalog = CatalogRepository()
+            val artwork = ArtworkLoader(appCtx)
+            val appRepo = AppRepository(appCtx, prefs)
+            val apps = cachedAppsOrLoad(appRepo)
+            runOptimizationCycle(appCtx, catalog, artwork, appRepo, prefs, apps)
+        }
+    }
+
+    private fun currentAvailMb(context: Context): Long {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return -1
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        return mi.availMem / (1024L * 1024L)
+    }
+
+    private fun isScreenOn(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return true
+        return pm.isInteractive
+    }
+
+    private fun isInternetValidated(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun maybeRunAuto(
+        context: Context,
+        catalog: CatalogRepository,
+        artworkLoader: ArtworkLoader,
+        appRepo: AppRepository,
+        prefs: PrefsManager,
+        appsProvider: () -> List<AppEntry>,
+        networkKey: String = ""
+    ) {
+        val now = System.currentTimeMillis()
+        val isNewNetwork = networkKey.isNotBlank() && networkKey != lastNetworkKey
+        val minWait = when {
+            // Phone hotspot / metered link: every cycle downloads catalog, wallpaper and Gemini
+            // calls, so space cycles out even when the hotspot reconnects as a "new" network.
+            DataSaver.isMetered(context) -> DataSaver.METERED_AGENT_INTERVAL_MS
+            isNewNetwork -> 30_000L
+            else -> MIN_AUTO_INTERVAL_MS
+        }
+        if (now - lastAutoRunAtMs < minWait) return
+        lastAutoRunAtMs = now
+        if (networkKey.isNotBlank()) lastNetworkKey = networkKey
+        scope.launch {
+            runOptimizationCycle(context, catalog, artworkLoader, appRepo, prefs, appsProvider())
+        }
+    }
+
+    suspend fun runOptimizationCycle(
+        context: Context,
+        catalog: CatalogRepository,
+        artworkLoader: ArtworkLoader,
+        appRepo: AppRepository,
+        prefs: PrefsManager,
+        apps: List<AppEntry>
+    ): String {
+        val executed = mutableListOf<String>()
+        try {
+            val diag = collectDiagnostics(context, catalog, prefs, apps.size)
+            val apiKey = prefs.getGeminiApiKey()
+            var geminiSummary: String? = null
+            var plannedActions = emptySet<String>()
+
+            if (apiKey.isNotBlank() && isInternetValidated(context)) {
+                catalog.prewarmNetworkAndLocation(context)
+                val reflection = AgentBrain.needsReflection(context)
+                val rawPlan = catalog.planTvGuardianActions(
+                    apiKey,
+                    diag.reportText,
+                    prefs.getLastAgentSummary(),
+                    prefs.getAgentMemory(),
+                    AgentNotebook.formatForAiPrompt(context),
+                    brainPromptText = AgentBrain.formatForAiPrompt(context) + "\n" + AgentTeam.promptFor(context, "Jarvis"),
+                    reflection = reflection
+                )
+                if (!rawPlan.isNullOrBlank()) {
+                    val afterNotes = AgentNotebook.applyAiDirectives(
+                        context,
+                        rawPlan,
+                        agentIndex = 1,
+                        authorLabel = "Jarvis"
+                    )
+                    val afterLearning = AgentTeam.applyMessages(
+                        context,
+                        AgentBrain.applyAiLearning(context, afterNotes, "Jarvis", wasReflection = reflection),
+                        "Jarvis"
+                    )
+                    val parsed = parseAgentPlan(afterLearning)
+                    plannedActions = parsed.first
+                    geminiSummary = parsed.second
+                }
+            }
+
+            // Merge Gemini AI decisions with essential baseline protections so TV stays optimal
+            val effectiveActions = buildEffectiveActions(context, plannedActions, diag)
+            executeActions(context, effectiveActions, diag, catalog, artworkLoader, appRepo, prefs, apps, executed)
+
+            val stamp = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+            val ramAfter = currentAvailMb(context)
+            AgentBrain.recordCycle(context, "Jarvis", diag.availMb, ramAfter, executed, isScreenOn(context))
+            val measuredLine = "नतीजा: फ्री RAM ${diag.availMb}MB से ${ramAfter}MB।"
+            val guardianSummary = geminiSummary?.takeIf { it.isNotBlank() }?.let { "$it $measuredLine" }
+                ?: if (executed.isNotEmpty()) {
+                    "Jarvis ($stamp): ${executed.joinToString(", ")}."
+                } else {
+                    "Jarvis ($stamp): System healthy (${diag.availMb}MB free)."
+                }
+
+            AgentNotebook.recordDone(context, "Optimized TV (${executed.take(3).joinToString(", ")})", author = "Jarvis")
+            // Tell Friday exactly what Jarvis just did, before her turn starts.
+            AgentTeam.recordTurn(context, "Jarvis", executed, guardianSummary)
+            // Friday hunts bugs every cycle; offline she still applies the safe fixes.
+            val curatorSummary = TvContentOptimizerAgent.runPartnerCycle(
+                context, catalog, artworkLoader, prefs, guardianSummary, online = isInternetValidated(context)
+            )
+            val combinedSummary = if (curatorSummary.isNotBlank()) {
+                "$guardianSummary $curatorSummary"
+            } else {
+                guardianSummary
+            }
+            prefs.setLastAgentRunMs(System.currentTimeMillis())
+            prefs.setLastAgentSummary(combinedSummary)
+            prefs.appendAgentMemory("$stamp | ram=${diag.availMb}MB | aiActions=$plannedActions | exec=${executed.take(4).joinToString()}")
+            Log.i(TAG, "Dual AI Cycle complete | aiActions=$plannedActions | executed=$executed | summary=$combinedSummary")
+            return combinedSummary
+        } catch (e: Exception) {
+            Log.w(TAG, "Optimization cycle warning: ${e.message}")
+            return "TV optimization check completed."
+        }
+    }
+
+    private data class TvDiagnostics(
+        val availMb: Long,
+        val totalMb: Long,
+        val lowMemory: Boolean,
+        val freeStorageGb: Double,
+        val totalStorageGb: Double,
+        val cacheFiles: Int,
+        val staleCacheFiles: Int,
+        val animScale: Float,
+        val adBlockProfile: AdBlockProfile,
+        val locationMode: Int,
+        val screenTimeoutMs: Int,
+        val wifiSleepPolicy: Int,
+        val musicVolumePct: Int,
+        val isMuted: Boolean,
+        val accessibilityBound: Boolean,
+        val reportText: String
+    )
+
+    private fun collectDiagnostics(
+        context: Context,
+        catalog: CatalogRepository,
+        prefs: PrefsManager,
+        installedAppsCount: Int
+    ): TvDiagnostics {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mi)
+        val availMb = mi.availMem / (1024L * 1024L)
+        val totalMb = (mi.totalMem / (1024L * 1024L)).coerceAtLeast(1L)
+
+        var freeGb = 0.0
+        var totalGb = 0.0
+        try {
+            val stat = StatFs(context.filesDir.absolutePath)
+            freeGb = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
+            totalGb = stat.totalBytes / (1024.0 * 1024.0 * 1024.0)
+        } catch (_: Exception) {
+        }
+
+        val cacheDir = File(context.cacheDir, "posters_v2")
+        val staleDays = AgentBrain.policy(context, AgentBrain.Tunable.STALE_CACHE_DAYS)
+        val cutoff = System.currentTimeMillis() - staleDays * 24L * 60 * 60_000L
+        var cacheFiles = 0
+        var staleFiles = 0
+        var cacheBytes = 0L
+        cacheDir.listFiles()?.forEach { f ->
+            if (f.isFile) {
+                cacheFiles++
+                cacheBytes += f.length()
+                if (f.lastModified() < cutoff) staleFiles++
+            }
+        }
+
+        val cr = context.contentResolver
+        val animScale = try { Settings.Global.getFloat(cr, Settings.Global.WINDOW_ANIMATION_SCALE, 1f) } catch (_: Exception) { 1f }
+        val adBlock = AdBlockController.currentProfile(context)
+        val locationMode = try { Settings.Secure.getInt(cr, "location_mode", 0) } catch (_: Exception) { 0 }
+        val timeoutMs = try { Settings.System.getInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, 1200000) } catch (_: Exception) { 1200000 }
+        @Suppress("DEPRECATION")
+        val wifiSleep = try { Settings.Global.getInt(cr, Settings.Global.WIFI_SLEEP_POLICY, 2) } catch (_: Exception) { 2 }
+
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val curVol = audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 5
+        val maxVol = (audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+        val volPct = (curVol * 100) / maxVol
+        val muted = audio?.isStreamMute(AudioManager.STREAM_MUSIC) ?: false
+
+        var netInfo = "unknown"
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            val hasWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val hasEth = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val linkMbps = wm?.connectionInfo?.linkSpeed ?: -1
+            netInfo = when {
+                hasEth -> "Ethernet (validated=${isInternetValidated(context)})"
+                hasWifi -> "Wi-Fi ${if (linkMbps > 0) "${linkMbps}Mbps" else ""} (validated=${isInternetValidated(context)})"
+                else -> "Network (validated=${isInternetValidated(context)})"
+            }
+        } catch (_: Exception) {
+        }
+
+        val a11yBound = RemoteButtonService.isBound()
+        val canWriteSettings = Settings.System.canWrite(context)
+        val canOverlay = Settings.canDrawOverlays(context)
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val hasLoc = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val city = catalog.getCachedCityName().orEmpty()
+        val rawSubAlert = SubscriptionTracker.expiringSoonAlert(prefs).orEmpty()
+        // Mention the same subscription alert to the user at most once a day.
+        val subAlert = if (rawSubAlert.isNotBlank() && AgentBrain.shouldMentionAlert(context, "sub:$rawSubAlert")) rawSubAlert else ""
+
+        val report = buildString {
+            append("- RAM: ${availMb}MB free / ${totalMb}MB total (lowMemory=${mi.lowMemory})\n")
+            append("- Storage: ${String.format(Locale.US, "%.2f", freeGb)}GB free / ${String.format(Locale.US, "%.2f", totalGb)}GB total\n")
+            append("- Poster Cache: $cacheFiles files (${cacheBytes / 1024}KB), $staleFiles stale >${staleDays}d\n")
+            append("- Network: $netInfo, wifiSleepPolicy=$wifiSleep\n")
+            append("- AdBlock DNS: ${adBlock.label}, AnimationScale=$animScale\n")
+            append("- YouTube Ad Monitor: ActiveAdNow=${RemoteButtonService.isYouTubeAdActiveRecently()}, AutoSkippedCount=${RemoteButtonService.youtubeAdsAutoSkipped}\n")
+            append("- LocationMode=$locationMode, CachedCity=${city.ifBlank { "none" }}\n")
+            append("- ScreenOffTimeout=${timeoutMs / 60000}min, Volume=$volPct% (muted=$muted)\n")
+            if (subAlert.isNotBlank()) {
+                append("- Subscriptions Alert (tell the user): $subAlert\n")
+            } else if (rawSubAlert.isNotBlank()) {
+                append("- Subscriptions: already reminded the user today, do NOT mention it again\n")
+            }
+            append("- ScreenOn=${isScreenOn(context)}, Hour=${java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)}, Uptime=${android.os.SystemClock.elapsedRealtime() / 3_600_000L}h\n")
+            append("- Controls: WriteSettings=$canWriteSettings, Overlay=$canOverlay, Mic=$hasMic, Loc=$hasLoc, AccessibilityBound=$a11yBound, InstalledApps=$installedAppsCount")
+        }
+
+        return TvDiagnostics(
+            availMb = availMb,
+            totalMb = totalMb,
+            lowMemory = mi.lowMemory,
+            freeStorageGb = freeGb,
+            totalStorageGb = totalGb,
+            cacheFiles = cacheFiles,
+            staleCacheFiles = staleFiles,
+            animScale = animScale,
+            adBlockProfile = adBlock,
+            locationMode = locationMode,
+            screenTimeoutMs = timeoutMs,
+            wifiSleepPolicy = wifiSleep,
+            musicVolumePct = volPct,
+            isMuted = muted,
+            accessibilityBound = a11yBound,
+            reportText = report
+        )
+    }
+
+    private fun parseAgentPlan(rawText: String): Pair<Set<String>, String> {
+        val tagRegex = Regex("\\[AGENT_ACTIONS:\\s*([^\\]]+)\\]", RegexOption.IGNORE_CASE)
+        val match = tagRegex.find(rawText)
+        val actions = match?.groupValues?.getOrNull(1)
+            ?.split(",")
+            ?.map { it.trim().uppercase(Locale.US) }
+            ?.filter { it.isNotBlank() && it != "NONE" }
+            ?.toSet()
+            ?: emptySet()
+        val cleanText = rawText.replace(tagRegex, "").trim()
+        return actions to cleanText
+    }
+
+    private fun buildEffectiveActions(context: Context, planned: Set<String>, diag: TvDiagnostics): Set<String> {
+        val out = planned.toMutableSet()
+        out.add("ENABLE_ADBLOCK")
+        val animatorScale = try { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) } catch (_: Exception) { 1f }
+        if (diag.animScale > 0.25f || animatorScale < 0.2f || animatorScale > 0.55f) out.add("SET_ANIM_SNAPPY")
+        if (diag.staleCacheFiles > 0) out.add("SWEEP_STALE_CACHE")
+        val trimBelow = AgentBrain.policy(context, AgentBrain.Tunable.RAM_TRIM_THRESHOLD_MB)
+        if (diag.availMb < trimBelow || diag.lowMemory) out.add("TRIM_RAM_SOFT")
+        out.add("SYNC_LOCATION_WEATHER")
+        if (diag.wifiSleepPolicy != 2) out.add("KEEP_WIFI_AWAKE")
+        return out
+    }
+
+    private suspend fun executeActions(
+        context: Context,
+        actions: Set<String>,
+        diag: TvDiagnostics,
+        catalog: CatalogRepository,
+        artworkLoader: ArtworkLoader,
+        appRepo: AppRepository,
+        prefs: PrefsManager,
+        apps: List<AppEntry>,
+        executed: MutableList<String>
+    ) {
+        val cr = context.contentResolver
+        // Keep A/B automatic Android TV OS OTA updates permanently disabled across Wi-Fi and mobile data
+        try {
+            Settings.Global.putInt(cr, "ota_disable_automatic_update", 1)
+        } catch (_: Exception) {
+        }
+
+        if ("ENABLE_ADBLOCK" in actions) {
+            AdBlockController.ensureActiveIfPreferred(context, prefs)
+            executed.add("AdBlock: ${AdBlockController.currentProfile(context).label}")
+        }
+
+        if ("SET_ANIM_TURBO" in actions) {
+            try {
+                Settings.Global.putFloat(cr, Settings.Global.WINDOW_ANIMATION_SCALE, 0.25f)
+                Settings.Global.putFloat(cr, Settings.Global.TRANSITION_ANIMATION_SCALE, 0.25f)
+                // Keep animator duration >= 0.5f so focus pops, pill slides, and Genie animations stay fluid
+                Settings.Global.putFloat(cr, Settings.Global.ANIMATOR_DURATION_SCALE, 0.5f)
+                executed.add("Snappy 0.25x window / 0.5x focus animations")
+            } catch (_: Exception) {
+            }
+        } else if ("SET_ANIM_SNAPPY" in actions) {
+            try {
+                Settings.Global.putFloat(cr, Settings.Global.WINDOW_ANIMATION_SCALE, 0.25f)
+                Settings.Global.putFloat(cr, Settings.Global.TRANSITION_ANIMATION_SCALE, 0.25f)
+                Settings.Global.putFloat(cr, Settings.Global.ANIMATOR_DURATION_SCALE, 0.5f)
+                executed.add("0.25x smooth animations")
+            } catch (_: Exception) {
+            }
+        }
+
+        if ("SWEEP_STALE_CACHE" in actions) {
+            val cacheDir = File(context.cacheDir, "posters_v2")
+            var swept = 0
+            val staleDays = AgentBrain.policy(context, AgentBrain.Tunable.STALE_CACHE_DAYS)
+            val cutoff = System.currentTimeMillis() - staleDays * 24L * 60 * 60_000L
+            cacheDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() < cutoff && f.delete()) {
+                    swept++
+                }
+            }
+            AgentBrain.recordAction(context, "SWEEP_STALE_CACHE", swept > 0)
+            if (swept > 0) executed.add("Cleaned $swept old cache files")
+        }
+
+        if ("TRIM_RAM_SOFT" in actions) {
+            val beforeTrim = currentAvailMb(context)
+            artworkLoader.trimForBackground()
+            val afterArtwork = currentAvailMb(context)
+            AgentBrain.recordAction(context, "TRIM_ARTWORK_MEMORY", true, beforeTrim, afterArtwork)
+            // Killing background apps makes Netflix/YouTube cold-start next time; the Brain stops
+            // doing it once measurements show it frees too little RAM on this TV.
+            if (apps.isNotEmpty() && AgentBrain.isKillBackgroundWorthIt(context)) {
+                appRepo.killBackgroundProcesses(apps)
+                kotlinx.coroutines.delay(1500)
+                val afterKill = currentAvailMb(context)
+                AgentBrain.recordAction(context, "KILL_BACKGROUND_APPS", true, afterArtwork, afterKill)
+            }
+            val afterMb = currentAvailMb(context)
+            executed.add("RAM tuned (${beforeTrim}->${afterMb}MB free)")
+        } else {
+            executed.add("${diag.availMb}MB RAM free")
+        }
+
+        if ("KEEP_WIFI_AWAKE" in actions) {
+            if (WifiAutoReconnectManager.enforceAutoJoinSettings(context)) {
+                executed.add("Wi-Fi auto-reconnect & always-on active")
+            }
+        }
+
+        if ("COMFORT_SLEEP_TIMEOUT" in actions && diag.screenTimeoutMs < 1_200_000) {
+            try {
+                Settings.System.putInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, 1_800_000)
+                executed.add("Screen timeout 30m")
+            } catch (_: Exception) {
+            }
+        }
+
+        if ("PROTECT_VOLUME_SAFE" in actions && diag.musicVolumePct > 92) {
+            try {
+                val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val maxVol = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
+                audio?.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol * 0.75f).toInt().coerceAtLeast(1), 0)
+                executed.add("Volume balanced safely")
+            } catch (_: Exception) {
+            }
+        }
+
+        if ("SYNC_LOCATION_WEATHER" in actions) {
+            try {
+                Settings.Secure.putInt(cr, "location_mode", 3)
+            } catch (_: Exception) {
+            }
+            GoogleWallpaperController.ensureSystemBackdropActive(context)
+            catalog.prewarmNetworkAndLocation(context)
+            catalog.refreshLiveCatalog(context)
+            catalog.getCachedCityName()?.takeIf { it.isNotBlank() }?.let { city ->
+                executed.add("City synced: $city")
+            }
+        }
+
+        if ("WEB_SYNC_TECH" in actions && isInternetValidated(context)) {
+            val briefing = catalog.researchLiveTrendingShowsAndMovies(context)
+            if (briefing.isNotBlank()) {
+                executed.add("Live trending & web intel synced")
+            }
+        }
+    }
+
+    /**
+     * Lets Jarvis & Friday search Google News & Live Web for currently trending TV shows,
+     * movies, and web series, store them in Shared Agent Notebook, and refresh daily suggestions.
+     */
+    suspend fun fetchTeamLiveWebIntel(
+        context: Context,
+        catalog: CatalogRepository,
+        query: String = ""
+    ): String {
+        if (!isInternetValidated(context)) {
+            return "Internet offline hai; network aate hi Jarvis aur Friday live jankari le lenge."
+        }
+        val intel = if (query.isBlank()) {
+            catalog.researchLiveTrendingShowsAndMovies(context)
+        } else {
+            catalog.fetchAgentWebBriefing(query).also {
+                if (it.isNotBlank()) AgentNotebook.setWebIntel(context, it, author = "Jarvis & Friday")
+            }
+        }
+        return if (intel.isNotBlank()) {
+            DailyPicks.refreshIfNeeded(context, catalog, PrefsManager(context), force = true)
+            AgentNotebook.recordDone(context, "Live Trending Shows/Movies searched: ${intel.take(85)}", author = "Jarvis & Friday")
+            intel
+        } else {
+            "Live Web Search connected hai; abhi naya result nahi mila."
+        }
+    }
+}

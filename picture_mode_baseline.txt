@@ -1,0 +1,8 @@
+Picture-mode values read from the TV on 2026-12-11 (before any tuning) — backup for Reset.
+cols: backlight brightness contrast saturation hue sharpness color_temp gamma blue_light film_mode mjc dnr mpeg_nr aisr local_contrast adaptive_luma flesh_tone blue_stretch maxvivid low_bluelight noise_reduction game_mode color_space auto_color
+Movie(9)   100 50 50 50 0 0  3 2 0 0 0 0 0 3 0 0 0 0 0 0 0 0 2 0
+Sport(2)   100 50 60 60 0 14 2 2 0 0 2 2 2 3 2 2 0 0 0 0 0 0 1 0
+Vivid(3)   100 50 80 55 0 12 2 2 0 0 2 2 2 3 3 3 0 1 2 0 0 0 1 0
+Standard(7)100 50 50 50 0 10 2 2 0 0 2 2 2 3 2 2 0 0 0 0 0 0 1 0
+Game(10)   100 50 40 60 0 5  2 2 0 0 2 0 0 3 1 1 0 0 0 0 0 0 1 0
+Energy(11)  60 50 50 50 0 12 2 2 0 0 2 2 2 3 2 2 0 0 0 0 0 0 1 0

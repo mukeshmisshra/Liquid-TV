@@ -1,0 +1,413 @@
+package com.liquidtv.launcher.ui
+
+import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
+import com.liquidtv.launcher.data.AppEntry
+import com.liquidtv.launcher.data.ArtworkLoader
+import com.liquidtv.launcher.data.CatalogRepository
+import com.liquidtv.launcher.data.MediaItem
+import com.liquidtv.launcher.data.PlatformAccess
+import com.liquidtv.launcher.data.DailyPicks
+import com.liquidtv.launcher.data.PrefsManager
+import com.liquidtv.launcher.data.SubscriptionTracker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+class MediaCardAdapter(
+    private val scope: CoroutineScope,
+    private val catalog: CatalogRepository,
+    private val artworkLoader: ArtworkLoader,
+    private val onFocusItem: (MediaItem) -> Unit,
+    private val onClickItem: (MediaItem, View) -> Unit,
+    private val onLongClickItem: ((MediaItem) -> Unit)? = null
+) : RecyclerView.Adapter<MediaCardAdapter.Holder>() {
+
+    private var items: List<MediaItem> = emptyList()
+
+    fun submit(list: List<MediaItem>) {
+        if (items.size == list.size && items.indices.all { items[it].id == list[it].id }) {
+            items = list
+            return
+        }
+        items = list
+        notifyDataSetChanged()
+    }
+
+    override fun getItemCount(): Int = items.size
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val ctx = parent.context
+        val cardW = LiquidTheme.dp(ctx, 204f)
+        val cardH = LiquidTheme.dp(ctx, 128f)
+
+        val container = FrameLayout(ctx).apply {
+            layoutParams = RecyclerView.LayoutParams(cardW, cardH).apply {
+                marginEnd = LiquidTheme.dp(ctx, 14f)
+            }
+            isFocusable = true
+            isClickable = true
+            isLongClickable = true
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, LiquidTheme.dpF(ctx, 18f))
+                }
+            }
+        }
+
+        val image = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        container.addView(image, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        val scrim = View(ctx).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x0A000000, 0xE0020408.toInt())
+            )
+        }
+        container.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        val sheen = LiquidSheenView(ctx)
+        container.addView(sheen, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        val badgeRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val pad = LiquidTheme.dp(ctx, 10f)
+            setPadding(pad, pad, pad, 0)
+        }
+        val platformPill = TextView(ctx).apply {
+            textSize = 9.5f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
+        }
+        val matchText = TextView(ctx).apply {
+            textSize = 9.5f
+            setTextColor(0xFF34D399.toInt())
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
+            background = LiquidTheme.solidPill(ctx, 0xAA06281E.toInt(), 8f)
+        }
+        badgeRow.addView(platformPill)
+        badgeRow.addView(matchText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = LiquidTheme.dp(ctx, 6f)
+        })
+        container.addView(badgeRow, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+
+        val bottomCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = LiquidTheme.dp(ctx, 11f)
+            setPadding(pad, 0, pad, pad)
+        }
+        val title = TextView(ctx).apply {
+            textSize = 13.5f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val sub = TextView(ctx).apply {
+            textSize = 10.5f
+            setTextColor(0xFFCBD5E1.toInt())
+            maxLines = 1
+        }
+        bottomCol.addView(title)
+        bottomCol.addView(sub)
+        container.addView(bottomCol, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+
+        val borderOverlay = View(ctx).apply {
+            isDuplicateParentStateEnabled = true
+        }
+        container.addView(borderOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        LiquidTheme.applyNewYorkTree(container)
+        return Holder(container, image, sheen, platformPill, matchText, title, sub, borderOverlay)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) {
+        val item = items[position]
+        val ctx = holder.container.context
+        holder.boundId = item.id
+        val expired = PlatformAccess.isExpired(item.platform)
+        holder.platformPill.text = if (expired) "${item.platform.displayName.uppercase()} • EXPIRED" else item.platform.displayName.uppercase()
+        holder.platformPill.background = LiquidTheme.solidPill(ctx, if (expired) 0xE6475569.toInt() else item.platform.badgeColor, 8f)
+        holder.matchText.text = "${catalog.computeMatchPercent(item)}%"
+        holder.matchText.visibility = if (expired) View.GONE else View.VISIBLE
+        holder.container.alpha = if (expired) 0.72f else 1f
+        holder.title.text = item.title
+        val normalSub = "${item.year} • ★ ${item.rating} • ${item.tags.firstOrNull() ?: ""}"
+        val reason = DailyPicks.reasonFor(item.id)
+        holder.sub.text = normalSub
+
+        val fallback = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(item.accentColor, item.secondaryColor)
+        )
+        holder.image.setImageDrawable(fallback)
+
+        holder.artJob?.cancel()
+        holder.artJob = scope.launch {
+            val bmp = artworkLoader.loadArtwork(item, 320, 200)
+            if (bmp != null && holder.boundId == item.id) {
+                holder.image.setImageBitmap(bmp)
+            }
+        }
+
+        val normalStroke = if (LiquidTheme.isJetBlack) 0x36FFFFFF else 0x3894A3B8
+        val activeAccent = if (LiquidTheme.preset == ThemePreset.JET_BLACK) item.accentColor else LiquidTheme.FOCUS_PRIMARY
+        holder.borderOverlay.background = LiquidTheme.focusStateBackground(
+            LiquidTheme.focusBorderDrawable(ctx, 18f, false, activeAccent, normalStroke),
+            LiquidTheme.focusBorderDrawable(ctx, 18f, true, activeAccent, normalStroke)
+        )
+
+        val updateFocus = { focused: Boolean ->
+            holder.container.alpha = when {
+                focused -> if (expired) 0.96f else 1f
+                expired -> 0.72f
+                else -> 1f
+            }
+            LiquidTheme.applyFocusSpring(holder.container, focused, 1.13f, 6f)
+            if (focused) holder.sheen.triggerSweep() else holder.sheen.clearSweep()
+            // Gemini's reason replaces the meta line while the card is focused.
+            holder.sub.text = if (focused && !reason.isNullOrBlank()) "✦ $reason" else normalSub
+        }
+        updateFocus(holder.container.hasFocus())
+
+        holder.container.setOnFocusChangeListener { _, hasFocus ->
+            updateFocus(hasFocus)
+            if (hasFocus) onFocusItem(item)
+        }
+        holder.container.setOnClickListener { onClickItem(item, holder.container) }
+        holder.container.setOnLongClickListener {
+            onLongClickItem?.invoke(item)
+            onLongClickItem != null
+        }
+    }
+
+    override fun onViewRecycled(holder: Holder) {
+        holder.artJob?.cancel()
+        super.onViewRecycled(holder)
+    }
+
+    class Holder(
+        val container: FrameLayout,
+        val image: ImageView,
+        val sheen: LiquidSheenView,
+        val platformPill: TextView,
+        val matchText: TextView,
+        val title: TextView,
+        val sub: TextView,
+        val borderOverlay: View
+    ) : RecyclerView.ViewHolder(container) {
+        var boundId: String = ""
+        var artJob: Job? = null
+    }
+}
+
+class AppTileAdapter(
+    private val compactDock: Boolean,
+    private val prefs: PrefsManager? = null,
+    private val onFocusApp: ((AppEntry) -> Unit)? = null,
+    private val onClickApp: (AppEntry, View) -> Unit,
+    private val onLongClickApp: (AppEntry) -> Unit
+) : RecyclerView.Adapter<AppTileAdapter.Holder>() {
+
+    private var apps: List<AppEntry> = emptyList()
+    private var uninstallMode: Boolean = false
+
+    fun submit(list: List<AppEntry>, uninstallMode: Boolean = false) {
+        if (this.uninstallMode == uninstallMode &&
+            apps.size == list.size &&
+            apps.indices.all { apps[it].packageName == list[it].packageName && apps[it].isFavorite == list[it].isFavorite }
+        ) {
+            apps = list
+            return
+        }
+        apps = list
+        this.uninstallMode = uninstallMode
+        notifyDataSetChanged()
+    }
+
+    override fun getItemCount(): Int = apps.size
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+        val ctx = parent.context
+        val w = LiquidTheme.dp(ctx, if (compactDock) 144f else 166f)
+        val h = LiquidTheme.dp(ctx, if (compactDock) 81f else 94f)
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = RecyclerView.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = LiquidTheme.dp(ctx, 12f)
+                bottomMargin = LiquidTheme.dp(ctx, if (compactDock) 0f else 16f)
+            }
+        }
+
+        val card = FrameLayout(ctx).apply {
+            isFocusable = true
+            isClickable = true
+            isLongClickable = true
+            background = LiquidTheme.glassDrawable(ctx, 16f, false)
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, LiquidTheme.dpF(ctx, 16f))
+                }
+            }
+        }
+        val image = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        card.addView(image, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val glareGuard = View(ctx).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x16FFFFFF, 0x0A000000, 0x2E000000)
+            )
+        }
+        card.addView(glareGuard, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val sheen = LiquidSheenView(ctx)
+        card.addView(sheen, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val uninstallBadge = TextView(ctx).apply {
+            text = "✕"
+            textSize = 10f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = LiquidTheme.solidPill(ctx, 0xE6E11D48.toInt(), 9f)
+            setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
+            visibility = View.GONE
+        }
+        card.addView(uninstallBadge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+            topMargin = LiquidTheme.dp(ctx, 7f)
+            marginEnd = LiquidTheme.dp(ctx, 7f)
+        })
+        val expiryBadge = TextView(ctx).apply {
+            textSize = 9.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(LiquidTheme.dp(ctx, 6f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 6f), LiquidTheme.dp(ctx, 2f))
+            visibility = View.GONE
+        }
+        card.addView(expiryBadge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+            bottomMargin = LiquidTheme.dp(ctx, 6f)
+            marginEnd = LiquidTheme.dp(ctx, 6f)
+        })
+        val focusRing = View(ctx).apply {
+            isDuplicateParentStateEnabled = true
+        }
+        card.addView(focusRing, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        root.addView(card, LinearLayout.LayoutParams(w, h))
+
+        val label = TextView(ctx).apply {
+            textSize = 12f
+            setTextColor(LiquidTheme.TEXT_SECONDARY)
+            letterSpacing = 0.01f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        root.addView(label, LinearLayout.LayoutParams(w, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = LiquidTheme.dp(ctx, 6f)
+        })
+
+        return Holder(root, card, image, sheen, uninstallBadge, expiryBadge, focusRing, glareGuard, label)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) {
+        val app = apps[position]
+        val ctx = holder.card.context
+        holder.label.text = if (app.isFavorite && !compactDock && !uninstallMode) "★ ${app.label}" else app.label
+        holder.uninstallBadge.visibility = if (uninstallMode) View.VISIBLE else View.GONE
+        val badgeInfo = if (!uninstallMode) SubscriptionTracker.getBadgeForApp(prefs, app) else null
+        if (badgeInfo != null) {
+            holder.expiryBadge.text = badgeInfo.first
+            holder.expiryBadge.background = LiquidTheme.solidPill(ctx, badgeInfo.second, 8f)
+            holder.expiryBadge.visibility = View.VISIBLE
+        } else {
+            holder.expiryBadge.visibility = View.GONE
+        }
+
+        if (app.banner != null) {
+            holder.image.scaleType = ImageView.ScaleType.CENTER_CROP
+            holder.image.setPadding(0, 0, 0, 0)
+            holder.image.setImageDrawable(app.banner)
+        } else {
+            holder.image.scaleType = ImageView.ScaleType.FIT_CENTER
+            val p = LiquidTheme.dp(ctx, 13f)
+            holder.image.setPadding(p, p, p, p)
+            holder.image.setImageDrawable(app.icon)
+        }
+        holder.glareGuard.visibility = View.VISIBLE
+
+        val clashingTile = app.packageName in brightSoftTiles || app.banner == null
+        val normalStroke = if (LiquidTheme.isJetBlack) 0x2EFFFFFF else 0x4464748B
+        val activeAccent = if (uninstallMode) LiquidTheme.ACCENT_ROSE else LiquidTheme.FOCUS_PRIMARY
+        holder.focusRing.background = LiquidTheme.focusStateBackground(
+            LiquidTheme.focusBorderDrawable(ctx, 16f, false, activeAccent, normalStroke),
+            LiquidTheme.focusBorderDrawable(ctx, 16f, true, activeAccent, normalStroke)
+        )
+        val applyRing = { hasFocus: Boolean ->
+            holder.glareGuard.alpha = when {
+                hasFocus -> 0.04f
+                clashingTile && LiquidTheme.isJetBlack -> 0.85f
+                clashingTile -> 0.45f
+                else -> 0.30f
+            }
+            holder.label.setTextColor(
+                if (hasFocus) activeAccent else LiquidTheme.TEXT_SECONDARY
+            )
+            LiquidTheme.applyFocusSpring(holder.root, hasFocus, 1.14f, 5f)
+            if (hasFocus) holder.sheen.triggerSweep() else holder.sheen.clearSweep()
+        }
+        applyRing(holder.card.hasFocus())
+
+        holder.card.setOnFocusChangeListener { _, hasFocus ->
+            applyRing(hasFocus)
+            if (hasFocus) onFocusApp?.invoke(app)
+        }
+        holder.card.setOnClickListener { onClickApp(app, holder.card) }
+        holder.card.setOnLongClickListener {
+            onLongClickApp(app)
+            true
+        }
+    }
+
+    class Holder(
+        val root: LinearLayout,
+        val card: FrameLayout,
+        val image: ImageView,
+        val sheen: LiquidSheenView,
+        val uninstallBadge: TextView,
+        val expiryBadge: TextView,
+        val focusRing: View,
+        val glareGuard: View,
+        val label: TextView
+    ) : RecyclerView.ViewHolder(root)
+
+    companion object {
+        private val brightSoftTiles = setOf(
+            "com.gi.vpn",
+            "org.smarttube.beta",
+            "com.netflix.ninja",
+            "com.android.vending",
+            "org.localsend.localsend_app",
+            "com.mediatek.wwtv.tvcenter"
+        )
+    }
+}

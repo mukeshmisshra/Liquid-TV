@@ -1,0 +1,177 @@
+package com.liquidtv.launcher
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+
+/**
+ * Auto picture mode: picks the picture mode from what is on screen.
+ *
+ * Signals: the foreground app (from the accessibility service) and the title of what is playing
+ * (from media sessions, via [MediaWatchService]).
+ *
+ * Decision order:
+ *  1. Live sport in the title (cricket, IPL, "IND vs AUS", match, football…) → Sport, in any app.
+ *  2. The mode you last picked yourself in this app (per-app memory).
+ *  3. Games → Game.  Movie/series apps (Netflix, Prime, Hotstar, SonyLIV, VLC…) → Movie.
+ *     YouTube: trailer / movie / episode in the title → Movie.
+ *  4. Otherwise your home default (the mode you picked on the launcher; Vivid at first).
+ *
+ * It only switches when the decision changes (new app or new title), never while the popup is
+ * open, and a pick made in the popup is remembered for that app.
+ */
+object AutoPictureMode {
+
+    private const val PREFS = "auto_picture_mode"
+    private const val HOME = "home"
+
+    private val MOVIE_APPS = setOf(
+        "com.netflix.ninja", "com.amazon.amazonvideo.livingroom", "in.startv.hotstar", "com.sonyliv",
+        "app.netmirror.newtv", "org.videolan.vlc", "com.graymatrix.did", "com.jio.media.ondemand",
+        "com.disney.disneyplus", "com.mxtech.videoplayer.television"
+    )
+    private val YOUTUBE_APPS = setOf("com.google.android.youtube.tv", "org.smarttube.beta", "org.smarttube.stable")
+    private val GAME_APPS = setOf("com.google.android.play.games")
+
+    /** Not "content": overlays, keyboards, system UI. Ignored for foreground-app tracking. */
+    private val IGNORED = setOf(
+        "com.android.systemui", "android", "com.google.android.inputmethod.latin",
+        "com.google.android.tvrecommendations", "com.google.android.katniss"
+    )
+
+    private val SPORT_WORDS = listOf(
+        "cricket", "ipl", " vs ", " v ", "match", "t20", "odi", "test match", "world cup", "live score",
+        "football", "fifa", "premier league", "kabaddi", "hockey", "tennis", "badminton", "wwe", "ufc",
+        "formula 1", "f1 ", "grand prix", "olympic", "sports", "highlights", "क्रिकेट", "मैच"
+    )
+    private val MOVIE_WORDS = listOf("trailer", "movie", "film", "episode", "season", "full movie", "web series", "teaser")
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var foregroundPkg: String? = null
+    private var mediaPkg: String? = null
+    private var mediaTitle: String? = null
+    private var lastDecisionKey: String? = null
+    var popupOpen = false
+
+    private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun isEnabled(c: Context) = prefs(c).getBoolean("enabled", true)
+
+    fun setEnabled(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean("enabled", on).apply()
+        lastDecisionKey = null
+        if (on) schedule(c)
+    }
+
+    fun onForegroundApp(c: Context, pkg: String?, className: String?) {
+        if (pkg.isNullOrBlank() || pkg in IGNORED) return
+        val key = if (pkg == c.packageName) {
+            // Only the launcher's own home screen counts; our overlays/dialogs are ignored.
+            if (className?.contains("MainActivity") == true) HOME else return
+        } else pkg
+        if (key == foregroundPkg) return
+        foregroundPkg = key
+        schedule(c)
+    }
+
+    fun onMedia(c: Context, pkg: String?, title: String?, playing: Boolean) {
+        val t = if (playing) title else null
+        if (pkg == mediaPkg && t == mediaTitle) return
+        mediaPkg = pkg
+        mediaTitle = t
+        schedule(c)
+    }
+
+    private fun currentTitle(app: String) =
+        if (mediaPkg == app) mediaTitle?.lowercase()?.let { " $it " } else null
+
+    private fun isSport(title: String?) = title != null && SPORT_WORDS.any { title.contains(it) }
+
+    /**
+     * Remember a mode the user picked in the popup. Picked while sport is playing → used for all
+     * sport from now on; otherwise → for the app on screen (or as the home default).
+     * The pick is also marked as the current decision, so auto never flips it back right away.
+     */
+    fun rememberUserPick(c: Context, mode: Int): String {
+        val app = foregroundPkg ?: HOME
+        val title = currentTitle(app)
+        val sport = app != HOME && isSport(title)
+        prefs(c).edit().putInt(if (sport) "pick_sport" else "pick_$app", mode).apply()
+        lastDecisionKey = "$app|$title|$mode"
+        return when {
+            sport -> "sport"
+            app == HOME -> "home"
+            else -> appLabel(c, app)
+        }
+    }
+
+    /** Forget the remembered pick for one app (test hook / reset). */
+    fun forgetPick(c: Context, app: String) {
+        prefs(c).edit().remove("pick_$app").apply()
+        lastDecisionKey = null
+    }
+
+    fun appLabel(c: Context, pkg: String): String = try {
+        val pm = c.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    } catch (_: Exception) {
+        pkg
+    }
+
+    private fun schedule(c: Context) {
+        val app = c.applicationContext
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed({ evaluate(app) }, 1800L)
+    }
+
+    private fun evaluate(c: Context) {
+        if (!isEnabled(c)) return
+        if (popupOpen) {
+            schedule(c)
+            return
+        }
+        val app = foregroundPkg ?: return
+        // The title only counts when it belongs to the app on screen.
+        val title = currentTitle(app)
+        val decision = decide(c, app, title)
+        val key = "$app|$title|$decision"
+        if (key == lastDecisionKey) return
+        lastDecisionKey = key
+        val current = PictureTuning.currentMode(c)
+        if (decision == current) return
+        try {
+            Settings.Global.putInt(c.contentResolver, "picture_mode", decision)
+            // RemoteButtonService's picture_mode observer applies the tuning for the new mode.
+        } catch (_: Exception) {
+        }
+    }
+
+    fun decide(c: Context, app: String, title: String?): Int {
+        val p = prefs(c)
+        if (isSport(title)) return p.getInt("pick_sport", PictureTuning.SPORT)
+        if (p.contains("pick_$app")) return p.getInt("pick_$app", PictureTuning.STANDARD)
+        if (app in GAME_APPS || isGame(c, app)) return PictureTuning.GAME
+        if (app in MOVIE_APPS) return PictureTuning.MOVIE
+        if (app in YOUTUBE_APPS && title != null && MOVIE_WORDS.any { title.contains(it) }) return PictureTuning.MOVIE
+        return homeDefault(c)
+    }
+
+    private fun homeDefault(c: Context): Int {
+        val p = prefs(c)
+        if (!p.contains("pick_$HOME")) {
+            // First run: keep whatever the user had (Vivid on this TV) as the everyday default.
+            val cur = PictureTuning.currentMode(c)
+            p.edit().putInt("pick_$HOME", if (cur >= 0) cur else PictureTuning.STANDARD).apply()
+        }
+        return p.getInt("pick_$HOME", PictureTuning.STANDARD)
+    }
+
+    private fun isGame(c: Context, pkg: String): Boolean = try {
+        val ai = c.packageManager.getApplicationInfo(pkg, 0)
+        ai.category == ApplicationInfo.CATEGORY_GAME || (ai.flags and ApplicationInfo.FLAG_IS_GAME) != 0
+    } catch (_: Exception) {
+        false
+    }
+}

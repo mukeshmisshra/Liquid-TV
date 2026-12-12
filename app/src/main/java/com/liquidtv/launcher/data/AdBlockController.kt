@@ -1,0 +1,142 @@
+package com.liquidtv.launcher.data
+
+import android.content.Context
+import android.provider.Settings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.InetAddress
+import java.net.UnknownHostException
+
+enum class AdBlockProfile(
+    val id: String,
+    val label: String,
+    val hostname: String,
+    val shortBadge: String
+) {
+    HAGEZI_PRO_PLUS(
+        id = "hagezi_pro_plus",
+        label = "HaGeZi Pro++ (TV Safe)",
+        hostname = "x-hagezi-proplus.freedns.controld.com",
+        shortBadge = "🛡 AdBlock"
+    ),
+    HAGEZI_ULTIMATE(
+        id = "hagezi_ultimate",
+        label = "HaGeZi Ultimate (Max Strict)",
+        hostname = "x-hagezi-ultimate.freedns.controld.com",
+        shortBadge = "🛡 Max Ads"
+    ),
+    ADGUARD(
+        id = "adguard",
+        label = "AdGuard DNS (Ad & Tracker Block)",
+        hostname = "dns.adguard-dns.com",
+        shortBadge = "🛡 AdGuard"
+    ),
+    OFF(
+        id = "off",
+        label = "Paused (System Default DNS)",
+        hostname = "",
+        shortBadge = "⚠ Ads Off"
+    );
+
+    companion object {
+        fun fromHostname(hostname: String?): AdBlockProfile {
+            val clean = hostname?.trim()?.lowercase().orEmpty()
+            return values().firstOrNull { it.hostname.isNotEmpty() && it.hostname == clean }
+                ?: if (clean.isEmpty()) OFF else HAGEZI_PRO_PLUS
+        }
+    }
+}
+
+data class AdBlockTestResult(
+    val blockedCount: Int,
+    val totalTested: Int,
+    val internetOk: Boolean
+) {
+    val allBlocked: Boolean get() = internetOk && blockedCount == totalTested
+}
+
+/**
+ * Manages system-wide Android Private DNS ad-blocking integration and live DNS verification.
+ */
+object AdBlockController {
+
+    private val TEST_AD_HOSTS = listOf(
+        "doubleclick.net",
+        "pagead2.googlesyndication.com",
+        "googleads.g.doubleclick.net",
+        "ads.youtube.com",
+        "s0.2mdn.net",
+        "googleadservices.com",
+        "tpc.googlesyndication.com",
+        "app-measurement.com"
+    )
+
+    fun currentProfile(context: Context): AdBlockProfile {
+        val mode = Settings.Global.getString(context.contentResolver, "private_dns_mode")
+        if (mode != "hostname") return AdBlockProfile.OFF
+        val host = Settings.Global.getString(context.contentResolver, "private_dns_specifier")
+        return AdBlockProfile.fromHostname(host)
+    }
+
+    fun applyProfile(context: Context, prefs: PrefsManager, profile: AdBlockProfile): Boolean {
+        return try {
+            if (profile == AdBlockProfile.OFF) {
+                prefs.setAdBlockEnabled(false)
+                Settings.Global.putString(context.contentResolver, "private_dns_mode", "opportunistic")
+            } else {
+                prefs.setAdBlockEnabled(true)
+                prefs.setAdBlockHostname(profile.hostname)
+                Settings.Global.putString(context.contentResolver, "private_dns_specifier", profile.hostname)
+                Settings.Global.putString(context.contentResolver, "private_dns_mode", "hostname")
+            }
+            hardenPrivacyFlags(context)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun ensureActiveIfPreferred(context: Context, prefs: PrefsManager) {
+        hardenPrivacyFlags(context)
+        if (!prefs.isAdBlockEnabled()) return
+        val currentMode = Settings.Global.getString(context.contentResolver, "private_dns_mode")
+        val currentHost = Settings.Global.getString(context.contentResolver, "private_dns_specifier")
+        val targetHost = prefs.getAdBlockHostname()
+        if (currentMode != "hostname" || currentHost.isNullOrBlank()) {
+            try {
+                Settings.Global.putString(context.contentResolver, "private_dns_specifier", targetHost)
+                Settings.Global.putString(context.contentResolver, "private_dns_mode", "hostname")
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun hardenPrivacyFlags(context: Context) {
+        try {
+            Settings.Secure.putInt(context.contentResolver, "limit_ad_tracking", 1)
+            Settings.Global.putInt(context.contentResolver, "send_action_app_error", 0)
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun verifyLiveBlocking(): AdBlockTestResult = withContext(Dispatchers.IO) {
+        val internetOk = try {
+            InetAddress.getByName("google.com").hostAddress?.isNotEmpty() == true
+        } catch (_: Exception) {
+            false
+        }
+        var blocked = 0
+        for (host in TEST_AD_HOSTS) {
+            val isBlocked = try {
+                val addrs = InetAddress.getAllByName(host)
+                addrs.isEmpty() || addrs.all { it.isLoopbackAddress || it.isAnyLocalAddress }
+            } catch (_: UnknownHostException) {
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (isBlocked) blocked++
+        }
+        AdBlockTestResult(blockedCount = blocked, totalTested = TEST_AD_HOSTS.size, internetOk = internetOk)
+    }
+}

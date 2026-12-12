@@ -1,0 +1,152 @@
+package com.liquidtv.launcher
+
+import android.content.Context
+import android.provider.Settings
+import java.util.Calendar
+
+/**
+ * Expert picture tuning for this TV's (MediaTek) picture modes.
+ *
+ * Most picture values are stored by the TV per mode, so they are written once into each mode.
+ * AI super-resolution and low-blue-light are ONE TV-wide value, so they must be set again on
+ * every mode change. [applyFor] is called whenever picture_mode changes (popup, TV menu, anything)
+ * and also re-asserts the tuning if the TV menu reset it.
+ *
+ * Night (22:00–06:00): backlight 75 (Energy Saving keeps 60), warm colour temperature (except
+ * Game) and low blue light "Low"; daytime restores each mode's normal values.
+ *
+ * Per mode the user can pick "Original" (the TV's values read on 2026-12-11, see
+ * picture_mode_baseline.txt) instead of the expert tuning.
+ */
+object PictureTuning {
+
+    const val MOVIE = 9
+    const val SPORT = 2
+    const val VIVID = 3
+    const val STANDARD = 7
+    const val GAME = 10
+    const val ENERGY = 11
+
+    private const val K_BACKLIGHT = "picture_backlight"
+    private const val K_CONTRAST = "picture_contrast"
+    private const val K_SATURATION = "picture_saturation"
+    private const val K_SHARPNESS = "picture_sharpness"
+    private const val K_TEMP = "picture_color_temperature" // 1 Cool, 2 Standard, 3 Warm
+    private const val K_GAMMA = "picture_gamma"            // 1 Dark, 2 Middle, 3 Bright
+    private const val K_MJC = "tv_picture_advance_video_mjc_effect"
+    private const val K_LOCAL_CONTRAST = "tv_picture_video_local_contrast_control"
+    private const val K_BLUE_STRETCH = "tv_picture_video_blue_stretch"
+    private const val K_GAME = "tv_picture_video_game_mode"
+    private const val K_AISR = "tv_picture_video_aisr"             // TV-wide
+    private const val K_LOW_BLUE = "tv_picture_video_low_bluelight" // TV-wide, 0 Off .. 3 High
+
+    private fun profile(
+        backlight: Int, contrast: Int, saturation: Int, sharpness: Int, temp: Int, gamma: Int,
+        mjc: Int, localContrast: Int, blueStretch: Int, game: Int
+    ) = linkedMapOf(
+        K_BACKLIGHT to backlight, K_CONTRAST to contrast, K_SATURATION to saturation,
+        K_SHARPNESS to sharpness, K_TEMP to temp, K_GAMMA to gamma, K_MJC to mjc,
+        K_LOCAL_CONTRAST to localContrast, K_BLUE_STRETCH to blueStretch, K_GAME to game
+    )
+
+    private val TUNED: Map<Int, Map<String, Int>> = mapOf(
+        MOVIE to profile(100, 50, 50, 0, 3, 1, 1, 1, 0, 0),
+        SPORT to profile(100, 60, 55, 9, 1, 2, 2, 2, 0, 0),
+        VIVID to profile(100, 70, 55, 9, 1, 2, 2, 2, 0, 0),
+        STANDARD to profile(100, 50, 50, 7, 2, 2, 2, 2, 0, 0),
+        GAME to profile(100, 50, 55, 5, 2, 2, 0, 1, 0, 1),
+        ENERGY to profile(60, 50, 50, 7, 3, 2, 1, 1, 0, 0)
+    )
+
+    private val ORIGINAL: Map<Int, Map<String, Int>> = mapOf(
+        MOVIE to profile(100, 50, 50, 0, 3, 2, 0, 0, 0, 0),
+        SPORT to profile(100, 60, 60, 14, 2, 2, 2, 2, 0, 0),
+        VIVID to profile(100, 80, 55, 12, 2, 2, 2, 3, 1, 0),
+        STANDARD to profile(100, 50, 50, 10, 2, 2, 2, 2, 0, 0),
+        GAME to profile(100, 40, 60, 5, 2, 2, 2, 1, 0, 0),
+        ENERGY to profile(60, 50, 50, 12, 2, 2, 2, 2, 0, 0)
+    )
+
+    private fun aisrFor(mode: Int, original: Boolean) = when {
+        original -> 3
+        mode == MOVIE -> 1
+        mode == GAME -> 0
+        else -> 3
+    }
+
+    private const val NIGHT_BACKLIGHT = 75
+
+    /** Test hook only (adb broadcast): null = follow the clock. */
+    @Volatile var forceNight: Boolean? = null
+
+    fun isNight(now: Calendar = Calendar.getInstance()): Boolean {
+        forceNight?.let { return it }
+        val h = now.get(Calendar.HOUR_OF_DAY)
+        return h >= 22 || h < 6
+    }
+
+    fun isManaged(mode: Int) = TUNED.containsKey(mode)
+
+    private fun prefs(c: Context) = c.getSharedPreferences("picture_tuning", Context.MODE_PRIVATE)
+
+    fun usesOriginal(c: Context, mode: Int) = prefs(c).getBoolean("orig_$mode", false)
+
+    fun setUsesOriginal(c: Context, mode: Int, original: Boolean) {
+        prefs(c).edit().putBoolean("orig_$mode", original).apply()
+    }
+
+    fun currentMode(c: Context): Int = try {
+        Settings.Global.getInt(c.contentResolver, "picture_mode", -1)
+    } catch (_: Exception) {
+        -1
+    }
+
+    /** When picture_mode last changed (set by the service's observer); the TV reloads values then. */
+    @Volatile var lastModeChangeMs = 0L
+
+    /** The values [mode] should have right now (tuning + night rules), TV-wide keys included. */
+    private fun expected(c: Context, mode: Int): Map<String, Int> {
+        val original = usesOriginal(c, mode)
+        val base = (if (original) ORIGINAL else TUNED)[mode]
+        val night = isNight()
+        val out = linkedMapOf<String, Int>()
+        if (base != null) {
+            base.forEach { (k, v) ->
+                out[k] = when {
+                    k == K_BACKLIGHT && night && mode != ENERGY -> minOf(v, NIGHT_BACKLIGHT)
+                    // Warm white at night (less blue, easier on the eyes); Game keeps its colours.
+                    k == K_TEMP && night && mode != GAME -> 3
+                    else -> v
+                }
+            }
+            out[K_AISR] = aisrFor(mode, original)
+        }
+        // Night eye-comfort in every mode (also User) except Game (no extra colour processing
+        // while playing); off again in the daytime.
+        out[K_LOW_BLUE] = if (night && mode != GAME) 1 else 0
+        return out
+    }
+
+    /** Keys whose live value differs from what [mode] should have, as "key now->want". */
+    fun drift(c: Context, mode: Int): List<String> {
+        if (currentMode(c) != mode) return emptyList()
+        val cr = c.contentResolver
+        return expected(c, mode).mapNotNull { (k, v) ->
+            val now = try { Settings.Global.getInt(cr, k, Int.MIN_VALUE) } catch (_: Exception) { Int.MIN_VALUE }
+            if (now == Int.MIN_VALUE || now == v) null else "${k.removePrefix("tv_picture_").removePrefix("picture_")} $now->$v"
+        }
+    }
+
+    /** Writes the wanted values for [mode] (only those that differ). Call after the TV has loaded the mode. */
+    fun applyFor(c: Context, mode: Int) {
+        // The picture mode may have changed again while we waited: never write into the wrong mode.
+        if (currentMode(c) != mode) return
+        val cr = c.contentResolver
+        expected(c, mode).forEach { (k, v) ->
+            try {
+                if (Settings.Global.getInt(cr, k, Int.MIN_VALUE) != v) Settings.Global.putInt(cr, k, v)
+            } catch (_: Exception) {
+            }
+        }
+    }
+}

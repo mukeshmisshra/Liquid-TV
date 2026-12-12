@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.LiquidTV" parent="android:Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">#FF000000</item>
+        <item name="android:colorBackground">#FF000000</item>
+        <item name="android:fontFamily">@font/new_york</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowOverscan">true</item>
+    </style>
+</resources>

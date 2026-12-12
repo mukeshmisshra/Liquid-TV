@@ -1,0 +1,21 @@
+# Android / Gradle
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Python
+__pycache__/
+*.pyc
+
+# TV picture backups (device state, regenerated on use)
+tools/tvpicture/data/backups/
+
+# macOS
+.DS_Store

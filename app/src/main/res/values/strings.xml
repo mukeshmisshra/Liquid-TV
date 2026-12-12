@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">LiquidTV</string>
+    <string name="remote_service_desc">Routes TV remote Assistant button to Gemini Voice AI and YouTube button to SmartTube</string>
+</resources>

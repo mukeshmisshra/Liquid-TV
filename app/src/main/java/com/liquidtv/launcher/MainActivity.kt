@@ -1,0 +1,2698 @@
+package com.liquidtv.launcher
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.liquidtv.launcher.data.AdBlockController
+import com.liquidtv.launcher.data.AdBlockProfile
+import com.liquidtv.launcher.data.AdBlockTestResult
+import com.liquidtv.launcher.data.AgentBrain
+import com.liquidtv.launcher.data.AgentNotebook
+import com.liquidtv.launcher.data.AppCategory
+import com.liquidtv.launcher.data.AppEntry
+import com.liquidtv.launcher.data.AppRepository
+import com.liquidtv.launcher.data.ArtworkLoader
+import com.liquidtv.launcher.data.CatalogRepository
+import com.liquidtv.launcher.data.DailyPicks
+import com.liquidtv.launcher.data.DataSaver
+import com.liquidtv.launcher.data.DefaultAppRole
+import com.liquidtv.launcher.data.GenreBucket
+import com.liquidtv.launcher.data.GoogleWallpaperController
+import com.liquidtv.launcher.data.MediaItem
+import com.liquidtv.launcher.data.Platform
+import com.liquidtv.launcher.data.PlatformAccess
+import com.liquidtv.launcher.data.PrefsManager
+import com.liquidtv.launcher.data.TasteProfile
+import com.liquidtv.launcher.data.SubscriptionTracker
+import com.liquidtv.launcher.data.TrackedSubscription
+import com.liquidtv.launcher.data.TvGuardianAgent
+import com.liquidtv.launcher.data.WifiAutoReconnectManager
+import com.liquidtv.launcher.ui.AppTileAdapter
+import com.liquidtv.launcher.ui.GeminiOverlay
+import com.liquidtv.launcher.ui.GeminiSparkleView
+import com.liquidtv.launcher.ui.GenieOverlayView
+import com.liquidtv.launcher.ui.LiquidBackdropView
+import com.liquidtv.launcher.ui.LiquidTheme
+import com.liquidtv.launcher.ui.MediaCardAdapter
+import com.liquidtv.launcher.ui.ThemePreset
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : android.app.Activity() {
+
+    private enum class Tab(val label: String) {
+        FOR_YOU("For You"),
+        TRENDING("Trending"),
+        APPS("Apps")
+    }
+
+    private enum class TrendingFilter(val label: String) {
+        ALL("All"),
+        SERIES("TV Series"),
+        MOVIES("Movies"),
+        INDIAN("Indian Picks"),
+        NETFLIX("Netflix"),
+        PRIME("Prime"),
+        HOTSTAR("JioHotstar")
+    }
+
+    private data class SpotlightStage(
+        val poster: ImageView,
+        val platformPill: TextView,
+        val matchPill: TextView,
+        val title: TextView,
+        val meta: TextView,
+        val synopsis: TextView,
+        val playBtn: TextView,
+        val trailerBtn: TextView,
+        val watchlistBtn: TextView,
+        var currentItem: MediaItem? = null,
+        var artJob: Job? = null
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val clockHandler = Handler(Looper.getMainLooper())
+    private val appleEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+
+    private lateinit var prefs: PrefsManager
+    private lateinit var catalog: CatalogRepository
+    private lateinit var artworkLoader: ArtworkLoader
+    private lateinit var appRepo: AppRepository
+
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var mainCol: LinearLayout
+    private lateinit var backdropView: LiquidBackdropView
+    private lateinit var genieOverlay: GenieOverlayView
+
+    // Sliding Liquid Glass Top Nav
+    private val tabButtons = mutableMapOf<Tab, TextView>()
+    private lateinit var slidingTabPill: View
+    private var activeTab = Tab.FOR_YOU
+
+    // Top bar status
+    private lateinit var themeBtn: TextView
+    private lateinit var clockText: TextView
+    private lateinit var ramPill: TextView
+    private lateinit var cinemaBtn: TextView
+    private lateinit var adBlockPill: TextView
+    private lateinit var subscriptionsPill: TextView
+    private lateinit var agentNotesPill: TextView
+    private var lastCatalogDayKey: String = ""
+    private var lastAdBlockResult: AdBlockTestResult? = null
+    private lateinit var geminiMiniOrb: GeminiSparkleView
+    private var overlayReturnFocus: View? = null
+
+    // Pages
+    private lateinit var forYouPage: ScrollView
+    private lateinit var trendingPage: ScrollView
+    private lateinit var appsPage: LinearLayout
+
+    // Hero & Trending Spotlight widgets
+    private lateinit var heroStage: SpotlightStage
+    private lateinit var trendingStage: SpotlightStage
+
+    // For You Adapters
+    private lateinit var dockAdapter: AppTileAdapter
+    private lateinit var watchlistSection: LinearLayout
+    private lateinit var watchlistAdapter: MediaCardAdapter
+    private lateinit var picksSection: LinearLayout
+    private lateinit var picksAdapter: MediaCardAdapter
+    private var picksShownInHero = false
+    private var isDuplicateInstance = false
+    private var greetingText: TextView? = null
+    private lateinit var recentSection: LinearLayout
+    private lateinit var recentAdapter: MediaCardAdapter
+    private var lastUserHeroMs = 0L
+    private var heroCardView: View? = null
+    private var heroRotateIdx = 0
+    private val heroRotateHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val heroRotateTick = object : Runnable {
+        override fun run() {
+            rotateHeroIfIdle()
+            heroRotateHandler.postDelayed(this, HERO_ROTATE_MS)
+        }
+    }
+    private var lastTopPickId: String? = null
+    private var picksJob: kotlinx.coroutines.Job? = null
+    private lateinit var scifiAdapter: MediaCardAdapter
+    private lateinit var indianAdapter: MediaCardAdapter
+    private lateinit var thrillerAdapter: MediaCardAdapter
+    private lateinit var actionAdapter: MediaCardAdapter
+
+    // Trending Adapters & Filter
+    private lateinit var trendingMoviesAdapter: MediaCardAdapter
+    private lateinit var trendingSeriesAdapter: MediaCardAdapter
+    private lateinit var trendingSciFiAdapter: MediaCardAdapter
+    private lateinit var trendingActionAdapter: MediaCardAdapter
+    private lateinit var trendingPlatformAdapter: MediaCardAdapter
+    private val trendingFilterButtons = mutableMapOf<TrendingFilter, TextView>()
+    private lateinit var slidingTrendingPill: View
+    private var activeTrendingFilter = TrendingFilter.ALL
+    private lateinit var trendingSeriesSection: LinearLayout
+    private lateinit var trendingMoviesSection: LinearLayout
+    private lateinit var trendingSciFiSection: LinearLayout
+    private lateinit var trendingActionSection: LinearLayout
+    private lateinit var trendingPlatformSection: LinearLayout
+
+    // Dynamic Apps Page
+    private lateinit var appsGridAdapter: AppTileAdapter
+    private lateinit var appsHintLabel: TextView
+    private lateinit var appsEmptyLabel: TextView
+    private val appCatButtons = mutableMapOf<AppCategory, TextView>()
+    private lateinit var slidingCatPill: View
+    private var activeAppCategory = AppCategory.ALL
+    private var pendingAppsRefresh = false
+
+    private lateinit var geminiOverlay: GeminiOverlay
+    private lateinit var appActionOverlay: FrameLayout
+    private lateinit var standbyOverlay: FrameLayout
+    private lateinit var standbyContent: LinearLayout
+    private lateinit var standbyTimeText: TextView
+    private lateinit var standbyDateText: TextView
+    private lateinit var standbyStatusText: TextView
+    private var sleepRemainingSec: Int = 0
+    private var sleepDimmed: Boolean = false
+    private var sleepDriftTick: Int = 0
+    private var allApps: List<AppEntry> = emptyList()
+
+    private val clockTick = object : Runnable {
+        override fun run() {
+            updateClockUi()
+            ramPill.text = "⚡ ${appRepo.freeMemorySummary().substringBefore(" free")}"
+            val todayKey = catalog.currentDayKey()
+            if (lastCatalogDayKey.isNotBlank() && todayKey != lastCatalogDayKey) {
+                lastCatalogDayKey = todayKey
+                scope.launch {
+                    if (catalog.refreshLiveCatalog(this@MainActivity)) {
+                        refreshPersonalizedData()
+                        updateHero(personalHero())
+                        updateTrendingSpotlight(catalog.getTrendingSpotlight())
+                    }
+                }
+            }
+            val msToNextMin = 60_000L - (System.currentTimeMillis() % 60_000L)
+            clockHandler.postDelayed(this, msToNextMin.coerceAtLeast(1000L))
+        }
+    }
+
+    private val sleepTick = object : Runnable {
+        override fun run() {
+            if (sleepRemainingSec <= 0) return
+            sleepRemainingSec -= 1
+            if (sleepRemainingSec <= 0) {
+                triggerSleepTimeout()
+            } else {
+                updateClockUi()
+                clockHandler.postDelayed(this, 1000L)
+            }
+        }
+    }
+
+    /** Rotating a full-size wallpaper every 3 min is costly on a metered hotspot. */
+    private fun wallpaperRotateDelayMs(): Long =
+        if (DataSaver.isMetered(this)) DataSaver.METERED_WALLPAPER_ROTATE_MS else 180_000L
+
+    private val wallpaperRotateTick = object : Runnable {
+        override fun run() {
+            if (LiquidTheme.preset == ThemePreset.GOOGLE_WALLPAPER) {
+                loadGoogleWallpaper(advanceNext = true)
+                clockHandler.postDelayed(this, wallpaperRotateDelayMs())
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        com.liquidtv.launcher.data.BugHunter.installCrashRecorder(this)
+        // Only one launcher copy may live: a second copy (e.g. opened via a non-HOME intent) would
+        // double timers/agents and RAM. Hand off to the existing home screen instead.
+        val live = liveInstance?.get()
+        if (live != null && live !== this && !live.isFinishing && !live.isDestroyed &&
+            intent?.hasCategory(Intent.CATEGORY_HOME) != true
+        ) {
+            isDuplicateInstance = true
+            try {
+                startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {
+            }
+            finish()
+            return
+        }
+        liveInstance = java.lang.ref.WeakReference(this)
+
+        prefs = PrefsManager(this)
+        TasteProfile.init(this)
+        if (!prefs.isGoogleWallpaperSeeded()) {
+            prefs.markGoogleWallpaperSeeded()
+            prefs.setThemePreset(ThemePreset.GOOGLE_WALLPAPER)
+        }
+        GoogleWallpaperController.ensureSystemBackdropActive(this)
+        LiquidTheme.preset = prefs.getThemePreset()
+        catalog = CatalogRepository()
+        lastCatalogDayKey = catalog.currentDayKey()
+        artworkLoader = ArtworkLoader(this)
+        appRepo = AppRepository(this, prefs)
+
+        buildRootUi(savedInstanceState)
+        setContentView(rootFrame)
+
+        loadApps()
+        refreshPersonalizedData()
+        updateHero(personalHero())
+        updateTrendingSpotlight(catalog.getTrendingSpotlight())
+
+        scope.launch {
+            catalog.prewarmNetworkAndLocation(this@MainActivity)
+        }
+        TvGuardianAgent.register(this, catalog, artworkLoader, appRepo, prefs) { allApps }
+        WifiAutoReconnectManager.start(this)
+        scope.launch {
+            catalog.researchLiveTrendingShowsAndMovies(this@MainActivity)
+            if (catalog.refreshLiveCatalog(this@MainActivity)) {
+                refreshPersonalizedData()
+                updateTrendingSpotlight(catalog.getTrendingSpotlight())
+            }
+            updateHero(personalHero())
+            catalog.prewarmTrailerIds()
+        }
+
+        if (isVoiceTriggerIntent(intent)) {
+            rootFrame.post { openGemini() }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (isVoiceTriggerIntent(intent)) {
+            rootFrame.post { openGemini() }
+        }
+    }
+
+    private fun isVoiceTriggerIntent(intent: Intent?): Boolean {
+        val act = intent?.action ?: return false
+        return act == Intent.ACTION_VOICE_COMMAND ||
+            act == Intent.ACTION_ASSIST ||
+            act == "android.speech.action.WEB_SEARCH" ||
+            act == Intent.ACTION_SEARCH_LONG_PRESS ||
+            act == RemoteButtonService.ACTION_OPEN_GEMINI
+    }
+
+    override fun onResume() {
+        super.onResume()
+        greetingText?.text = greetingLine()
+        reviveRemoteServiceIfDead()
+        scope.launch {
+            val w = catalog.fetchShortWeather(this@MainActivity)
+            if (w != null) greetingText?.text = "${greetingLine()}   •   $w"
+        }
+        heroRotateHandler.removeCallbacks(heroRotateTick)
+        heroRotateHandler.postDelayed(heroRotateTick, HERO_ROTATE_MS)
+        WifiAutoReconnectManager.setLauncherForeground(true)
+        clockHandler.removeCallbacks(clockTick)
+        clockHandler.post(clockTick)
+        clockHandler.removeCallbacks(wallpaperRotateTick)
+        if (LiquidTheme.preset == ThemePreset.GOOGLE_WALLPAPER) {
+            if (!backdropView.hasWallpaper()) {
+                loadGoogleWallpaper(advanceNext = false)
+            }
+            clockHandler.postDelayed(wallpaperRotateTick, wallpaperRotateDelayMs())
+        }
+        scope.launch(Dispatchers.IO) {
+            WifiAutoReconnectManager.enforceAutoJoinSettings(this@MainActivity)
+            AdBlockController.ensureActiveIfPreferred(this@MainActivity, prefs)
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                refreshAdBlockStatus()
+            }
+        }
+        updateCinemaPill()
+        refreshSubscriptionsUi()
+        if (allApps.isEmpty() || pendingAppsRefresh) {
+            pendingAppsRefresh = false
+            loadApps()
+        }
+        if (genieOverlay.hasPendingReturn()) {
+            rootFrame.post { genieOverlay.animateReturnFromApp(mainCol) }
+        }
+    }
+
+    // Any remote press counts as activity: hero auto-rotation waits until the user is idle.
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        lastUserHeroMs = System.currentTimeMillis()
+    }
+
+    override fun onPause() {
+        heroRotateHandler.removeCallbacks(heroRotateTick)
+        WifiAutoReconnectManager.setLauncherForeground(false)
+        clockHandler.removeCallbacks(clockTick)
+        clockHandler.removeCallbacks(wallpaperRotateTick)
+        geminiMiniOrb.stopAnimation()
+        artworkLoader.trimForBackground()
+        super.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_MODERATE) {
+            artworkLoader.trimForBackground()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("active_tab", activeTab.ordinal)
+    }
+
+    override fun onDestroy() {
+        if (isDuplicateInstance) {
+            super.onDestroy()
+            return
+        }
+        if (liveInstance?.get() === this) liveInstance = null
+        TvGuardianAgent.unregister(this)
+        clockHandler.removeCallbacksAndMessages(null)
+        heroRotateHandler.removeCallbacksAndMessages(null)
+        if (::slidingTabPill.isInitialized) slidingTabPill.animate().cancel()
+        if (::slidingTrendingPill.isInitialized) slidingTrendingPill.animate().cancel()
+        if (::slidingCatPill.isInitialized) slidingCatPill.animate().cancel()
+        geminiOverlay.release()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun buildRootUi(savedInstanceState: Bundle?) {
+        rootFrame = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        backdropView = LiquidBackdropView(this)
+        rootFrame.addView(backdropView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        mainCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        mainCol.addView(buildTopBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 68f)))
+
+        val pageHost = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        forYouPage = buildForYouPage()
+        trendingPage = buildTrendingPage()
+        appsPage = buildAppsPage()
+
+        pageHost.addView(forYouPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        pageHost.addView(trendingPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        pageHost.addView(appsPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        mainCol.addView(pageHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        rootFrame.addView(mainCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // Gemini Assistant Overlay
+        geminiOverlay = GeminiOverlay(
+            context = this,
+            catalog = catalog,
+            prefs = prefs,
+            installedAppsProvider = { allApps },
+            onLaunchApp = { app ->
+                launchAppWithGenie(app.packageName, geminiMiniOrb)
+            },
+            onAppAction = { act, app ->
+                when (act) {
+                    "PIN" -> {
+                        val added = prefs.togglePinnedPackage(app.packageName)
+                        loadApps()
+                        Toast.makeText(this, if (added) "Pinned ${app.label}" else "Unpinned ${app.label}", Toast.LENGTH_SHORT).show()
+                    }
+                    "UNINSTALL" -> {
+                        if (app.isUninstallable) {
+                            confirmUninstallApp(app)
+                        } else {
+                            appRepo.openAppInfo(app.packageName)
+                        }
+                    }
+                }
+            },
+            onSystemStateQuery = {
+                "Memory has ${appRepo.freeMemorySummary()}, and internal storage has ${appRepo.storageSummary()}."
+            },
+            onPlayMedia = { item -> launchMediaWithGenie(item, heroStage.playBtn) },
+            onPlayTrailer = { item -> launchTrailerWithGenie(item, heroStage.trailerBtn) },
+            onNavigateAction = { action ->
+                when {
+                    action == "FOR_YOU" -> {
+                        selectTab(Tab.FOR_YOU, animated = true)
+                        tabButtons[Tab.FOR_YOU]?.requestFocus()
+                    }
+                    action == "TRENDING" -> {
+                        selectTab(Tab.TRENDING, animated = true)
+                        tabButtons[Tab.TRENDING]?.requestFocus()
+                    }
+                    action == "APPS" -> {
+                        selectTab(Tab.APPS, animated = true)
+                        tabButtons[Tab.APPS]?.requestFocus()
+                    }
+                    action == "THEME_JET_BLACK" -> switchThemePreset(ThemePreset.JET_BLACK)
+                    action == "THEME_OCEAN" -> switchThemePreset(ThemePreset.MIDNIGHT_OCEAN)
+                    action == "THEME_CINEMA" -> switchThemePreset(ThemePreset.WARM_CINEMA)
+                    action == "THEME_LIGHT" -> switchThemePreset(ThemePreset.LIGHT)
+                    action == "THEME_GOOGLE" -> switchThemePreset(ThemePreset.GOOGLE_WALLPAPER)
+                    action == "NEXT_WALLPAPER" -> {
+                        if (prefs.getThemePreset() != ThemePreset.GOOGLE_WALLPAPER) {
+                            switchThemePreset(ThemePreset.GOOGLE_WALLPAPER)
+                        } else {
+                            loadGoogleWallpaper(advanceNext = true)
+                            Toast.makeText(this, "Next Google TV Wallpaper loaded", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    action == "GOOGLE_AMBIENT" -> {
+                        if (!GoogleWallpaperController.launchGoogleAmbient(this)) {
+                            Toast.makeText(this, "Opening Google Ambient Wallpaper settings", Toast.LENGTH_SHORT).show()
+                            GoogleWallpaperController.openGoogleAmbientSettings(this)
+                        }
+                    }
+                    action == "THEME_CHOOSER" -> showThemeChooser()
+                    action == "STANDBY_CLOCK" -> openStandbyClock(sleepBlackout = false)
+                    action == "SLEEP_15" -> startSleepTimer(15)
+                    action == "SLEEP_30" -> startSleepTimer(30)
+                    action == "SLEEP_60" -> startSleepTimer(60)
+                    action == "SLEEP_SHEET" -> showClockAndSleepSheet()
+                    action == "SLEEP_CANCEL" -> cancelSleepTimer()
+                    action == "UNINSTALL_APPS" -> {
+                        selectTab(Tab.APPS, animated = true)
+                        selectAppCategory(AppCategory.UNINSTALL, animated = true)
+                        appCatButtons[AppCategory.UNINSTALL]?.requestFocus()
+                    }
+                    action == "WATCHLIST" -> {
+                        selectTab(Tab.FOR_YOU, animated = true)
+                        forYouPage.post { forYouPage.smoothScrollTo(0, watchlistSection.top) }
+                    }
+                    action == "TRENDING_INDIAN" -> {
+                        selectTab(Tab.TRENDING, animated = true)
+                        selectTrendingFilter(TrendingFilter.INDIAN, animated = true)
+                        trendingFilterButtons[TrendingFilter.INDIAN]?.requestFocus()
+                    }
+                    action == "INPUTS" -> appRepo.openInputs()
+                    action == "CINEMA" -> toggleCinemaMode()
+                    action == "ADBLOCK_SHEET" -> showAdBlockSheet()
+                    action == "ADBLOCK_CHECK" -> runLiveAdBlockCheck(openSheet = true)
+                    action == "ADBLOCK_ON" -> applyAdBlockProfile(AdBlockProfile.HAGEZI_PRO_PLUS)
+                    action == "ADBLOCK_MAX" -> applyAdBlockProfile(AdBlockProfile.HAGEZI_ULTIMATE)
+                    action == "ADBLOCK_ADGUARD" -> applyAdBlockProfile(AdBlockProfile.ADGUARD)
+                    action == "ADBLOCK_OFF" -> applyAdBlockProfile(AdBlockProfile.OFF)
+                    action == "VOICE_PICKER" -> showVoicePickerSheet()
+                    action == "TV_POWER_OFF" -> triggerTvPowerOff()
+                    action == "TV_RESTART" -> triggerTvRestart()
+                    action == "DEFAULT_APPS" -> showDefaultAppsSheet()
+                    action == "SUBSCRIPTIONS_SHEET" -> showSubscriptionsSheet()
+                    action == "SUBSCRIPTIONS_REFRESH" -> refreshSubscriptionsUi()
+                    action == "AGENT_NOTES_SHEET" -> showAgentNotebookSheet()
+                    action == "REFRESH_CATALOG" -> forceRefreshDailyCatalog()
+                    action == "BOOST_RAM" -> boostRam()
+                    action == "WIFI_RECONNECT" -> {
+                        val msg = WifiAutoReconnectManager.checkAndReconnectNow(this)
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    action == "VOL_UP" -> adjustTvVolume(AudioManager.ADJUST_RAISE)
+                    action == "VOL_DOWN" -> adjustTvVolume(AudioManager.ADJUST_LOWER)
+                    action == "MUTE" -> adjustTvVolume(AudioManager.ADJUST_MUTE)
+                    action == "UNMUTE" -> adjustTvVolume(AudioManager.ADJUST_UNMUTE)
+                    action.startsWith("SETTINGS") -> appRepo.openSettingsSection(action)
+                    action.startsWith("WATCHLIST_ADD:") -> {
+                        val id = action.removePrefix("WATCHLIST_ADD:")
+                        catalog.getItemsByIds(listOf(id)).firstOrNull()?.let { item ->
+                            if (!prefs.isInWatchlist(item.id)) {
+                                prefs.toggleWatchlist(item.id)
+                                TasteProfile.record(item, TasteProfile.Signal.WATCHLIST_ADD)
+                                refreshWatchlist()
+                            }
+                            Toast.makeText(this@MainActivity, "Saved ${item.title} to My Watchlist", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onRequestMicPermission = {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            },
+            onRunTvAgent = {
+                TvGuardianAgent.runOptimizationCycle(this, catalog, artworkLoader, appRepo, prefs, allApps)
+            },
+            onDismiss = {
+                mainCol.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+                (overlayReturnFocus ?: tabButtons[activeTab])?.requestFocus()
+            }
+        )
+        rootFrame.addView(geminiOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // App & Media Long-Press / Theme Chooser Overlay (blocks background D-pad focus leaks)
+        appActionOverlay = FrameLayout(this).apply {
+            setBackgroundColor(if (LiquidTheme.isJetBlack) 0xDA000000.toInt() else 0x9CE2E8F0.toInt())
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { hideActionOverlay() }
+        }
+        rootFrame.addView(appActionOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // Genie Warp Overlay on top of everything
+        genieOverlay = GenieOverlayView(this)
+        rootFrame.addView(genieOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // Pure-OLED StandBy Ambient Clock / Sleep Blackout Overlay
+        standbyOverlay = buildStandbyOverlay()
+        rootFrame.addView(standbyOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        LiquidTheme.applyNewYorkTree(rootFrame)
+        val initialTab = Tab.values().getOrElse(savedInstanceState?.getInt("active_tab", 0) ?: 0) { Tab.FOR_YOU }
+        selectTab(initialTab, animated = false)
+    }
+
+    private fun buildTopBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 6f))
+        }
+
+        // Gemini Sparkle Orb Pill
+        val geminiPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isFocusable = true
+            isClickable = true
+            background = LiquidTheme.focusStateBackground(
+                com.liquidtv.launcher.ui.GeminiColors.rounded(context, com.liquidtv.launcher.ui.GeminiColors.SURFACE_HIGH, 22f, com.liquidtv.launcher.ui.GeminiColors.OUTLINE, 1f),
+                com.liquidtv.launcher.ui.GeminiColors.rounded(context, com.liquidtv.launcher.ui.GeminiColors.CHIP, 22f, com.liquidtv.launcher.ui.GeminiColors.ACCENT, 2f)
+            )
+            setPadding(LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 5f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 5f))
+            setOnFocusChangeListener { v, f ->
+                LiquidTheme.applyFocusSpring(v, f, 1.13f, 2f)
+                if (f) geminiMiniOrb.startAnimation() else geminiMiniOrb.stopAnimation()
+            }
+            setOnClickListener { openGemini() }
+        }
+        geminiMiniOrb = GeminiSparkleView(this)
+        val miniSize = LiquidTheme.dp(this, 26f)
+        geminiPill.addView(geminiMiniOrb, LinearLayout.LayoutParams(miniSize, miniSize))
+        val geminiLabel = TextView(this).apply {
+            text = "GEMINI"
+            textSize = 11f
+            letterSpacing = 0.08f
+            setTextColor(com.liquidtv.launcher.ui.GeminiColors.ON_SURFACE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        geminiPill.addView(geminiLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = LiquidTheme.dp(this@MainActivity, 5f)
+        })
+        bar.addView(geminiPill)
+
+        // Center Navigation Capsule (For You • Trending • Apps) + Adjacent Theme Capsule
+        val navCapsule = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            background = LiquidTheme.glassDrawable(
+                context,
+                22f,
+                false,
+                LiquidTheme.ACCENT_CYAN,
+                if (LiquidTheme.isJetBlack) 0x8C else 0xB4
+            )
+            val p = LiquidTheme.dp(context, 4f)
+            setPadding(p, p, p, p)
+        }
+        slidingTabPill = View(this).apply {
+            background = if (LiquidTheme.isJetBlack) {
+                LiquidTheme.glassDrawable(context, 18f, true, LiquidTheme.ACCENT_CYAN, 0xC8)
+            } else {
+                LiquidTheme.glassDrawable(context, 18f, true, 0xFFFFFFFF.toInt(), 0xFA)
+            }
+        }
+        navCapsule.addView(slidingTabPill, FrameLayout.LayoutParams(LiquidTheme.dp(this, 80f), LiquidTheme.dp(this, 30f), Gravity.START or Gravity.CENTER_VERTICAL))
+
+        val tabsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            translationZ = 24f
+        }
+        for (tab in Tab.values()) {
+            val btn = TextView(this).apply {
+                text = tab.label
+                textSize = 12.5f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                isFocusable = true
+                isClickable = true
+                maxLines = 1
+                setPadding(LiquidTheme.dp(context, 13f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 13f), LiquidTheme.dp(context, 6f))
+                setOnFocusChangeListener { _, hasFocus ->
+                    if (hasFocus && activeTab != tab) {
+                        selectTab(tab, animated = true)
+                    } else {
+                        styleTabButtons()
+                    }
+                }
+                setOnClickListener { selectTab(tab, animated = true) }
+            }
+            tabButtons[tab] = btn
+            tabsRow.addView(btn)
+        }
+        navCapsule.addView(tabsRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // Theme Section Pill right next to For You • Trending • Apps
+        themeBtn = TextView(this).apply {
+            text = LiquidTheme.preset.pillText
+            textSize = 11f
+            maxLines = 1
+            isSingleLine = true
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isFocusable = true
+            isClickable = true
+            background = LiquidTheme.focusStateBackground(
+                LiquidTheme.glassDrawable(context, 22f, false, LiquidTheme.ACCENT_CYAN),
+                LiquidTheme.glassDrawable(context, 22f, true, LiquidTheme.FOCUS_PRIMARY)
+            )
+            setPadding(LiquidTheme.dp(context, 11f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 11f), LiquidTheme.dp(context, 6f))
+            setOnFocusChangeListener { v, f ->
+                LiquidTheme.applyFocusSpring(v, f, 1.14f, 2f)
+            }
+            setOnClickListener { showThemeChooser() }
+        }
+
+        val navWrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            clipChildren = false
+            clipToPadding = false
+            addView(navCapsule)
+            addView(themeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = LiquidTheme.dp(this@MainActivity, 8f)
+            })
+        }
+        bar.addView(navWrapper, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        // Right Status & Quick System Actions
+        val rightCluster = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        ramPill = makeTopIconButton("⚡ RAM", LiquidTheme.ACCENT_GREEN) { boostRam() }
+        adBlockPill = makeTopIconButton("🛡 Ads", LiquidTheme.ACCENT_GREEN) { showAdBlockSheet() }
+        cinemaBtn = makeTopIconButton("🎬 24p", LiquidTheme.ACCENT_GOLD) { toggleCinemaMode() }
+        val inputsBtn = makeTopIconButton("Inputs", LiquidTheme.ACCENT_CYAN) { appRepo.openInputs() }
+        val wifiBtn = makeTopIconButton("Wi-Fi", LiquidTheme.ACCENT_CYAN) { appRepo.openWifi() }
+        val settingsBtn = makeTopIconButton("⚙", LiquidTheme.ACCENT_CYAN) { appRepo.openSystemSettings() }
+
+        clockText = makeTopIconButton("10:30 AM", LiquidTheme.ACCENT_GOLD) { showClockAndSleepSheet() }
+
+        rightCluster.addView(ramPill, marginEndParams(4f))
+        rightCluster.addView(adBlockPill, marginEndParams(4f))
+        rightCluster.addView(cinemaBtn, marginEndParams(4f))
+        rightCluster.addView(inputsBtn, marginEndParams(4f))
+        rightCluster.addView(wifiBtn, marginEndParams(4f))
+        rightCluster.addView(settingsBtn, marginEndParams(4f))
+        rightCluster.addView(clockText)
+        bar.addView(rightCluster)
+
+        return bar
+    }
+
+    private fun makeTopIconButton(label: String, accent: Int, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 10.5f
+            maxLines = 1
+            isSingleLine = true
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isFocusable = true
+            isClickable = true
+            background = LiquidTheme.focusStateBackground(
+                LiquidTheme.glassDrawable(context, 16f, false, accent),
+                LiquidTheme.glassDrawable(context, 16f, true, accent)
+            )
+            setPadding(LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 6f))
+            setOnFocusChangeListener { v, f ->
+                LiquidTheme.applyFocusSpring(v, f, 1.15f, 2f)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun marginEndParams(dp: Float): LinearLayout.LayoutParams {
+        return LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = LiquidTheme.dp(this@MainActivity, dp)
+        }
+    }
+
+    private fun pageFor(tab: Tab): View = when (tab) {
+        Tab.FOR_YOU -> forYouPage
+        Tab.TRENDING -> trendingPage
+        Tab.APPS -> appsPage
+    }
+
+    private fun selectTab(tab: Tab, animated: Boolean) {
+        val prev = activeTab
+        activeTab = tab
+        val incoming = pageFor(tab)
+        val outgoing = pageFor(prev)
+        val pages = listOf(forYouPage, trendingPage, appsPage)
+
+        if (!animated || prev == tab) {
+            for (p in pages) {
+                p.animate().cancel()
+                p.visibility = if (p === incoming) View.VISIBLE else View.GONE
+                p.translationX = 0f
+                p.alpha = 1f
+            }
+        } else {
+            val dir = if (tab.ordinal > prev.ordinal) 1f else -1f
+            val shift = LiquidTheme.dpF(this, 48f)
+
+            for (p in pages) {
+                if (p !== incoming && p !== outgoing) {
+                    p.animate().cancel()
+                    p.visibility = View.GONE
+                    p.translationX = 0f
+                    p.alpha = 1f
+                }
+            }
+
+            outgoing.animate().cancel()
+            incoming.animate().cancel()
+            outgoing.visibility = View.GONE
+            outgoing.translationX = 0f
+
+            incoming.visibility = View.VISIBLE
+            incoming.alpha = 1f
+            incoming.translationX = dir * shift
+            incoming.animate()
+                .translationX(0f)
+                .setDuration(150L)
+                .setInterpolator(appleEase)
+                .start()
+        }
+
+        styleTabButtons()
+        slidePillToTab(tab, animated)
+        if (tab == Tab.APPS) {
+            appsPage.post {
+                styleCatButtons()
+                appCatButtons[activeAppCategory]?.let { slideCapsulePill(slidingCatPill, it, 200L, animated = false) }
+            }
+        } else if (tab == Tab.TRENDING) {
+            trendingPage.post {
+                styleTrendingFilterButtons()
+                trendingFilterButtons[activeTrendingFilter]?.let { slideCapsulePill(slidingTrendingPill, it, 200L, animated = false) }
+            }
+        }
+    }
+
+    private fun slidePillToTab(tab: Tab, animated: Boolean) {
+        val targetBtn = tabButtons[tab] ?: return
+        slideCapsulePill(slidingTabPill, targetBtn, 220L, animated)
+    }
+
+    private fun slideCapsulePill(pill: View, target: View, durationMs: Long, animated: Boolean) {
+        target.post {
+            val targetX = target.left.toFloat()
+            val targetW = target.width
+            val targetH = target.height
+            if (targetW <= 0 || targetH <= 0) return@post
+
+            pill.animate().cancel()
+            val prevW = (pill.width.takeIf { it > 0 } ?: pill.layoutParams.width).coerceAtLeast(1)
+            val lp = pill.layoutParams
+            val sizeChanged = lp.width != targetW || lp.height != targetH
+            if (sizeChanged) {
+                lp.width = targetW
+                lp.height = targetH
+                pill.layoutParams = lp
+            }
+            if (!animated) {
+                pill.pivotX = 0f
+                pill.scaleX = 1f
+                pill.translationX = targetX
+            } else {
+                pill.pivotX = 0f
+                pill.scaleX = (prevW.toFloat() / targetW.toFloat()).coerceIn(0.4f, 2.5f)
+                pill.animate()
+                    .translationX(targetX)
+                    .scaleX(1f)
+                    .setDuration(durationMs)
+                    .setInterpolator(appleEase)
+                    .start()
+            }
+        }
+    }
+
+    private fun <T> styleSlidingGroup(
+        buttons: Map<T, TextView>,
+        active: T,
+        slidingPill: View,
+        cornerDp: Float,
+        accent: Int
+    ) {
+        for ((key, btn) in buttons) {
+            val selected = key == active
+            val focused = btn.hasFocus()
+            btn.background = if (focused) {
+                LiquidTheme.glassDrawable(this, cornerDp, true, accent, if (LiquidTheme.isJetBlack) 0xFA else 0xFF)
+            } else {
+                null
+            }
+            btn.setTextColor(
+                when {
+                    focused -> if (LiquidTheme.isJetBlack) Color.WHITE else 0xFF0F172A.toInt()
+                    selected -> LiquidTheme.TEXT_PRIMARY
+                    else -> LiquidTheme.TEXT_MUTED
+                }
+            )
+            LiquidTheme.applyFocusSpring(btn, focused, 1.16f, 2f)
+        }
+        // Keep the sliding backdrop pill strictly underneath the text row so labels never vanish
+        slidingPill.translationZ = 0f
+        slidingPill.background = if (LiquidTheme.isJetBlack) {
+            LiquidTheme.glassDrawable(this, cornerDp, false, accent, 0xB8)
+        } else {
+            LiquidTheme.glassDrawable(this, cornerDp, false, 0xFFFFFFFF.toInt(), 0xF0)
+        }
+    }
+
+    private fun styleTabButtons() {
+        styleSlidingGroup(tabButtons, activeTab, slidingTabPill, 18f, LiquidTheme.ACCENT_CYAN)
+    }
+
+    private fun buildForYouPage(): ScrollView {
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            clipChildren = false
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 32f))
+        }
+
+        // 0. Personal greeting line
+        greetingText = TextView(this).apply {
+            textSize = 20f
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setShadowLayer(8f, 0f, 2f, 0xB0000000.toInt())
+            text = greetingLine()
+        }
+        col.addView(greetingText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = LiquidTheme.dp(this@MainActivity, 10f)
+            marginStart = LiquidTheme.dp(this@MainActivity, 4f)
+        })
+
+        // 1. Live Internet-Trending Shows & Movies Spotlight
+        val (heroCard, heroRefs) = buildSpotlightCard(matchPrefix = "INTERNET_TREND", accentStroke = LiquidTheme.ACCENT_CYAN)
+        heroStage = heroRefs
+        heroCardView = heroCard
+        col.addView(heroCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 226f)))
+
+        // 2. Pinned Apps Dock + Live Subscription Expiry Countdown Pill
+        val pinnedHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        pinnedHeaderRow.addView(
+            sectionHeader("Pinned Apps"),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        subscriptionsPill = makeTopIconButton(SubscriptionTracker.summaryPillText(prefs), LiquidTheme.ACCENT_GOLD) {
+            showSubscriptionsSheet()
+        }.apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        agentNotesPill = makeTopIconButton("📓 Jarvis & Friday", LiquidTheme.ACCENT_CYAN) {
+            showAgentNotebookSheet()
+        }
+        pinnedHeaderRow.addView(subscriptionsPill, marginEndParams(6f))
+        pinnedHeaderRow.addView(agentNotesPill)
+        col.addView(pinnedHeaderRow, sectionHeaderParams(14f))
+
+        val dockRv = horizontalRecycler()
+        dockAdapter = AppTileAdapter(
+            compactDock = true,
+            prefs = prefs,
+            onClickApp = { app, view ->
+                if (app.packageName == MANAGE_PINS_PKG) showManagePinsSheet() else launchAppWithGenie(app.packageName, view)
+            },
+            onLongClickApp = { if (it.packageName == MANAGE_PINS_PKG) showManagePinsSheet() else showAppActions(it) }
+        )
+        dockRv.adapter = dockAdapter
+        col.addView(dockRv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // 2.5 Gemini's daily picks, learned from what the user actually watches
+        picksAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { userFocusHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        picksSection = buildTrendingSection("✦  Gemini की आज की पसंद", picksAdapter, 18f)
+        picksSection.visibility = View.GONE
+        col.addView(picksSection)
+
+        // 2.6 Recently played from this launcher, to jump straight back in
+        recentAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { userFocusHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        recentSection = buildTrendingSection("⏱  हाल में चलाया", recentAdapter, 18f)
+        recentSection.visibility = View.GONE
+        col.addView(recentSection)
+
+        // 3. My Watchlist Row (Persistent User Favorites)
+        watchlistAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { userFocusHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        watchlistSection = buildTrendingSection("★  My Watchlist", watchlistAdapter, 18f)
+        col.addView(watchlistSection)
+
+        // Genre rows were removed at the user's request: For You now shows only the hero,
+        // pinned apps, Gemini's daily picks and the watchlist. Adapters stay so other refresh
+        // code (Trending, agents) keeps working without being added to this page.
+        scifiAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        indianAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        thrillerAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        actionAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun buildTrendingSection(title: String, adapter: MediaCardAdapter, topDp: Float): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            addView(sectionHeader(title), sectionHeaderParams(topDp))
+            val rv = horizontalRecycler()
+            rv.adapter = adapter
+            addView(rv)
+        }
+    }
+
+    /**
+     * Trending Now Hub (Movies, TV Shows & Web Series) with sliding sub-filter capsule.
+     */
+    private fun buildTrendingPage(): ScrollView {
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            clipChildren = false
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 32f))
+        }
+
+        // 1. Trending Now Liquid Glass Spotlight
+        val (spotCard, spotRefs) = buildSpotlightCard(matchPrefix = "% TRENDING NOW", accentStroke = 0xFF818CF8.toInt())
+        trendingStage = spotRefs
+        col.addView(spotCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 198f)))
+
+        // 2. Sliding Trending Filter Capsule (All / TV & Web Series / Movies)
+        val filterCapsule = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            background = LiquidTheme.glassDrawable(context, 18f, false, 0xFF4F46E5.toInt(), if (LiquidTheme.isJetBlack) 0x8C else 0xB4)
+            val p = LiquidTheme.dp(context, 4f)
+            setPadding(p, p, p, p)
+        }
+        slidingTrendingPill = View(this).apply {
+            background = if (LiquidTheme.isJetBlack) {
+                LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_CYAN, 0xC8)
+            } else {
+                LiquidTheme.glassDrawable(context, 14f, true, 0xFFFFFFFF.toInt(), 0xFA)
+            }
+        }
+        filterCapsule.addView(slidingTrendingPill, FrameLayout.LayoutParams(LiquidTheme.dp(this, 100f), LiquidTheme.dp(this, 28f)))
+
+        val filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+            translationZ = 24f
+        }
+        for (flt in TrendingFilter.values()) {
+            val btn = TextView(this).apply {
+                text = flt.label
+                textSize = 11.5f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                isFocusable = true
+                isClickable = true
+                setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 5f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 5f))
+                setOnFocusChangeListener { _, hasFocus ->
+                    if (hasFocus && activeTrendingFilter != flt) {
+                        selectTrendingFilter(flt, animated = true)
+                    } else {
+                        styleTrendingFilterButtons()
+                    }
+                }
+                setOnClickListener { selectTrendingFilter(flt, animated = true) }
+            }
+            trendingFilterButtons[flt] = btn
+            filterRow.addView(btn)
+        }
+        filterCapsule.addView(filterRow)
+        col.addView(filterCapsule, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 10f)
+        })
+
+        // 3. Filterable Trending Sections
+        trendingSeriesAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateTrendingSpotlight(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        trendingSeriesSection = buildTrendingSection("🔥  Trending TV Shows & Web Series", trendingSeriesAdapter, 12f)
+        col.addView(trendingSeriesSection)
+
+        trendingMoviesAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateTrendingSpotlight(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        trendingMoviesSection = buildTrendingSection("🎬  Trending Movies", trendingMoviesAdapter, 12f)
+        col.addView(trendingMoviesSection)
+
+        trendingSciFiAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateTrendingSpotlight(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        trendingSciFiSection = buildTrendingSection("🌌  Trending Sci-Fi & Thrillers", trendingSciFiAdapter, 12f)
+        col.addView(trendingSciFiSection)
+
+        trendingActionAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateTrendingSpotlight(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        trendingActionSection = buildTrendingSection("⚡  Trending Action & Superheroes", trendingActionAdapter, 12f)
+        col.addView(trendingActionSection)
+
+        trendingPlatformAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateTrendingSpotlight(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        trendingPlatformSection = buildTrendingSection("✨  Curated Highlights", trendingPlatformAdapter, 12f)
+        trendingPlatformSection.visibility = View.GONE
+        col.addView(trendingPlatformSection)
+
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun selectTrendingFilter(filter: TrendingFilter, animated: Boolean) {
+        activeTrendingFilter = filter
+        val isPlatformMode = filter == TrendingFilter.INDIAN ||
+            filter == TrendingFilter.NETFLIX ||
+            filter == TrendingFilter.PRIME ||
+            filter == TrendingFilter.HOTSTAR
+
+        trendingSeriesSection.visibility = if (filter == TrendingFilter.ALL || filter == TrendingFilter.SERIES) View.VISIBLE else View.GONE
+        trendingMoviesSection.visibility = if (filter == TrendingFilter.ALL || filter == TrendingFilter.MOVIES) View.VISIBLE else View.GONE
+        trendingSciFiSection.visibility = if (filter == TrendingFilter.ALL) View.VISIBLE else View.GONE
+        trendingActionSection.visibility = if (filter == TrendingFilter.ALL) View.VISIBLE else View.GONE
+        trendingPlatformSection.visibility = if (isPlatformMode) View.VISIBLE else View.GONE
+
+        if (isPlatformMode) {
+            val (heading, items) = when (filter) {
+                TrendingFilter.INDIAN -> "🇮🇳  Indian Picks & Web Originals" to catalog.getIndianPicks()
+                TrendingFilter.NETFLIX -> "🔴  Trending on Netflix" to catalog.getTrendingByPlatform(Platform.NETFLIX)
+                TrendingFilter.PRIME -> "🔵  Trending on Prime Video" to catalog.getTrendingByPlatform(Platform.PRIME)
+                TrendingFilter.HOTSTAR -> "⚡  Trending on JioHotstar" to catalog.getTrendingByPlatform(Platform.HOTSTAR)
+                else -> "" to emptyList()
+            }
+            (trendingPlatformSection.getChildAt(0) as? TextView)?.text = heading
+            trendingPlatformAdapter.submit(items)
+            items.firstOrNull()?.let { updateTrendingSpotlight(it) }
+        }
+        styleTrendingFilterButtons()
+        val target = trendingFilterButtons[filter] ?: return
+        slideCapsulePill(slidingTrendingPill, target, 200L, animated)
+    }
+
+    private fun styleTrendingFilterButtons() {
+        styleSlidingGroup(trendingFilterButtons, activeTrendingFilter, slidingTrendingPill, 14f, LiquidTheme.ACCENT_CYAN)
+    }
+
+    private fun buildSpotlightCard(matchPrefix: String, accentStroke: Int): Pair<LinearLayout, SpotlightStage> {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+            background = LiquidTheme.glassDrawable(context, 24f, false, accentStroke, if (LiquidTheme.isJetBlack) 0xA8 else 0xD8)
+            val pad = LiquidTheme.dp(context, 16f)
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val leftInfo = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val badges = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val platformPill = TextView(this).apply {
+            textSize = 10.5f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f))
+        }
+        val matchPill = TextView(this).apply {
+            textSize = 10.5f
+            setTextColor(if (LiquidTheme.isJetBlack) 0xFF34D399.toInt() else 0xFF047857.toInt())
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f))
+            background = LiquidTheme.solidPill(context, if (LiquidTheme.isJetBlack) 0x3310B981 else 0x22059669, 10f)
+            tag = matchPrefix
+        }
+        badges.addView(platformPill)
+        badges.addView(matchPill, marginEndParams(8f).apply { marginStart = LiquidTheme.dp(this@MainActivity, 8f) })
+        leftInfo.addView(badges)
+
+        val title = TextView(this).apply {
+            textSize = 27f
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        leftInfo.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 8f)
+        })
+
+        val meta = TextView(this).apply {
+            textSize = 12f
+            setTextColor(LiquidTheme.ACCENT_CYAN)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        leftInfo.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 4f)
+        })
+
+        val synopsis = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(LiquidTheme.TEXT_SECONDARY)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        leftInfo.addView(synopsis, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 8f)
+        })
+
+        lateinit var refs: SpotlightStage
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val playBtn = makeHeroButton("▶  Play Now", true) {
+            refs.currentItem?.let { launchMediaWithGenie(it, refs.playBtn) }
+        }
+        val trailerBtn = makeHeroButton("▶  Trailer", false) {
+            refs.currentItem?.let { launchTrailerWithGenie(it, refs.trailerBtn) }
+        }
+        val watchlistBtn = makeHeroButton("＋  Watchlist", false) {
+            refs.currentItem?.let { toggleWatchlistItem(it) }
+        }
+        // "Already watched" replaces the Gemini shortcut (Gemini stays in the top bar).
+        val geminiShortcutBtn = makeHeroButton("✓  देख लिया", false) {
+            refs.currentItem?.let { markAlreadyWatched(it) }
+        }
+
+        actionRow.addView(playBtn, marginEndParams(8f))
+        actionRow.addView(trailerBtn, marginEndParams(8f))
+        actionRow.addView(watchlistBtn, marginEndParams(8f))
+        actionRow.addView(geminiShortcutBtn)
+        leftInfo.addView(actionRow)
+
+        card.addView(leftInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+
+        val posterFrame = FrameLayout(this).apply {
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, LiquidTheme.dpF(context, 18f))
+                }
+            }
+        }
+        val poster = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        posterFrame.addView(poster, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        val leftBlendScrim = View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                if (LiquidTheme.isJetBlack) {
+                    intArrayOf(0xEE000000.toInt(), 0x66000000, 0x00000000)
+                } else {
+                    intArrayOf(0xCCF3F7FC.toInt(), 0x4DF3F7FC, 0x00F3F7FC)
+                }
+            )
+        }
+        posterFrame.addView(leftBlendScrim, FrameLayout.LayoutParams(LiquidTheme.dp(this, 96f), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START))
+
+        val topRim = View(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = LiquidTheme.dpF(context, 18f)
+                setColor(Color.TRANSPARENT)
+                setStroke(LiquidTheme.dp(context, 1f), if (LiquidTheme.isJetBlack) 0x30FFFFFF else 0x80FFFFFF.toInt())
+            }
+        }
+        posterFrame.addView(topRim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        card.addView(posterFrame, LinearLayout.LayoutParams(LiquidTheme.dp(this, 328f), ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            marginStart = LiquidTheme.dp(this@MainActivity, 16f)
+        })
+
+        refs = SpotlightStage(poster, platformPill, matchPill, title, meta, synopsis, playBtn, trailerBtn, watchlistBtn)
+        return card to refs
+    }
+
+    private fun makeHeroButton(
+        label: String,
+        primary: Boolean,
+        scaleTarget: Float = 1.14f,
+        onClick: () -> Unit
+    ): TextView {
+        val primaryRestBg = if (LiquidTheme.isJetBlack) Color.WHITE else 0xFF0F172A.toInt()
+        val primaryFocusBg = LiquidTheme.FOCUS_CTA_FILL
+        val primaryText = if (LiquidTheme.isJetBlack) 0xFF000000.toInt() else Color.WHITE
+        return TextView(this).apply {
+            text = label
+            textSize = 12.5f
+            setTextColor(if (primary) primaryText else LiquidTheme.TEXT_PRIMARY)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isFocusable = true
+            isClickable = true
+            background = if (primary) {
+                LiquidTheme.focusStateBackground(
+                    LiquidTheme.solidPill(context, primaryRestBg, 14f, focused = false),
+                    LiquidTheme.solidPill(context, primaryFocusBg, 14f, focused = true)
+                )
+            } else {
+                LiquidTheme.focusStateBackground(
+                    LiquidTheme.glassDrawable(context, 14f, false),
+                    LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.FOCUS_PRIMARY)
+                )
+            }
+            setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 8f))
+            setOnFocusChangeListener { v, f ->
+                val tv = v as TextView
+                if (primary) {
+                    tv.setTextColor(if (f) Color.WHITE else primaryText)
+                } else {
+                    tv.setTextColor(if (f) (if (LiquidTheme.isJetBlack) Color.WHITE else 0xFF0F172A.toInt()) else LiquidTheme.TEXT_PRIMARY)
+                }
+                LiquidTheme.applyFocusSpring(v, f, scaleTarget, 2f)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    /**
+     * Clean Apple Liquid Glass Apps Hub:
+     * Sliding Category Filter Capsule + Balanced 5-Column Smooth Glass App Grid.
+     */
+    private fun buildAppsPage(): LinearLayout {
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 18f))
+        }
+
+        // 1. Header Row: Sliding Category Filter Capsule + Subtle Helper Hint
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        val catCapsule = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0x8C else 0xB4)
+            val p = LiquidTheme.dp(context, 4f)
+            setPadding(p, p, p, p)
+        }
+        slidingCatPill = View(this).apply {
+            background = if (LiquidTheme.isJetBlack) {
+                LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_CYAN, 0xC8)
+            } else {
+                LiquidTheme.glassDrawable(context, 14f, true, 0xFFFFFFFF.toInt(), 0xFA)
+            }
+        }
+        catCapsule.addView(slidingCatPill, FrameLayout.LayoutParams(LiquidTheme.dp(this, 90f), LiquidTheme.dp(this, 28f), Gravity.START or Gravity.CENTER_VERTICAL))
+
+        val catRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            translationZ = 24f
+        }
+        for (cat in AppCategory.values()) {
+            val btn = TextView(this).apply {
+                text = cat.label
+                textSize = 11.5f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                isFocusable = true
+                isClickable = true
+                setPadding(LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 6f))
+                setOnFocusChangeListener { _, hasFocus ->
+                    if (hasFocus && activeAppCategory != cat) {
+                        selectAppCategory(cat, animated = true)
+                    } else {
+                        styleCatButtons()
+                    }
+                }
+                setOnClickListener { selectAppCategory(cat, animated = true) }
+            }
+            appCatButtons[cat] = btn
+            catRow.addView(btn)
+        }
+        catCapsule.addView(catRow)
+        headerRow.addView(catCapsule, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        appsHintLabel = TextView(this).apply {
+            text = "Hold OK on any app to Pin or Uninstall"
+            textSize = 11.5f
+            setTextColor(LiquidTheme.TEXT_MUTED)
+            gravity = Gravity.END
+        }
+        headerRow.addView(appsHintLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        page.addView(headerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // 2. 5-Column Smooth Glass App Grid
+        val rv = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(context, 5)
+            clipToPadding = false
+            clipChildren = false
+            setPadding(0, LiquidTheme.dp(context, 8f), 0, LiquidTheme.dp(context, 16f))
+        }
+        appsGridAdapter = AppTileAdapter(
+            compactDock = false,
+            prefs = prefs,
+            onClickApp = { app, view ->
+                if (activeAppCategory == AppCategory.UNINSTALL) {
+                    confirmUninstallApp(app)
+                } else {
+                    launchAppWithGenie(app.packageName, view)
+                }
+            },
+            onLongClickApp = { showAppActions(it) }
+        )
+        rv.adapter = appsGridAdapter
+        page.addView(rv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 10f)
+        })
+
+        appsEmptyLabel = TextView(this).apply {
+            text = "No apps found in this section"
+            textSize = 14f
+            setTextColor(LiquidTheme.TEXT_MUTED)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        page.addView(appsEmptyLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 24f)
+        })
+
+        selectAppCategory(AppCategory.ALL, animated = false)
+        return page
+    }
+
+    private fun selectAppCategory(cat: AppCategory, animated: Boolean) {
+        activeAppCategory = cat
+        val filtered = when (cat) {
+            AppCategory.ALL -> allApps
+            AppCategory.UNINSTALL -> allApps.filter { it.isUninstallable }
+            else -> allApps.filter { it.category == cat }
+        }
+        if (::appsGridAdapter.isInitialized) {
+            appsGridAdapter.submit(filtered, uninstallMode = (cat == AppCategory.UNINSTALL))
+        }
+        if (::appsEmptyLabel.isInitialized) {
+            appsEmptyLabel.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+            if (cat == AppCategory.UNINSTALL) {
+                appsEmptyLabel.text = "No user-installed apps remaining to uninstall"
+            } else {
+                appsEmptyLabel.text = "No apps in this section"
+            }
+        }
+        if (::appsHintLabel.isInitialized) {
+            if (cat == AppCategory.UNINSTALL) {
+                appsHintLabel.text = "Select an app to Uninstall  •  System apps hidden"
+                appsHintLabel.setTextColor(LiquidTheme.ACCENT_ROSE)
+            } else {
+                appsHintLabel.text = "Hold OK on any app to Pin or Uninstall"
+                appsHintLabel.setTextColor(LiquidTheme.TEXT_MUTED)
+            }
+        }
+        styleCatButtons()
+        val target = appCatButtons[cat] ?: return
+        slideCapsulePill(slidingCatPill, target, 200L, animated)
+    }
+
+    private fun styleCatButtons() {
+        styleSlidingGroup(appCatButtons, activeAppCategory, slidingCatPill, 14f, LiquidTheme.ACCENT_CYAN)
+    }
+
+    private fun sectionHeader(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 14.5f
+            letterSpacing = 0.01f
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+    }
+
+    private fun sectionHeaderParams(topDp: Float): LinearLayout.LayoutParams {
+        return LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, topDp)
+            bottomMargin = LiquidTheme.dp(this@MainActivity, 8f)
+        }
+    }
+
+    private fun horizontalRecycler(): RecyclerView {
+        return RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
+            setHasFixedSize(true)
+            setItemViewCacheSize(6)
+            clipToPadding = false
+            clipChildren = false
+            setPadding(LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 18f), LiquidTheme.dp(context, 12f))
+        }
+    }
+
+    private fun updateHero(item: MediaItem) {
+        if (heroCardView?.visibility != View.VISIBLE) {
+            heroStage.currentItem = item
+            backdropView.setAccentColor(item.accentColor)
+            return
+        }
+        updateSpotlightStage(heroStage, item, updateGlobalBackdrop = true)
+    }
+
+    private fun updateTrendingSpotlight(item: MediaItem) = updateSpotlightStage(trendingStage, item, updateGlobalBackdrop = activeTab == Tab.TRENDING)
+
+    private fun updateSpotlightStage(stage: SpotlightStage, item: MediaItem, updateGlobalBackdrop: Boolean) {
+        stage.currentItem = item
+        if (updateGlobalBackdrop) {
+            backdropView.setAccentColor(item.accentColor)
+        }
+        stage.platformPill.text = item.platform.displayName.uppercase()
+        stage.platformPill.background = LiquidTheme.solidPill(this, item.platform.badgeColor, 10f)
+        val suffix = (stage.matchPill.tag as? String) ?: "% MATCH"
+        if (suffix == "INTERNET_TREND") {
+            val tagPrefix = if (catalog.isWebTrendingMatch(item) || item.id.startsWith("live_")) "🌐 INTERNET TRENDING NOW" else "🔥 TRENDING ON OTT"
+            stage.matchPill.text = "$tagPrefix  •  ${catalog.computeMatchPercent(item)}% MATCH"
+        } else {
+            stage.matchPill.text = "${catalog.computeMatchPercent(item)}$suffix"
+        }
+        stage.title.text = item.title
+        stage.meta.text = "${item.year}  •  ★ ${item.rating}  •  ${item.runtimeOrSeasons}  •  ${item.tags.joinToString(" • ")}"
+        val why = DailyPicks.reasonFor(item.id)
+        stage.synopsis.text = when {
+            suffix == "INTERNET_TREND" && (catalog.isWebTrendingMatch(item) || item.id.startsWith("live_")) ->
+                "🔥 इंटरनेट पर अभी ट्रेंडिंग — ${item.synopsis}"
+            !why.isNullOrBlank() -> "✦ $why  —  ${item.synopsis}"
+            else -> item.synopsis
+        }
+        stage.watchlistBtn.text = if (prefs.isInWatchlist(item.id)) "✓  Saved" else "＋  Watchlist"
+        stage.poster.setImageDrawable(
+            GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(item.accentColor, item.secondaryColor)
+            )
+        )
+        stage.artJob?.cancel()
+        stage.artJob = scope.launch {
+            val bmp = artworkLoader.loadArtwork(item, 480, 300)
+            if (bmp != null && stage.currentItem?.id == item.id) {
+                stage.poster.setImageBitmap(bmp)
+            }
+        }
+    }
+
+    private fun refreshPersonalizedData() {
+        refreshWatchlist()
+        refreshDailyPicks(force = false)
+        scifiAdapter.submit(catalog.getPersonalizedForBucket(GenreBucket.SCIFI_MYSTERY))
+        indianAdapter.submit(catalog.getIndianPicks())
+        thrillerAdapter.submit(catalog.getPersonalizedForBucket(GenreBucket.THRILLER))
+        actionAdapter.submit(catalog.getPersonalizedForBucket(GenreBucket.ACTION_HERO))
+
+        trendingSeriesAdapter.submit(catalog.getTrendingSeries())
+        trendingMoviesAdapter.submit(catalog.getTrendingMovies())
+        trendingSciFiAdapter.submit(catalog.getTrendingSciFiThriller())
+        trendingActionAdapter.submit(catalog.getTrendingAction())
+        if (activeTrendingFilter == TrendingFilter.INDIAN ||
+            activeTrendingFilter == TrendingFilter.NETFLIX ||
+            activeTrendingFilter == TrendingFilter.PRIME ||
+            activeTrendingFilter == TrendingFilter.HOTSTAR
+        ) {
+            selectTrendingFilter(activeTrendingFilter, animated = false)
+        }
+    }
+
+    /** Shows today's Gemini picks (cached instantly, refreshed in the background when stale). */
+    private fun refreshDailyPicks(force: Boolean) {
+        if (!::picksAdapter.isInitialized) return
+        val cached = DailyPicks.cached(this, catalog)
+        showPicks(cached)
+        if (picksJob?.isActive == true) return
+        picksJob = scope.launch {
+            val fresh = DailyPicks.refreshIfNeeded(this@MainActivity, catalog, prefs, force)
+            if (fresh.map { it.item.id } != cached.map { it.item.id }) showPicks(fresh)
+        }
+    }
+
+    /** Home hero: today's live Internet-trending show or movie. */
+    private fun personalHero(): MediaItem =
+        catalog.getLiveInternetTrendingList().firstOrNull() ?: catalog.getHeroSpotlight()
+
+    private fun showPicks(picks: List<DailyPicks.Pick>) {
+        if (picks.isEmpty()) return
+        picksAdapter.submit(picks.map { it.item })
+        picksSection.visibility = View.VISIBLE
+        lastTopPickId = picks.first().item.id
+    }
+
+    private fun refreshRecentRow() {
+        if (!::recentAdapter.isInitialized) return
+        val items = catalog.getItemsByIds(TasteProfile.recentlyPlayedIds())
+        recentAdapter.submit(items)
+        recentSection.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun refreshWatchlist() {
+        refreshRecentRow()
+        // Titles on expired platforms move to the end (and show an EXPIRED badge).
+        val saved = catalog.getItemsByIds(prefs.getWatchlistIds())
+            .filterNot { TasteProfile.isWatched(it.id) }
+            .sortedBy { PlatformAccess.isExpired(it.platform) }
+        if (::watchlistAdapter.isInitialized) {
+            watchlistAdapter.submit(saved)
+        }
+        if (::watchlistSection.isInitialized) {
+            watchlistSection.visibility = if (saved.isNotEmpty()) View.VISIBLE else View.GONE
+        }
+        if (::heroStage.isInitialized) {
+            heroStage.currentItem?.let {
+                heroStage.watchlistBtn.text = if (prefs.isInWatchlist(it.id)) "✓  Saved" else "＋  Watchlist"
+            }
+        }
+        if (::trendingStage.isInitialized) {
+            trendingStage.currentItem?.let {
+                trendingStage.watchlistBtn.text = if (prefs.isInWatchlist(it.id)) "✓  Saved" else "＋  Watchlist"
+            }
+        }
+    }
+
+    private fun toggleWatchlistItem(item: MediaItem) {
+        val added = prefs.toggleWatchlist(item.id)
+        TasteProfile.record(item, if (added) TasteProfile.Signal.WATCHLIST_ADD else TasteProfile.Signal.WATCHLIST_REMOVE)
+        refreshWatchlist()
+        val msg = if (added) "Saved ${item.title} to My Watchlist" else "Removed ${item.title} from Watchlist"
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun loadGoogleWallpaper(advanceNext: Boolean) {
+        if (!::backdropView.isInitialized) return
+        scope.launch {
+            if (!advanceNext && !backdropView.hasWallpaper()) {
+                val cached = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    GoogleWallpaperController.loadCachedDiskWallpaper(this@MainActivity)
+                }
+                if (cached != null && LiquidTheme.preset == ThemePreset.GOOGLE_WALLPAPER && ::backdropView.isInitialized) {
+                    backdropView.setWallpaperBitmap(cached)
+                }
+            }
+            val fresh = GoogleWallpaperController.fetchGoogleWallpaper(this@MainActivity, advanceNext)
+            if (fresh != null && LiquidTheme.preset == ThemePreset.GOOGLE_WALLPAPER && ::backdropView.isInitialized) {
+                backdropView.setWallpaperBitmap(fresh)
+            }
+        }
+    }
+
+    private fun showThemeChooser() {
+        val current = prefs.getThemePreset()
+        val presets = listOf(
+            ThemePreset.JET_BLACK to "🌑",
+            ThemePreset.MIDNIGHT_OCEAN to "🌊",
+            ThemePreset.WARM_CINEMA to "🍿",
+            ThemePreset.LIGHT to "☀",
+            ThemePreset.GOOGLE_WALLPAPER to "🖼"
+        )
+        val actions = presets.map { (preset, icon) ->
+            val label = if (current == preset) "✓  $icon  ${preset.label}" else "$icon  ${preset.label}"
+            label to { switchThemePreset(preset) }
+        }.toMutableList()
+        if (current == ThemePreset.GOOGLE_WALLPAPER) {
+            actions.add("🔄  Next Google TV Wallpaper" to {
+                loadGoogleWallpaper(advanceNext = true)
+            })
+        }
+        actions.add("✨  Launch Google TV Ambient" to {
+            if (!GoogleWallpaperController.launchGoogleAmbient(this)) {
+                GoogleWallpaperController.openGoogleAmbientSettings(this)
+            }
+        })
+        actions.add("⚙  Google Ambient Settings" to {
+            GoogleWallpaperController.openGoogleAmbientSettings(this)
+        })
+        actions.add("✕  Close" to {})
+
+        showGlassActionSheet(
+            heading = "Theme & Google TV Wallpapers",
+            accent = LiquidTheme.ACCENT_CYAN,
+            returnFocus = themeBtn,
+            initialFocusIdx = current.id.coerceIn(0, presets.lastIndex),
+            actions = actions
+        )
+    }
+
+    private fun switchThemePreset(next: ThemePreset) {
+        if (prefs.getThemePreset() == next) return
+        prefs.setThemePreset(next)
+        LiquidTheme.preset = next
+        recreate()
+    }
+
+    private fun loadApps() {
+        scope.launch {
+            allApps = appRepo.loadApps()
+            PlatformAccess.update(prefs, allApps)
+            refreshPersonalizedData()
+            val favorites = allApps.filter { it.isFavorite }.ifEmpty { allApps.take(7) }
+            dockAdapter.submit(favorites + manageTileEntry())
+            selectAppCategory(activeAppCategory, animated = false)
+        }
+    }
+
+    private fun markAlreadyWatched(item: MediaItem) {
+        TasteProfile.markWatched(item)
+        if (prefs.isInWatchlist(item.id)) prefs.toggleWatchlist(item.id)
+        Toast.makeText(this, "${item.title}: देख लिया ✓  अब ये दोबारा नहीं दिखेगा", Toast.LENGTH_SHORT).show()
+        refreshWatchlist()
+        val picks = DailyPicks.cached(this, catalog)
+        showPicks(picks)
+        picksAdapter.submit(picks.map { it.item })
+        if (picks.isEmpty()) picksSection.visibility = View.GONE
+        updateHero(personalHero())
+        if (::trendingStage.isInitialized && trendingStage.currentItem?.id == item.id) {
+            catalog.getTrendingSpotlight().takeIf { !TasteProfile.isWatched(it.id) }?.let { updateTrendingSpotlight(it) }
+        }
+    }
+
+    /** Hero follows focus; auto-rotation pauses for a while after the user moves around. */
+    private fun userFocusHero(item: MediaItem) {
+        lastUserHeroMs = System.currentTimeMillis()
+        updateHero(item)
+    }
+
+    /** Every few seconds, fade the hero to the next Gemini pick while the user is idle on For You. */
+    private fun rotateHeroIfIdle() {
+        if (activeTab != Tab.FOR_YOU || !::heroStage.isInitialized || heroCardView?.visibility != View.VISIBLE) return
+        if (appActionOverlay.visibility == View.VISIBLE || geminiOverlay.visibility == View.VISIBLE ||
+            (::standbyOverlay.isInitialized && standbyOverlay.visibility == View.VISIBLE)
+        ) return
+        if (System.currentTimeMillis() - lastUserHeroMs < HERO_IDLE_MS) return
+        val focus = currentFocus
+        if (focus != null && focus != heroStage.playBtn && isInsideMediaRow(focus)) return
+        val trendingNow = catalog.getLiveInternetTrendingList()
+        if (trendingNow.size < 2) return
+        heroRotateIdx = (heroRotateIdx + 1) % trendingNow.size
+        val next = trendingNow[heroRotateIdx]
+        val card = heroCardView ?: return
+        card.animate().alpha(0f).setDuration(260).withEndAction {
+            updateHero(next)
+            card.animate().alpha(1f).setDuration(360).start()
+        }.start()
+    }
+
+    private fun isInsideMediaRow(v: View): Boolean {
+        var p = v.parent
+        while (p != null) {
+            if (p is androidx.recyclerview.widget.RecyclerView && p.adapter is MediaCardAdapter) return true
+            p = p.parent
+        }
+        return false
+    }
+
+    /**
+     * After an app update Android can kill the process and mark the remote-button accessibility
+     * service as "crashed"; it then stays off (no mic key, power, picture-mode popup) until
+     * re-enabled. If it's enabled in settings but not bound, flip the setting to rebind it.
+     */
+    private fun reviveRemoteServiceIfDead() {
+        scope.launch {
+            kotlinx.coroutines.delay(4000)
+            if (RemoteButtonService.isBound()) return@launch
+            try {
+                val key = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                val current = Settings.Secure.getString(contentResolver, key).orEmpty()
+                if (!current.contains("$packageName/")) return@launch
+                Settings.Secure.putString(contentResolver, key, "")
+                kotlinx.coroutines.delay(800)
+                Settings.Secure.putString(contentResolver, key, current)
+                Settings.Secure.putInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** Greeting by time of day, plus today's date (Hindi). */
+    private fun greetingLine(): String {
+        val cal = java.util.Calendar.getInstance()
+        val hello = when (cal.get(java.util.Calendar.HOUR_OF_DAY)) {
+            in 4..11 -> "सुप्रभात ☀️"
+            in 12..16 -> "नमस्ते 🌤️"
+            in 17..20 -> "शुभ संध्या 🌆"
+            else -> "शुभ रात्रि 🌙"
+        }
+        val date = java.text.SimpleDateFormat("EEEE, d MMMM", java.util.Locale("hi", "IN")).format(cal.time)
+        return "$hello   •   $date"
+    }
+
+    private var manageTile: AppEntry? = null
+
+    /** Last tile on the pinned dock: opens the add / remove pinned apps sheet. */
+    private fun manageTileEntry(): AppEntry {
+        manageTile?.let { return it }
+        val w = 288; val h = 162
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        val bg = android.graphics.Paint().apply {
+            shader = android.graphics.LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), 0xFF1E293B.toInt(), 0xFF312E81.toInt(), android.graphics.Shader.TileMode.CLAMP)
+        }
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bg)
+        val plus = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; textSize = 76f; textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        c.drawText("+", w / 2f, h / 2f + 22f, plus)
+        val entry = AppEntry(
+            packageName = MANAGE_PINS_PKG,
+            label = "Add / Remove",
+            banner = android.graphics.drawable.BitmapDrawable(resources, bmp),
+            icon = null,
+            isFavorite = false,
+            category = AppCategory.TOOLS
+        )
+        manageTile = entry
+        return entry
+    }
+
+    /** Lets the user pin or unpin any installed app; stays open for several changes. */
+    private fun showManagePinsSheet(focusPkg: String? = null) {
+        val pinned = prefs.getPinnedPackages()
+        val apps = allApps.filter { it.packageName != packageName }
+            .sortedWith(compareByDescending<AppEntry> { it.packageName in pinned }.thenBy { it.label.lowercase() })
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        actions.add("✓  Done" to {})
+        apps.forEachIndexed { i, app ->
+            val isPinned = app.packageName in pinned
+            actions.add((if (isPinned) "★  ${app.label}   —  हटाएँ" else "＋  ${app.label}   —  जोड़ें") to {
+                prefs.togglePinnedPackage(app.packageName)
+                loadApps()
+                showManagePinsSheet(focusPkg = app.packageName)
+            })
+        }
+        showGlassActionSheet(
+            heading = "Pinned Apps जोड़ें / हटाएँ",
+            accent = LiquidTheme.ACCENT_CYAN,
+            returnFocus = currentFocus,
+            // Keep the highlight on the app just changed, even though it moved in the list.
+            initialFocusIdx = focusPkg?.let { pkg -> apps.indexOfFirst { it.packageName == pkg }.takeIf { it >= 0 }?.plus(1) } ?: 0,
+            actions = actions
+        )
+    }
+
+    private fun showAppActions(app: AppEntry) {
+        val actions = mutableListOf<Pair<String, () -> Unit>>(
+            "▶  Open ${app.label}" to { launchAppWithGenie(app.packageName, appActionOverlay) },
+            (if (app.isFavorite) "★  Unpin from Home Dock" else "☆  Pin to Home Dock") to {
+                prefs.togglePinnedPackage(app.packageName)
+                loadApps()
+            }
+        )
+        if (app.isFavorite) {
+            val pinned = prefs.getPinnedPackages()
+            val idx = pinned.indexOf(app.packageName)
+            if (idx > 0) {
+                actions.add("◀  Move Earlier on Dock" to {
+                    prefs.movePinnedPackage(app.packageName, -1)
+                    loadApps()
+                })
+            }
+            if (idx in 0 until pinned.lastIndex) {
+                actions.add("▶  Move Later on Dock" to {
+                    prefs.movePinnedPackage(app.packageName, +1)
+                    loadApps()
+                })
+            }
+        }
+        val trackedSvc = SubscriptionTracker.serviceForApp(app.packageName, app.label)
+        val hasSavedPlan = SubscriptionTracker.getStatus(prefs, trackedSvc).expiryMs != null
+        if (app.category == AppCategory.STREAMING || SubscriptionTracker.serviceForPackage(app.packageName) != null || hasSavedPlan) {
+            actions.add("🎟  Set ${app.label} Countdown / Expiry" to {
+                showSubscriptionDurationPicker(trackedSvc)
+            })
+        }
+        actions.add("ℹ  App Info / Force Stop" to {
+            pendingAppsRefresh = true
+            appRepo.openAppInfo(app.packageName)
+        })
+        if (app.isUninstallable) {
+            actions.add("🗑  Uninstall ${app.label}" to {
+                pendingAppsRefresh = true
+                appRepo.uninstallApp(app.packageName)
+            })
+        }
+        actions.add("✕  Close" to {})
+
+        showGlassActionSheet(
+            heading = app.label,
+            accent = LiquidTheme.ACCENT_CYAN,
+            returnFocus = currentFocus,
+            actions = actions
+        )
+    }
+
+    private fun confirmUninstallApp(app: AppEntry) {
+        showGlassActionSheet(
+            heading = "Uninstall ${app.label}?",
+            accent = LiquidTheme.ACCENT_ROSE,
+            returnFocus = currentFocus,
+            actions = listOf(
+                "🗑  Confirm Uninstall ${app.label}" to {
+                    pendingAppsRefresh = true
+                    appRepo.uninstallApp(app.packageName)
+                },
+                "ℹ  App Info & Storage" to {
+                    pendingAppsRefresh = true
+                    appRepo.openAppInfo(app.packageName)
+                },
+                "✕  Cancel" to {}
+            )
+        )
+    }
+
+    private fun showMediaActions(item: MediaItem) {
+        val inWatchlist = prefs.isInWatchlist(item.id)
+        showGlassActionSheet(
+            heading = "${item.title} (${item.year}) • ★ ${item.rating}",
+            accent = item.accentColor,
+            returnFocus = currentFocus,
+            actions = listOf(
+                "▶  Play on ${item.platform.displayName}" to { launchMediaWithGenie(item, heroStage.playBtn) },
+                "▶  Watch YouTube Trailer" to { launchTrailerWithGenie(item, heroStage.trailerBtn) },
+                (if (inWatchlist) "✓  Remove from Watchlist" else "＋  Save to My Watchlist") to { toggleWatchlistItem(item) },
+                "✓  देख लिया (दोबारा मत दिखाओ)" to { markAlreadyWatched(item) },
+                "✦  Ask Gemini about ${item.title}" to {
+                    TasteProfile.record(item, TasteProfile.Signal.GEMINI_ASK)
+                    openGeminiWithQuery(item.title)
+                },
+                "✕  Close" to {}
+            )
+        )
+    }
+
+    private fun hideActionOverlay() {
+        appActionOverlay.visibility = View.GONE
+        mainCol.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        val restore = overlayReturnFocus ?: tabButtons[activeTab]
+        overlayReturnFocus = null
+        restore?.post { restore.requestFocus() }
+    }
+
+    private fun showGlassActionSheet(
+        heading: String,
+        accent: Int,
+        returnFocus: View? = null,
+        initialFocusIdx: Int = 0,
+        actions: List<Pair<String, () -> Unit>>
+    ) {
+        overlayReturnFocus = returnFocus ?: currentFocus ?: tabButtons[activeTab]
+        appActionOverlay.removeAllViews()
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            clipChildren = false
+            clipToPadding = false
+            background = LiquidTheme.glassDrawable(context, 24f, true, accent, 0xF5)
+            val pad = LiquidTheme.dp(context, 22f)
+            setPadding(pad, pad, pad, pad)
+        }
+        val title = TextView(this).apply {
+            text = heading
+            textSize = 17f
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            maxLines = 2
+        }
+        panel.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = LiquidTheme.dp(this@MainActivity, 14f)
+        })
+
+        val buttons = ArrayList<TextView>(actions.size)
+        // Long lists (e.g. pinning apps) scroll inside the sheet instead of running off-screen.
+        val longList = actions.size > 8
+        val buttonHost: LinearLayout = if (longList) LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            val hPad = LiquidTheme.dp(context, 14f)
+            setPadding(hPad, LiquidTheme.dp(context, 6f), hPad, LiquidTheme.dp(context, 6f))
+        } else panel
+        if (longList) {
+            val sv = ScrollView(this).apply {
+                isVerticalScrollBarEnabled = false
+                clipChildren = false
+                clipToPadding = false
+                addView(buttonHost)
+            }
+            panel.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 420f)))
+        }
+        for ((label, fn) in actions) {
+            val btn = makeHeroButton(label, false, scaleTarget = 1.07f) {
+                hideActionOverlay()
+                fn()
+            }.apply {
+                id = View.generateViewId()
+            }
+            buttons.add(btn)
+            buttonHost.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = LiquidTheme.dp(this@MainActivity, 8f)
+            })
+        }
+
+        // Trap D-pad navigation cleanly inside the sheet so focus can never escape to background tabs
+        for (i in buttons.indices) {
+            val b = buttons[i]
+            val prev = buttons[(i - 1 + buttons.size) % buttons.size]
+            val next = buttons[(i + 1) % buttons.size]
+            b.nextFocusUpId = prev.id
+            b.nextFocusDownId = next.id
+            b.nextFocusLeftId = b.id
+            b.nextFocusRightId = b.id
+        }
+
+        // Block background hierarchy focus BEFORE showing overlay
+        mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        mainCol.clearFocus()
+
+        appActionOverlay.addView(panel, FrameLayout.LayoutParams(LiquidTheme.dp(this, 420f), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        LiquidTheme.applyNewYorkTree(panel)
+        appActionOverlay.visibility = View.VISIBLE
+        appActionOverlay.bringToFront()
+
+        val targetBtn = buttons.getOrNull(initialFocusIdx) ?: buttons.firstOrNull()
+        targetBtn?.post {
+            targetBtn.requestFocus()
+        }
+    }
+
+    private fun scheduleAsyncBoost() {
+        scope.launch {
+            kotlinx.coroutines.delay(900L)
+            val summary = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                appRepo.killBackgroundProcesses(allApps)
+            }
+            ramPill.text = "⚡ ${summary.substringBefore(" free")}"
+        }
+    }
+
+    private fun launchAppWithGenie(packageName: String, originView: View?) {
+        genieOverlay.animateLaunch(originView) {
+            appRepo.launchApp(packageName)
+            scheduleAsyncBoost()
+        }
+    }
+
+    private fun launchTrailerWithGenie(item: MediaItem, originView: View?) {
+        TasteProfile.record(item, TasteProfile.Signal.TRAILER)
+        genieOverlay.animateLaunch(originView) {
+            scope.launch {
+                val trailerPkg = prefs.getDefaultAppPackage(DefaultAppRole.TRAILER)
+                if (!catalog.resolveAndLaunchTrailer(this@MainActivity, item, trailerPkg)) {
+                    Toast.makeText(this@MainActivity, "YouTube / SmartTube is not installed", Toast.LENGTH_SHORT).show()
+                }
+            }
+            scheduleAsyncBoost()
+        }
+    }
+
+    private fun launchMediaWithGenie(item: MediaItem, originView: View?) {
+        TasteProfile.record(item, TasteProfile.Signal.PLAY)
+        refreshRecentRow()
+        genieOverlay.animateLaunch(originView) {
+            if (!catalog.launchMedia(this, item)) {
+                Toast.makeText(this, "${item.platform.displayName} is not installed", Toast.LENGTH_SHORT).show()
+            }
+            scheduleAsyncBoost()
+        }
+    }
+
+    private fun isCinemaModeOn(): Boolean {
+        return try {
+            Settings.Global.getInt(contentResolver, "tv_picture_advance_video_mjc_effect", 2) == 0
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun updateCinemaPill() {
+        cinemaBtn.text = if (isCinemaModeOn()) "🎬 24p" else "📺 Smooth"
+    }
+
+    private fun toggleCinemaMode() {
+        val currentlyCinema = isCinemaModeOn()
+        val nextMjc = if (currentlyCinema) 2 else 0
+        val nextDnr = if (currentlyCinema) 2 else 0
+        val nextSharpness = if (currentlyCinema) 14 else 6
+        try {
+            Settings.Global.putInt(contentResolver, "tv_picture_advance_video_mjc_effect", nextMjc)
+            Settings.Global.putInt(contentResolver, "tv_picture_advance_video_dnr", nextDnr)
+            Settings.Global.putInt(contentResolver, "tv_picture_advance_video_mpeg_nr", nextDnr)
+            Settings.Global.putInt(contentResolver, "tv_picture_video_adaptive_luma_control", nextDnr)
+            Settings.Global.putInt(contentResolver, "tv_picture_video_de_counter", 1)
+            Settings.Global.putInt(contentResolver, "tv_picture_video_4k_uhd_upscaling", 1)
+            Settings.Global.putInt(contentResolver, "picture_sharpness", nextSharpness)
+            Settings.Global.putInt(contentResolver, "sound_dialog_enhancement", 1)
+            Settings.Global.putInt(contentResolver, "sound_advanced_dialogue_enhancer", 1)
+            Settings.Global.putInt(contentResolver, "sound_advanced_volume_leveler", 1)
+            updateCinemaPill()
+            val label = if (nextMjc == 0) "Cinema 24p Pro Picture ON" else "Smooth Motion 60fps Mode ON"
+            Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            appRepo.openSystemSettings()
+        }
+    }
+
+    private fun adjustTvVolume(direction: Int) {
+        val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+        val steps = if (direction == AudioManager.ADJUST_RAISE || direction == AudioManager.ADJUST_LOWER) 2 else 1
+        repeat(steps) {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        }
+    }
+
+    private fun boostRam() {
+        val summary = appRepo.killBackgroundProcesses(allApps)
+        ramPill.text = "⚡ ${summary.substringBefore(" free")}"
+        Toast.makeText(this, "RAM Boosted: $summary", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun triggerTvPowerOff() {
+        if (!RemoteButtonService.powerOffTv()) {
+            openStandbyClock(sleepBlackout = true)
+            Toast.makeText(this, "Enable LiquidTV in Accessibility for hardware Power Off", Toast.LENGTH_LONG).show()
+            appRepo.openSettingsSection("SETTINGS_ACCESSIBILITY")
+        }
+    }
+
+    private fun triggerTvRestart() {
+        if (!RemoteButtonService.restartTv()) {
+            Toast.makeText(this, "Enable LiquidTV in Accessibility for direct Restart", Toast.LENGTH_SHORT).show()
+            appRepo.openSettingsSection("SETTINGS_ABOUT")
+        }
+    }
+
+    private fun showDefaultAppsSheet() {
+        fun labelFor(pkg: String): String {
+            if (pkg.isBlank()) return "Smart (Auto)"
+            return allApps.firstOrNull { it.packageName == pkg }?.label ?: pkg
+        }
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        for (role in DefaultAppRole.values()) {
+            val current = labelFor(prefs.getDefaultAppPackage(role))
+            actions.add("${role.displayLabel}:  $current" to {
+                showDefaultAppPickerForRole(role)
+            })
+        }
+        actions.add("🔄  Reset All Defaults" to {
+            prefs.clearAllDefaultApps()
+            Toast.makeText(this, "All default apps reset", Toast.LENGTH_SHORT).show()
+            showDefaultAppsSheet()
+        })
+        actions.add("⚙  Android System Default Apps" to {
+            appRepo.openSettingsSection("SETTINGS_DEFAULT_APPS")
+        })
+        actions.add("✕  Close" to {})
+        showGlassActionSheet(
+            heading = "Gemini Voice Default Apps  •  Say \"Set SmartTube as default music app\"",
+            accent = LiquidTheme.ACCENT_CYAN,
+            returnFocus = tabButtons[activeTab],
+            actions = actions
+        )
+    }
+
+    private fun showDefaultAppPickerForRole(role: DefaultAppRole) {
+        val currentPkg = prefs.getDefaultAppPackage(role)
+        val candidates = allApps.sortedBy { it.label.lowercase() }.take(7)
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        for (app in candidates) {
+            val mark = if (app.packageName == currentPkg) "✓ " else ""
+            actions.add("$mark${app.label}" to {
+                prefs.setDefaultAppPackage(role, app.packageName)
+                Toast.makeText(this, "${role.displayLabel}: ${app.label}", Toast.LENGTH_SHORT).show()
+                showDefaultAppsSheet()
+            })
+        }
+        actions.add("←  Back" to { showDefaultAppsSheet() })
+        showGlassActionSheet(
+            heading = "Choose ${role.displayLabel}",
+            accent = LiquidTheme.ACCENT_CYAN,
+            returnFocus = tabButtons[activeTab],
+            actions = actions
+        )
+    }
+
+    private fun refreshAdBlockStatus() {
+        if (!::adBlockPill.isInitialized) return
+        val profile = AdBlockController.currentProfile(this)
+        adBlockPill.text = profile.shortBadge
+        val accent = if (profile == AdBlockProfile.OFF) LiquidTheme.ACCENT_GOLD else LiquidTheme.ACCENT_GREEN
+        adBlockPill.background = LiquidTheme.glassDrawable(this, 16f, adBlockPill.isFocused, accent)
+        if (profile != AdBlockProfile.OFF) {
+            scope.launch {
+                val res = AdBlockController.verifyLiveBlocking()
+                lastAdBlockResult = res
+                if (::adBlockPill.isInitialized && AdBlockController.currentProfile(this@MainActivity) != AdBlockProfile.OFF) {
+                    adBlockPill.text = if (res.allBlocked) "🛡 ${res.blockedCount}/${res.totalTested}" else profile.shortBadge
+                }
+            }
+        } else {
+            lastAdBlockResult = null
+        }
+    }
+
+    private fun applyAdBlockProfile(profile: AdBlockProfile) {
+        val ok = AdBlockController.applyProfile(this, prefs, profile)
+        if (!ok) {
+            Toast.makeText(this, "Could not update Private DNS", Toast.LENGTH_SHORT).show()
+            return
+        }
+        refreshAdBlockStatus()
+        if (profile == AdBlockProfile.OFF) {
+            Toast.makeText(this, "AdBlock paused (Automatic DNS)", Toast.LENGTH_SHORT).show()
+        } else {
+            runLiveAdBlockCheck(openSheet = false, toastPrefix = "${profile.label} active")
+        }
+    }
+
+    private fun runLiveAdBlockCheck(openSheet: Boolean = false, toastPrefix: String? = null) {
+        scope.launch {
+            val res = AdBlockController.verifyLiveBlocking()
+            lastAdBlockResult = res
+            val profile = AdBlockController.currentProfile(this@MainActivity)
+            refreshAdBlockStatus()
+            val summary = "${res.blockedCount}/${res.totalTested} ad servers blocked"
+            val msg = if (toastPrefix != null) "$toastPrefix • $summary" else "${profile.label}: $summary"
+            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+            if (openSheet) showAdBlockSheet()
+        }
+    }
+
+    private fun showAdBlockSheet() {
+        val active = AdBlockController.currentProfile(this)
+        val liveSuffix = lastAdBlockResult?.let { " • ${it.blockedCount}/${it.totalTested} Blocked" } ?: ""
+        val skippedNote = if (RemoteButtonService.youtubeAdsAutoSkipped > 0) " • ${RemoteButtonService.youtubeAdsAutoSkipped} YT Skip" else ""
+        val actions = listOf(
+            "${if (active == AdBlockProfile.HAGEZI_PRO_PLUS) "✓ " else ""}🛡  HaGeZi Pro++ (Recommended • TV Safe)" to {
+                applyAdBlockProfile(AdBlockProfile.HAGEZI_PRO_PLUS)
+            },
+            "${if (active == AdBlockProfile.HAGEZI_ULTIMATE) "✓ " else ""}🔥  HaGeZi Ultimate (Max Strict AdBlock)" to {
+                applyAdBlockProfile(AdBlockProfile.HAGEZI_ULTIMATE)
+            },
+            "${if (active == AdBlockProfile.ADGUARD) "✓ " else ""}🟢  AdGuard DNS (Ad & Tracker Block)" to {
+                applyAdBlockProfile(AdBlockProfile.ADGUARD)
+            },
+            "🔍  Verify Live Ad-Block Test Now" to {
+                runLiveAdBlockCheck(openSheet = true)
+            },
+            "⚡  YouTube Ad-Skip & SmartTube Guard: Active" to {
+                showAdBlockSheet()
+            },
+            "${if (active == AdBlockProfile.OFF) "✓ " else ""}⏸  Pause AdBlock (Automatic DNS)" to {
+                applyAdBlockProfile(AdBlockProfile.OFF)
+            },
+            "✕  Close" to {}
+        )
+        showGlassActionSheet(
+            heading = "TV AdBlock Shield  •  ${active.label}$liveSuffix$skippedNote",
+            accent = if (active == AdBlockProfile.OFF) LiquidTheme.ACCENT_GOLD else LiquidTheme.ACCENT_GREEN,
+            returnFocus = adBlockPill,
+            actions = actions
+        )
+    }
+
+    private fun showVoicePickerSheet(focusIdx: Int = 0) {
+        geminiOverlay.warmUpTts()
+        val options = geminiOverlay.getVoiceOptions()
+        val activeId = geminiOverlay.currentVoiceId()
+        val rate = prefs.getGeminiSpeechRate()
+        val nextRate = when {
+            rate < 0.98f -> 1.0f
+            rate < 1.08f -> 1.1f
+            else -> 0.92f
+        }
+        val speedLabel = when {
+            rate < 0.98f -> "0.92x Calm"
+            rate < 1.08f -> "1.0x Natural"
+            else -> "1.1x Crisp"
+        }
+
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        options.forEachIndexed { idx, opt ->
+            val prefix = if (opt.id == activeId) "✓ " else ""
+            actions.add("$prefix${opt.label}" to {
+                geminiOverlay.selectVoiceOption(opt, preview = true)
+                Toast.makeText(this, "Gemini Voice: ${opt.label.trim()}", Toast.LENGTH_SHORT).show()
+                showVoicePickerSheet(focusIdx = idx)
+            })
+        }
+        val speedIdx = actions.size
+        actions.add("🎚  Speed: $speedLabel  (Tap to switch)" to {
+            geminiOverlay.setSpeechRateOption(nextRate, preview = true)
+            showVoicePickerSheet(focusIdx = speedIdx)
+        })
+        actions.add("✓  Done" to { openGemini() })
+
+        showGlassActionSheet(
+            heading = "Gemini Indian Voice Picker  •  Tap any voice to preview",
+            accent = LiquidTheme.ACCENT_CYAN,
+            returnFocus = tabButtons[activeTab],
+            initialFocusIdx = focusIdx.coerceIn(0, actions.lastIndex),
+            actions = actions
+        )
+    }
+
+    private fun openGemini() {
+        if (geminiOverlay.visibility != View.VISIBLE) {
+            overlayReturnFocus = currentFocus ?: tabButtons[activeTab]
+            mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            mainCol.clearFocus()
+        }
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        geminiOverlay.openAndListen(granted)
+    }
+
+    private fun openGeminiWithQuery(query: String) {
+        overlayReturnFocus = currentFocus ?: tabButtons[activeTab]
+        mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        mainCol.clearFocus()
+        geminiOverlay.openWithQuery(query)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            if (geminiOverlay.visibility == View.VISIBLE) {
+                geminiOverlay.startListening(true)
+            }
+        }
+    }
+
+    private fun buildStandbyOverlay(): FrameLayout {
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { dismissStandbyClock() }
+        }
+        standbyContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 16f))
+        }
+        standbyTimeText = TextView(this).apply {
+            textSize = 56f
+            setTextColor(0xFFF8FAFC.toInt())
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            letterSpacing = -0.02f
+            maxLines = 1
+            gravity = Gravity.CENTER
+        }
+        standbyDateText = TextView(this).apply {
+            textSize = 16f
+            setTextColor(0xFF94A3B8.toInt())
+            gravity = Gravity.CENTER
+        }
+        standbyStatusText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(LiquidTheme.ACCENT_CYAN)
+            gravity = Gravity.CENTER
+            setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f))
+            background = LiquidTheme.solidPill(context, 0x2638BDF8, 12f)
+        }
+        standbyContent.addView(standbyTimeText)
+        standbyContent.addView(standbyDateText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 6f)
+        })
+        standbyContent.addView(standbyStatusText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 18f)
+        })
+        overlay.addView(standbyContent, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        return overlay
+    }
+
+    private fun updateClockUi() {
+        val now = Date()
+        val timeFmt = SimpleDateFormat("hh:mm a", Locale.getDefault())
+        val dateFmt = SimpleDateFormat("EEEE, MMM d", Locale.getDefault())
+        val timeStr = timeFmt.format(now)
+        if (sleepRemainingSec > 0) {
+            val mins = (sleepRemainingSec + 59) / 60
+            clockText.text = "⏲ ${mins}m • $timeStr"
+            clockText.setTextColor(LiquidTheme.ACCENT_GOLD)
+        } else {
+            clockText.text = timeStr
+            clockText.setTextColor(LiquidTheme.TEXT_PRIMARY)
+        }
+        if (::standbyTimeText.isInitialized) {
+            standbyTimeText.text = timeStr
+            standbyDateText.text = dateFmt.format(now)
+            standbyStatusText.text = when {
+                sleepDimmed -> "Sleep Timer Ended  •  Press OK or Back to wake"
+                sleepRemainingSec > 0 -> {
+                    val m = sleepRemainingSec / 60
+                    val s = sleepRemainingSec % 60
+                    String.format(Locale.getDefault(), "⏲ Sleep Timer  %02d:%02d  •  Press any key to exit", m, s)
+                }
+                else -> "StandBy Clock  •  Press any key to return"
+            }
+            if (standbyOverlay.visibility == View.VISIBLE) {
+                sleepDriftTick = (sleepDriftTick + 1) % 8
+                val dx = ((sleepDriftTick % 3) - 1) * LiquidTheme.dpF(this, 14f)
+                val dy = (((sleepDriftTick / 3) % 3) - 1) * LiquidTheme.dpF(this, 10f)
+                standbyContent.animate().translationX(dx).translationY(dy).setDuration(900L).start()
+            }
+        }
+    }
+
+    private fun refreshSubscriptionsUi() {
+        PlatformAccess.update(prefs, allApps)
+        if (::subscriptionsPill.isInitialized) {
+            subscriptionsPill.text = SubscriptionTracker.summaryPillText(prefs)
+        }
+        if (::dockAdapter.isInitialized) dockAdapter.notifyDataSetChanged()
+        if (::appsGridAdapter.isInitialized) appsGridAdapter.notifyDataSetChanged()
+    }
+
+    private fun showSubscriptionsSheet() {
+        val statuses = SubscriptionTracker.getAllStatuses(prefs, allApps)
+        val actions = statuses.map { st ->
+            val detail = when {
+                st.expiryMs == null -> "Not Set (Click to add countdown)"
+                (st.daysRemaining ?: 0) <= 0 -> "Expired (${st.formattedDate})"
+                else -> "${st.daysRemaining}d left • Ends ${st.formattedDate}"
+            }
+            "🎟  ${st.service.displayName}  —  $detail" to {
+                showSubscriptionDurationPicker(st.service)
+            }
+        } + ("✕  Close" to {})
+
+        showGlassActionSheet(
+            heading = "OTT Subscriptions & Expiry Tracker",
+            accent = LiquidTheme.ACCENT_GOLD,
+            returnFocus = if (::subscriptionsPill.isInitialized) subscriptionsPill else themeBtn,
+            actions = actions
+        )
+    }
+
+    private fun showSubscriptionDurationPicker(svc: TrackedSubscription) {
+        val cur = SubscriptionTracker.getStatus(prefs, svc)
+        val curNote = if (cur.formattedDate != null) " (${cur.daysRemaining}d left • ${cur.formattedDate})" else ""
+        val actions = listOf(
+            "📅  7 Days (1 Week)" to {
+                SubscriptionTracker.setDaysRemaining(prefs, svc.id, 7)
+                refreshSubscriptionsUi()
+                showSubscriptionsSheet()
+            },
+            "📅  15 Days" to {
+                SubscriptionTracker.setDaysRemaining(prefs, svc.id, 15)
+                refreshSubscriptionsUi()
+                showSubscriptionsSheet()
+            },
+            "📅  30 Days (1 Month)" to {
+                SubscriptionTracker.setDaysRemaining(prefs, svc.id, 30)
+                refreshSubscriptionsUi()
+                showSubscriptionsSheet()
+            },
+            "📅  90 Days (3 Months)" to {
+                SubscriptionTracker.setDaysRemaining(prefs, svc.id, 90)
+                refreshSubscriptionsUi()
+                showSubscriptionsSheet()
+            },
+            "📅  180 Days (6 Months)" to {
+                SubscriptionTracker.setDaysRemaining(prefs, svc.id, 180)
+                refreshSubscriptionsUi()
+                showSubscriptionsSheet()
+            },
+            "📅  365 Days (1 Year)" to {
+                SubscriptionTracker.setDaysRemaining(prefs, svc.id, 365)
+                refreshSubscriptionsUi()
+                showSubscriptionsSheet()
+            },
+            "🗑  Clear ${svc.displayName} Expiry" to {
+                SubscriptionTracker.clearSubscription(prefs, svc.id)
+                refreshSubscriptionsUi()
+                showSubscriptionsSheet()
+            },
+            "◀  Back to All Subscriptions" to { showSubscriptionsSheet() }
+        )
+        showGlassActionSheet(
+            heading = "${svc.displayName} Plan$curNote",
+            accent = LiquidTheme.ACCENT_GOLD,
+            returnFocus = if (::subscriptionsPill.isInitialized) subscriptionsPill else themeBtn,
+            actions = actions
+        )
+    }
+
+    private fun forceRefreshDailyCatalog() {
+        Toast.makeText(this, "Refreshing today's movies across all genres...", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            val updated = catalog.refreshLiveCatalog(this@MainActivity, force = true)
+            refreshPersonalizedData()
+            updateHero(personalHero())
+            updateTrendingSpotlight(catalog.getTrendingSpotlight())
+            Toast.makeText(
+                this@MainActivity,
+                if (updated) "Today's movies updated across all genres!" else "Daily genres refreshed.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun showAgentNotebookSheet() {
+        val snap = AgentNotebook.readSnapshot(this)
+        val actions = mutableListOf<Pair<String, () -> Unit>>(
+            "⚡  Run Jarvis & Friday Together" to {
+                Toast.makeText(this, "Jarvis & Friday researching trending shows & updating Notes...", Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    val summary = TvGuardianAgent.runOptimizationCycle(this@MainActivity, catalog, artworkLoader, appRepo, prefs, allApps)
+                    refreshPersonalizedData()
+                    updateHero(personalHero())
+                    updateTrendingSpotlight(catalog.getTrendingSpotlight())
+                    Toast.makeText(this@MainActivity, summary, Toast.LENGTH_LONG).show()
+                    showAgentNotebookSheet()
+                }
+            },
+            "🌐  Fetch Live Trending Shows & Movies" to {
+                Toast.makeText(this, "Jarvis & Friday searching Google for trending shows & movies...", Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    val intel = TvGuardianAgent.fetchTeamLiveWebIntel(this@MainActivity, catalog)
+                    refreshPersonalizedData()
+                    updateHero(personalHero())
+                    updateTrendingSpotlight(catalog.getTrendingSpotlight())
+                    Toast.makeText(this@MainActivity, intel.take(120), Toast.LENGTH_LONG).show()
+                    showAgentNotebookSheet()
+                }
+            },
+            "🌐  Web Intel: ${snap.webIntel.take(54)}" to { showAgentNotebookSheet() },
+            "🛡  Jarvis: ${snap.workingOn.take(54)}" to { showAgentNotebookSheet() },
+            "🐞  Friday: ${snap.agent2WorkingOn.take(54)}" to { showAgentNotebookSheet() },
+            "💬  Team Handoff: ${snap.handoffNote.take(52)}" to { showAgentNotebookSheet() }
+        )
+        snap.todoItems.take(2).forEach { item ->
+            actions.add("📋  NEXT: ${item.text.take(52)}" to {
+                AgentNotebook.completeTodo(this, item.text, author = "Jarvis & Friday")
+                Toast.makeText(this, "Marked completed in Shared Agent Notes", Toast.LENGTH_SHORT).show()
+                showAgentNotebookSheet()
+            })
+        }
+        snap.doneItems.takeLast(2).reversed().forEach { item ->
+            actions.add("✓  [${item.stamp}] ${item.text.take(48)}" to { showAgentNotebookSheet() })
+        }
+        // What the agents have taught themselves (self-learning Brain), most confident first.
+        AgentBrain.lessons(this).take(3).forEach { lesson ->
+            actions.add("🧠  (${lesson.confidence}/10) ${lesson.text.take(50)}" to { showAgentNotebookSheet() })
+        }
+        actions.add("✕  Close" to {})
+
+        showGlassActionSheet(
+            heading = "🤖 Jarvis & Friday Notes  •  ${snap.updatedAt}",
+            accent = LiquidTheme.ACCENT_CYAN,
+            returnFocus = if (::agentNotesPill.isInitialized) agentNotesPill else themeBtn,
+            actions = actions
+        )
+    }
+
+    private fun showClockAndSleepSheet() {
+        val nowLabel = SimpleDateFormat("EEE, MMM d • hh:mm a", Locale.getDefault()).format(Date())
+        val actions = mutableListOf<Pair<String, () -> Unit>>(
+            "🖼  Google TV Ambient Wallpaper" to {
+                if (!GoogleWallpaperController.launchGoogleAmbient(this)) {
+                    GoogleWallpaperController.openGoogleAmbientSettings(this)
+                }
+            },
+            "🌙  StandBy Ambient Clock (OLED)" to { openStandbyClock(sleepBlackout = false) },
+            "⏲  Sleep TV in 15 minutes" to { startSleepTimer(15) },
+            "⏲  Sleep TV in 30 minutes" to { startSleepTimer(30) },
+            "⏲  Sleep TV in 60 minutes" to { startSleepTimer(60) }
+        )
+        if (sleepRemainingSec > 0) {
+            val mins = (sleepRemainingSec + 59) / 60
+            actions.add("✕  Cancel Sleep Timer (${mins}m left)" to { cancelSleepTimer() })
+        }
+        actions.add("✕  Close" to {})
+
+        showGlassActionSheet(
+            heading = "Clock & Sleep Timer  •  $nowLabel",
+            accent = LiquidTheme.ACCENT_GOLD,
+            returnFocus = clockText,
+            actions = actions
+        )
+    }
+
+    private fun openStandbyClock(sleepBlackout: Boolean) {
+        sleepDimmed = sleepBlackout
+        overlayReturnFocus = currentFocus ?: clockText
+        mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        mainCol.clearFocus()
+        updateClockUi()
+        standbyContent.alpha = if (sleepBlackout) 0.16f else 1f
+        if (sleepBlackout) {
+            window.attributes = window.attributes.apply { screenBrightness = 0.01f }
+        }
+        standbyOverlay.alpha = 0f
+        standbyOverlay.visibility = View.VISIBLE
+        standbyOverlay.bringToFront()
+        standbyOverlay.animate().alpha(1f).setDuration(260L).start()
+        standbyOverlay.requestFocus()
+    }
+
+    private fun dismissStandbyClock() {
+        if (standbyOverlay.visibility != View.VISIBLE) return
+        if (sleepDimmed) {
+            sleepDimmed = false
+            window.attributes = window.attributes.apply { screenBrightness = -1f }
+            val am = getSystemService(AUDIO_SERVICE) as? AudioManager
+            am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+        }
+        standbyOverlay.visibility = View.GONE
+        mainCol.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        (overlayReturnFocus ?: clockText).post { (overlayReturnFocus ?: clockText).requestFocus() }
+        overlayReturnFocus = null
+    }
+
+    private fun startSleepTimer(minutes: Int) {
+        sleepRemainingSec = minutes * 60
+        clockHandler.removeCallbacks(sleepTick)
+        clockHandler.postDelayed(sleepTick, 1000L)
+        updateClockUi()
+        Toast.makeText(this, "Sleep timer set for $minutes minutes", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun cancelSleepTimer() {
+        sleepRemainingSec = 0
+        clockHandler.removeCallbacks(sleepTick)
+        updateClockUi()
+        Toast.makeText(this, "Sleep timer cancelled", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun triggerSleepTimeout() {
+        sleepRemainingSec = 0
+        clockHandler.removeCallbacks(sleepTick)
+        val am = getSystemService(AUDIO_SERVICE) as? AudioManager
+        am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+        openStandbyClock(sleepBlackout = true)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (::standbyOverlay.isInitialized && standbyOverlay.visibility == View.VISIBLE) {
+            dismissStandbyClock()
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_SEARCH ||
+            keyCode == KeyEvent.KEYCODE_VOICE_ASSIST ||
+            keyCode == KeyEvent.KEYCODE_ASSIST ||
+            keyCode == 261
+        ) {
+            openGemini()
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (appActionOverlay.visibility == View.VISIBLE) {
+                hideActionOverlay()
+                return true
+            }
+            if (geminiOverlay.visibility == View.VISIBLE) {
+                geminiOverlay.dismiss()
+                return true
+            }
+            if (activeTab != Tab.FOR_YOU) {
+                selectTab(Tab.FOR_YOU, animated = true)
+                tabButtons[Tab.FOR_YOU]?.requestFocus()
+                return true
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    companion object {
+        private const val REQ_MIC = 101
+        private const val MANAGE_PINS_PKG = "__liquidtv_manage_pins__"
+        @Volatile private var liveInstance: java.lang.ref.WeakReference<MainActivity>? = null
+        private const val HERO_ROTATE_MS = 12_000L
+        private const val HERO_IDLE_MS = 20_000L
+    }
+}
