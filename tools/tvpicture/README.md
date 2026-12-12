@@ -10,10 +10,15 @@ cannot reach the TV, so GitHub holds the code but the scripts and MCP server run
 ## Setup
 
 ```bash
-export TV_SERIAL=192.168.1.20:5555   # TV ip:port from `adb mdns services`
 cd tools/tvpicture
 python3 -m tvpicture status
 ```
+
+The TV is found automatically on whatever Wi-Fi the Mac and TV share: its IP and port can change
+(new Wi-Fi, restart) and nothing needs editing. It looks for a connected device of model `AI_PONT`,
+and otherwise finds the TV's "wireless debugging" announcement on the network (adb mDNS, then
+macOS `dns-sd`) and connects. Needs: TV and Mac on the same Wi-Fi, TV on, Wireless debugging on,
+and this Mac paired once. To force one address: `export TV_SERIAL=ip:port`.
 
 ## Commands
 
@@ -59,5 +64,5 @@ To use it from Claude Code, add to the project's `.mcp.json`:
 
 ```json
 {"mcpServers": {"tv-picture": {"command": "python3", "args": ["-m", "tvpicture.mcp_server"],
-  "env": {"PYTHONPATH": "/absolute/path/to/LiquidTV/tools/tvpicture", "TV_SERIAL": "192.168.1.20:5555"}}}}
+  "env": {"PYTHONPATH": "/absolute/path/to/LiquidTV/tools/tvpicture"}}}}
 ```

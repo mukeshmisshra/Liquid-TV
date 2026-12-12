@@ -11,7 +11,9 @@ import subprocess
 import time
 
 ADB = os.environ.get("TV_ADB", shutil.which("adb") or os.path.expanduser("~/platform-tools/adb"))
-DEVICE = os.environ.get("TV_SERIAL", "192.168.1.20:5555")
+DEVICE = os.environ.get("TV_SERIAL", "")  # empty = find the TV on the Wi-Fi by itself
+TV_MODEL = os.environ.get("TV_MODEL", "AI_PONT")
+_resolved = None
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(os.path.dirname(HERE), "data")
 
@@ -56,8 +58,89 @@ class TvError(RuntimeError):
     pass
 
 
+def _adb(*args, timeout=15):
+    return subprocess.run([ADB, *args], capture_output=True, text=True, timeout=timeout)
+
+
+def _online_tvs():
+    """Serials of connected devices whose model is the TV, mDNS names first."""
+    found = []
+    for line in _adb("devices", "-l").stdout.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device" and f"model:{TV_MODEL}" in line:
+            found.append(parts[0])
+    return sorted(found, key=lambda s: "._adb-tls-connect." not in s)
+
+
+def _dnssd_lines(*args, wait=3):
+    """Run macOS dns-sd for a few seconds (it never exits by itself) and return its output."""
+    if not shutil.which("dns-sd"):
+        return []
+    p = subprocess.Popen(["dns-sd", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    time.sleep(wait)
+    p.kill()
+    return p.communicate()[0].splitlines()
+
+
+def _dnssd_addresses():
+    """ip:port of every wireless-debugging device the Mac can see on this Wi-Fi."""
+    addrs = []
+    names = {l.split()[-1] for l in _dnssd_lines("-B", "_adb-tls-connect._tcp", "local.")
+             if " Add " in l and "_adb-tls-connect" in l}
+    for name in names:
+        host = port = None
+        for l in _dnssd_lines("-L", name, "_adb-tls-connect._tcp", "local.", wait=2):
+            if "can be reached at" in l:
+                hp = l.split("can be reached at", 1)[1].split()[0]
+                host, _, port = hp.rpartition(":")
+        if not host:
+            continue
+        for l in _dnssd_lines("-G", "v4", host, wait=2):
+            parts = l.split()
+            if host.rstrip(".") in l and len(parts) >= 6 and parts[-2].count(".") == 3:
+                addrs.append(f"{parts[-2]}:{port}")
+                break
+    return addrs
+
+
+def find_tv():
+    """Find the TV on the current Wi-Fi, whatever its IP and port are now.
+
+    The TV advertises itself on the network (wireless debugging, mDNS); adb
+    connects to it by that name, which survives IP and port changes."""
+    global _resolved
+    if DEVICE:
+        if _adb("-s", DEVICE, "get-state").returncode != 0:
+            _adb("connect", DEVICE, timeout=10)
+        return DEVICE
+    if _resolved and _resolved in _online_tvs():
+        return _resolved
+    tvs = _online_tvs()
+    if not tvs:
+        _adb("start-server")
+        for attempt in range(3):
+            for line in _adb("mdns", "services").stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 3 and "_adb-tls-connect._tcp" in parts[1]:
+                    _adb("connect", parts[2], timeout=10)
+            tvs = _online_tvs()
+            if tvs:
+                break
+            for addr in _dnssd_addresses():  # macOS sees the TV even when adb's own mDNS does not
+                _adb("connect", addr, timeout=10)
+            tvs = _online_tvs()
+            if tvs:
+                break
+            time.sleep(2)
+    if not tvs:
+        raise TvError("TV not found on this Wi-Fi. Check: TV and Mac on the same Wi-Fi, "
+                      "TV on, and Wireless debugging enabled in the TV's Developer options.")
+    _resolved = tvs[0]
+    return _resolved
+
+
 def adb_shell(cmd, timeout=20):
-    r = subprocess.run([ADB, "-s", DEVICE, "shell", cmd], capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run([ADB, "-s", find_tv(), "shell", cmd], capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise TvError((r.stderr or r.stdout).strip() or f"adb exited {r.returncode}")
     return r.stdout
