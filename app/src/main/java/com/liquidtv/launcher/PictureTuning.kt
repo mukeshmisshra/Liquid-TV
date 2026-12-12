@@ -105,6 +105,29 @@ object PictureTuning {
         ENERGY to profile(60, 50, 50, 5, 3, 2, 1, 1, 0, 0, 1, 1, 1)
     )
 
+    /*
+     * Eye calibration with test patterns on 2026-12-12 (black-level bars, near-white bars):
+     * - Brightness 43: the darkest bar (level 2 of 255) only just visible; at 50 blacks looked grey.
+     *   Movie keeps 46 because its dark gamma already deepens shadows.
+     * - Contrast 55 still shows every near-white bar (no clipping) and adds punch.
+     * - White balance: near-white looked yellow at the Standard colour temperature; red/green
+     *   gain down a little and blue up removed it. Applied to the modes that use that temperature.
+     */
+    private const val K_BRIGHTNESS = "picture_brightness"
+    private const val K_GAIN_R = "tv_picture_color_tune_gain_red"
+    private const val K_GAIN_G = "tv_picture_color_tune_gain_green"
+    private const val K_GAIN_B = "tv_picture_color_tune_gain_blue"
+    private val NEUTRAL_WB = mapOf(K_GAIN_R to 47, K_GAIN_G to 48, K_GAIN_B to 53)
+    private val FACTORY_CAL = mapOf(K_BRIGHTNESS to 50, K_GAIN_R to 50, K_GAIN_G to 50, K_GAIN_B to 50)
+    private val CALIBRATED: Map<Int, Map<String, Int>> = mapOf(
+        MOVIE to mapOf(K_BRIGHTNESS to 46, K_CONTRAST to 55),
+        STANDARD to mapOf(K_BRIGHTNESS to 43, K_CONTRAST to 55) + NEUTRAL_WB,
+        VIVID to mapOf(K_BRIGHTNESS to 43),
+        SPORT to mapOf(K_BRIGHTNESS to 43) + NEUTRAL_WB,
+        GAME to mapOf(K_BRIGHTNESS to 43, K_CONTRAST to 55) + NEUTRAL_WB,
+        ENERGY to mapOf(K_BRIGHTNESS to 43)
+    )
+
     private val ORIGINAL: Map<Int, Map<String, Int>> = mapOf(
         MOVIE to profile(100, 50, 50, 0, 3, 2, 0, 0, 0, 0, 0, 0, 0),
         SPORT to profile(100, 60, 60, 14, 2, 2, 2, 2, 0, 0, 2, 2, 2),
@@ -158,7 +181,8 @@ object PictureTuning {
         val night = isNight()
         val out = linkedMapOf<String, Int>()
         if (base != null) {
-            base.forEach { (k, v) ->
+            val tuned = if (original) base + FACTORY_CAL else base + (CALIBRATED[mode] ?: emptyMap())
+            tuned.forEach { (k, v) ->
                 out[k] = when {
                     k == K_BACKLIGHT && night && mode != ENERGY -> minOf(v, NIGHT_BACKLIGHT)
                     // Warm white at night (less blue, easier on the eyes); Game keeps its colours.
