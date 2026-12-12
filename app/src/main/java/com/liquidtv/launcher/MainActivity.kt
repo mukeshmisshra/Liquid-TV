@@ -691,6 +691,19 @@ class MainActivity : android.app.Activity() {
                     }
                 }
                 setOnClickListener { selectTab(tab, animated = true) }
+                if (tab == Tab.APPS) {
+                    // DOWN from "Apps" would land on the nearest pill below, "Uninstall Apps" (it sits
+                    // under the Apps tab). Go to the current category instead, All Apps by default,
+                    // never straight into uninstall mode.
+                    setOnKeyListener { _, keyCode, event ->
+                        if (keyCode != KeyEvent.KEYCODE_DPAD_DOWN || activeTab != Tab.APPS) return@setOnKeyListener false
+                        if (event.action == KeyEvent.ACTION_DOWN) {
+                            val cat = if (activeAppCategory == AppCategory.UNINSTALL) AppCategory.ALL else activeAppCategory
+                            appCatButtons[cat]?.requestFocus()
+                        }
+                        true
+                    }
+                }
             }
             tabButtons[tab] = btn
             tabsRow.addView(btn)
@@ -1397,6 +1410,13 @@ class MainActivity : android.app.Activity() {
                     }
                 }
                 setOnClickListener { selectAppCategory(cat, animated = true) }
+                // UP from any category goes back to the "Apps" tab, not to whichever tab is
+                // geometrically nearest (that switched the page to For You / Trending).
+                setOnKeyListener { _, keyCode, event ->
+                    if (keyCode != KeyEvent.KEYCODE_DPAD_UP) return@setOnKeyListener false
+                    if (event.action == KeyEvent.ACTION_DOWN) tabButtons[Tab.APPS]?.requestFocus()
+                    true
+                }
             }
             appCatButtons[cat] = btn
             catRow.addView(btn)
