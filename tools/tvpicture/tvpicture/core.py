@@ -35,6 +35,9 @@ KEYS = {
     "tv_picture_video_blue_stretch": ("Blue stretch", 0, 1, True, "pushes whites towards blue"),
     "tv_picture_video_game_mode": ("Game mode (low latency)", 0, 1, True, ""),
     "tv_picture_video_noise_reduction": ("Noise reduction", 0, 3, True, "0 Off .. 3 High"),
+    "tv_picture_advance_video_dnr": ("Digital noise reduction", 0, 3, True, "0 Off .. 3 High"),
+    "tv_picture_advance_video_mpeg_nr": ("MPEG (block) noise reduction", 0, 3, True, "0 Off .. 3 High"),
+    "tv_picture_video_adaptive_luma_control": ("Adaptive luma (dynamic brightness)", 0, 3, True, "0 Off .. 3 High"),
     "tv_picture_video_aisr": ("AI super resolution", 0, 3, False, "TV-wide"),
     "tv_picture_video_low_bluelight": ("Low blue light", 0, 3, False, "TV-wide eye comfort"),
     # 2-point white balance (50 = neutral). Gain = bright end, offset = dark end.

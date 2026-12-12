@@ -37,34 +37,52 @@ object PictureTuning {
     private const val K_LOCAL_CONTRAST = "tv_picture_video_local_contrast_control"
     private const val K_BLUE_STRETCH = "tv_picture_video_blue_stretch"
     private const val K_GAME = "tv_picture_video_game_mode"
+    private const val K_DNR = "tv_picture_advance_video_dnr"               // 0 Off .. 3 High
+    private const val K_MPEG_NR = "tv_picture_advance_video_mpeg_nr"       // 0 Off .. 3 High (block noise)
+    private const val K_ADAPTIVE_LUMA = "tv_picture_video_adaptive_luma_control" // 0 Off .. 3 High
     private const val K_AISR = "tv_picture_video_aisr"             // TV-wide
     private const val K_LOW_BLUE = "tv_picture_video_low_bluelight" // TV-wide, 0 Off .. 3 High
 
     private fun profile(
         backlight: Int, contrast: Int, saturation: Int, sharpness: Int, temp: Int, gamma: Int,
-        mjc: Int, localContrast: Int, blueStretch: Int, game: Int
+        mjc: Int, localContrast: Int, blueStretch: Int, game: Int,
+        dnr: Int, mpegNr: Int, adaptiveLuma: Int
     ) = linkedMapOf(
         K_BACKLIGHT to backlight, K_CONTRAST to contrast, K_SATURATION to saturation,
         K_SHARPNESS to sharpness, K_TEMP to temp, K_GAMMA to gamma, K_MJC to mjc,
-        K_LOCAL_CONTRAST to localContrast, K_BLUE_STRETCH to blueStretch, K_GAME to game
+        K_LOCAL_CONTRAST to localContrast, K_BLUE_STRETCH to blueStretch, K_GAME to game,
+        K_DNR to dnr, K_MPEG_NR to mpegNr, K_ADAPTIVE_LUMA to adaptiveLuma
     )
 
+    /*
+     * Pro tuning (2026-12-12), the way a calibrator sets up modes without a meter:
+     * - Movie = filmmaker style: warm white, dark gamma for dim rooms, no sharpening, no motion
+     *   smoothing (no "soap opera" look), no dynamic brightness tricks.
+     * - Standard = accurate everyday picture: neutral white, light sharpening, low processing.
+     * - Vivid = bright room: cool white and extra punch, but sharpening kept low to avoid halos.
+     * - Sport = neutral white (true grass/jersey colours), medium motion smoothing for fast play.
+     * - Game = lowest latency: game mode on, all motion and noise processing off.
+     * - Energy Saving = backlight 60, warm and calm.
+     * Noise reduction stays low (1) on streaming modes: it hides blockiness from compressed video
+     * without smearing detail. Contrast/saturation 50 are the panel's neutral points.
+     */
     private val TUNED: Map<Int, Map<String, Int>> = mapOf(
-        MOVIE to profile(100, 50, 50, 0, 3, 1, 1, 1, 0, 0),
-        SPORT to profile(100, 60, 55, 9, 1, 2, 2, 2, 0, 0),
-        VIVID to profile(100, 70, 55, 9, 1, 2, 2, 2, 0, 0),
-        STANDARD to profile(100, 50, 50, 7, 2, 2, 2, 2, 0, 0),
-        GAME to profile(100, 50, 55, 5, 2, 2, 0, 1, 0, 1),
-        ENERGY to profile(60, 50, 50, 7, 3, 2, 1, 1, 0, 0)
+        //                bl  con sat shp tmp gam mjc lc  bs gm dnr mpg luma
+        MOVIE to profile(100, 50, 50, 0, 3, 1, 0, 1, 0, 0, 0, 1, 0),
+        SPORT to profile(100, 60, 55, 6, 2, 2, 2, 2, 0, 0, 1, 1, 2),
+        VIVID to profile(100, 70, 55, 6, 1, 2, 2, 2, 0, 0, 1, 1, 2),
+        STANDARD to profile(100, 50, 50, 5, 2, 2, 1, 2, 0, 0, 1, 1, 1),
+        GAME to profile(100, 50, 55, 3, 2, 2, 0, 1, 0, 1, 0, 0, 1),
+        ENERGY to profile(60, 50, 50, 5, 3, 2, 1, 1, 0, 0, 1, 1, 1)
     )
 
     private val ORIGINAL: Map<Int, Map<String, Int>> = mapOf(
-        MOVIE to profile(100, 50, 50, 0, 3, 2, 0, 0, 0, 0),
-        SPORT to profile(100, 60, 60, 14, 2, 2, 2, 2, 0, 0),
-        VIVID to profile(100, 80, 55, 12, 2, 2, 2, 3, 1, 0),
-        STANDARD to profile(100, 50, 50, 10, 2, 2, 2, 2, 0, 0),
-        GAME to profile(100, 40, 60, 5, 2, 2, 2, 1, 0, 0),
-        ENERGY to profile(60, 50, 50, 12, 2, 2, 2, 2, 0, 0)
+        MOVIE to profile(100, 50, 50, 0, 3, 2, 0, 0, 0, 0, 0, 0, 0),
+        SPORT to profile(100, 60, 60, 14, 2, 2, 2, 2, 0, 0, 2, 2, 2),
+        VIVID to profile(100, 80, 55, 12, 2, 2, 2, 3, 1, 0, 2, 2, 3),
+        STANDARD to profile(100, 50, 50, 10, 2, 2, 2, 2, 0, 0, 2, 2, 2),
+        GAME to profile(100, 40, 60, 5, 2, 2, 2, 1, 0, 0, 0, 0, 1),
+        ENERGY to profile(60, 50, 50, 12, 2, 2, 2, 2, 0, 0, 2, 2, 2)
     )
 
     private fun aisrFor(mode: Int, original: Boolean) = when {
