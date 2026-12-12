@@ -43,6 +43,34 @@ object PictureTuning {
     private const val K_AISR = "tv_picture_video_aisr"             // TV-wide
     private const val K_LOW_BLUE = "tv_picture_video_low_bluelight" // TV-wide, 0 Off .. 3 High
 
+    // Sound is TV-wide too; the TV's settings service applies these keys live (g_audio__dolby_*).
+    private const val K_SOUND_MODE = "sound_advanced_sound_mode"   // Dolby: 2 Movie 3 Music 4 Game 5 News 8 Standard 9 Stadium 10 User
+    private const val K_ATMOS = "sound_advanced_dolby_atmos"        // 0 Off, 1 On
+    private const val K_DIALOG = "sound_advanced_dialogue_enhancer" // 0 Off, 1 Low, 2 Medium, 3 High
+    private const val K_VIRTUALIZER = "sound_advanced_surround_virtualizer" // 0 Off, 1 On, 2 Auto
+    private const val K_LEVELER = "sound_advanced_volume_leveler"   // 0 Off, 1 On
+
+    /**
+     * Sound that suits each picture mode, so picking a picture mode also gives its best sound:
+     * Movie = full dynamics (no leveler) with clear dialogue; Sport = stadium feel, commentary
+     * lifted; Game = Dolby game mode, nothing that delays or flattens effects; Energy = news-style
+     * voice focus; Standard/Vivid = balanced everyday sound. Dolby Atmos stays on everywhere.
+     */
+    private fun sound(mode: Int, dolbyMode: Int, dialog: Int, virtualizer: Int, leveler: Int) =
+        mode to linkedMapOf(
+            K_SOUND_MODE to dolbyMode, K_ATMOS to 1, K_DIALOG to dialog,
+            K_VIRTUALIZER to virtualizer, K_LEVELER to leveler
+        )
+
+    private val SOUND: Map<Int, Map<String, Int>> = mapOf(
+        sound(MOVIE, 2, 1, 1, 0),
+        sound(STANDARD, 8, 1, 1, 1),
+        sound(VIVID, 8, 1, 1, 1),
+        sound(SPORT, 9, 2, 1, 1),
+        sound(GAME, 4, 0, 1, 0),
+        sound(ENERGY, 5, 2, 0, 1)
+    )
+
     private fun profile(
         backlight: Int, contrast: Int, saturation: Int, sharpness: Int, temp: Int, gamma: Int,
         mjc: Int, localContrast: Int, blueStretch: Int, game: Int,
@@ -56,8 +84,9 @@ object PictureTuning {
 
     /*
      * Pro tuning (2026-12-12), the way a calibrator sets up modes without a meter:
-     * - Movie = filmmaker style: warm white, dark gamma for dim rooms, no sharpening, no motion
-     *   smoothing (no "soap opera" look), no dynamic brightness tricks.
+     * - Movie = filmmaker style: warm white, dark gamma for dim rooms, no sharpening, no dynamic
+     *   brightness tricks. Motion smoothing only Low: the panel runs at 60 Hz only (no frame-rate
+     *   matching), so 24p film judders without a little smoothing; Low avoids the "soap opera" look.
      * - Standard = accurate everyday picture: neutral white, light sharpening, low processing.
      * - Vivid = bright room: cool white and extra punch, but sharpening kept low to avoid halos.
      * - Sport = neutral white (true grass/jersey colours), medium motion smoothing for fast play.
@@ -68,7 +97,7 @@ object PictureTuning {
      */
     private val TUNED: Map<Int, Map<String, Int>> = mapOf(
         //                bl  con sat shp tmp gam mjc lc  bs gm dnr mpg luma
-        MOVIE to profile(100, 50, 50, 0, 3, 1, 0, 1, 0, 0, 0, 1, 0),
+        MOVIE to profile(100, 50, 50, 0, 3, 1, 1, 1, 0, 0, 0, 1, 0),
         SPORT to profile(100, 60, 55, 6, 2, 2, 2, 2, 0, 0, 1, 1, 2),
         VIVID to profile(100, 70, 55, 6, 1, 2, 2, 2, 0, 0, 1, 1, 2),
         STANDARD to profile(100, 50, 50, 5, 2, 2, 1, 2, 0, 0, 1, 1, 1),
@@ -138,6 +167,14 @@ object PictureTuning {
                 }
             }
             out[K_AISR] = aisrFor(mode, original)
+        }
+        SOUND[mode]?.forEach { (k, v) ->
+            out[k] = when {
+                // Night: even out loud scenes and keep dialogue clear (not while gaming).
+                k == K_LEVELER && night && mode != GAME -> 1
+                k == K_DIALOG && night && mode != GAME -> maxOf(v, 2)
+                else -> v
+            }
         }
         // Night eye-comfort in every mode (also User) except Game (no extra colour processing
         // while playing); off again in the daytime.
