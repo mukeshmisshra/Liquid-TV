@@ -32,7 +32,7 @@ class PictureModePopup(private val context: Context) {
         Mode(PictureTuning.STANDARD, "Standard"),
         Mode(PictureTuning.GAME, "Game"),
         Mode(PictureTuning.ENERGY, "Energy Saving"),
-        Mode(0, "User")
+        Mode(PictureTuning.MUSIC, "Music")
     )
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -226,6 +226,7 @@ class PictureModePopup(private val context: Context) {
             when (where) {
                 "home" -> "${m.label} set as everyday default"
                 "sport" -> "${m.label} remembered for sport"
+                "songs" -> "${m.label} remembered for songs"
                 else -> "${m.label} remembered for $where"
             }
         } else "${m.label} applied"

@@ -15,8 +15,10 @@ import android.provider.Settings
  * Decision order:
  *  1. Live sport in the title (cricket, IPL, "IND vs AUS", match, football…) → Sport, in any app.
  *  2. The mode you last picked yourself in this app (per-app memory).
- *  3. Games → Game.  Movie/series apps (Netflix, Prime, Hotstar, SonyLIV, VLC…) → Movie.
- *     YouTube: trailer / movie / episode in the title → Movie.
+ *  3. Games → Game.  Music apps (YouTube Music, Spotify, JioSaavn…) → Music.
+ *     Movie/series apps (Netflix, Prime, Hotstar, SonyLIV, VLC…) → Movie.
+ *     YouTube: song / "ft." / official video / lyrical in the title → Music;
+ *     trailer / movie / episode → Movie.
  *  4. Otherwise your home default (the mode you picked on the launcher; Vivid at first).
  *
  * It only switches when the decision changes (new app or new title), never while the popup is
@@ -34,6 +36,10 @@ object AutoPictureMode {
     )
     private val YOUTUBE_APPS = setOf("com.google.android.youtube.tv", "org.smarttube.beta", "org.smarttube.stable")
     private val GAME_APPS = setOf("com.google.android.play.games")
+    private val MUSIC_APPS = setOf(
+        "com.google.android.youtube.tvmusic", "com.spotify.tv.android", "com.jio.media.jiobeats",
+        "com.bsbportal.music", "com.gaana", "com.amazon.mp3", "com.apple.android.music", "com.hungama.myplay.activity"
+    )
 
     /** Not "content": overlays, keyboards, system UI. Ignored for foreground-app tracking. */
     private val IGNORED = setOf(
@@ -45,6 +51,12 @@ object AutoPictureMode {
         "cricket", "ipl", " vs ", " v ", "match", "t20", "odi", "test match", "world cup", "live score",
         "football", "fifa", "premier league", "kabaddi", "hockey", "tennis", "badminton", "wwe", "ufc",
         "formula 1", "f1 ", "grand prix", "olympic", "sports", "highlights", "क्रिकेट", "मैच"
+    )
+    /** Music-video titles on YouTube ("Song ft. X", "Official Video", "Lyrical", "Video Song"…). */
+    private val MUSIC_WORDS = listOf(
+        " ft. ", " ft ", " feat. ", " feat ", "official video", "music video", "official audio", "lyric",
+        "video song", "full song", "audio song", " song ", "songs", "remix", "unplugged", "jukebox",
+        "official mv", " mv ", "गाना", "गीत"
     )
     private val MOVIE_WORDS = listOf("trailer", "movie", "film", "episode", "season", "full movie", "web series", "teaser")
 
@@ -89,6 +101,10 @@ object AutoPictureMode {
 
     private fun isSport(title: String?) = title != null && SPORT_WORDS.any { title.contains(it) }
 
+    /** A song playing in YouTube (title words), like sport this beats the app's remembered pick. */
+    private fun isMusicVideo(app: String, title: String?) =
+        app in YOUTUBE_APPS && title != null && MUSIC_WORDS.any { title.contains(it) }
+
     /**
      * Remember a mode the user picked in the popup. Picked while sport is playing → used for all
      * sport from now on; otherwise → for the app on screen (or as the home default).
@@ -98,10 +114,14 @@ object AutoPictureMode {
         val app = foregroundPkg ?: HOME
         val title = currentTitle(app)
         val sport = app != HOME && isSport(title)
-        prefs(c).edit().putInt(if (sport) "pick_sport" else "pick_$app", mode).apply()
+        val music = !sport && app != HOME && isMusicVideo(app, title)
+        prefs(c).edit().putInt(
+            when { sport -> "pick_sport"; music -> "pick_music"; else -> "pick_$app" }, mode
+        ).apply()
         lastDecisionKey = "$app|$title|$mode"
         return when {
             sport -> "sport"
+            music -> "songs"
             app == HOME -> "home"
             else -> appLabel(c, app)
         }
@@ -151,8 +171,10 @@ object AutoPictureMode {
     fun decide(c: Context, app: String, title: String?): Int {
         val p = prefs(c)
         if (isSport(title)) return p.getInt("pick_sport", PictureTuning.SPORT)
+        if (isMusicVideo(app, title)) return p.getInt("pick_music", PictureTuning.MUSIC)
         if (p.contains("pick_$app")) return p.getInt("pick_$app", PictureTuning.STANDARD)
         if (app in GAME_APPS || isGame(c, app)) return PictureTuning.GAME
+        if (app in MUSIC_APPS) return PictureTuning.MUSIC
         if (app in MOVIE_APPS) return PictureTuning.MOVIE
         if (app in YOUTUBE_APPS && title != null && MOVIE_WORDS.any { title.contains(it) }) return PictureTuning.MOVIE
         return homeDefault(c)

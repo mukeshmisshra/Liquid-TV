@@ -26,6 +26,11 @@ object PictureTuning {
     const val STANDARD = 7
     const val GAME = 10
     const val ENERGY = 11
+    /**
+     * Music = the TV's "User" slot (picture_mode 0). The TV has no free hardware mode, so LiquidTV
+     * turns User into a tuned Music mode. "Tuning: Original" on it leaves User's own values alone.
+     */
+    const val MUSIC = 0
 
     private const val K_BACKLIGHT = "picture_backlight"
     private const val K_CONTRAST = "picture_contrast"
@@ -49,6 +54,7 @@ object PictureTuning {
     private const val K_DIALOG = "sound_advanced_dialogue_enhancer" // 0 Off, 1 Low, 2 Medium, 3 High
     private const val K_VIRTUALIZER = "sound_advanced_surround_virtualizer" // 0 Off, 1 On, 2 Auto
     private const val K_LEVELER = "sound_advanced_volume_leveler"   // 0 Off, 1 On
+    private const val K_BASS = "sound_bass"                         // 0..100, 50 flat (g_audio__aud_bass)
 
     /**
      * Sound that suits each picture mode, so picking a picture mode also gives its best sound:
@@ -56,19 +62,21 @@ object PictureTuning {
      * lifted; Game = Dolby game mode, nothing that delays or flattens effects; Energy = news-style
      * voice focus; Standard/Vivid = balanced everyday sound. Dolby Atmos stays on everywhere.
      */
-    private fun sound(mode: Int, dolbyMode: Int, dialog: Int, virtualizer: Int, leveler: Int) =
+    private fun sound(mode: Int, dolbyMode: Int, dialog: Int, virtualizer: Int, leveler: Int, bass: Int = 50) =
         mode to linkedMapOf(
             K_SOUND_MODE to dolbyMode, K_ATMOS to 1, K_DIALOG to dialog,
-            K_VIRTUALIZER to virtualizer, K_LEVELER to leveler
+            K_VIRTUALIZER to virtualizer, K_LEVELER to leveler, K_BASS to bass
         )
 
     private val SOUND: Map<Int, Map<String, Int>> = mapOf(
         sound(MOVIE, 2, 1, 1, 0),
         sound(STANDARD, 8, 1, 1, 1),
-        sound(VIVID, 8, 1, 1, 1),
+        sound(VIVID, 2, 1, 1, 0),      // Vivid sounds like Movie (user's choice)
         sound(SPORT, 9, 2, 1, 1),
         sound(GAME, 4, 0, 1, 0),
-        sound(ENERGY, 5, 2, 0, 1)
+        sound(ENERGY, 5, 2, 0, 1),
+        // Music: Dolby Music, wide stage, full dynamics, no dialogue lift, extra bass.
+        sound(MUSIC, 3, 0, 1, 0, bass = 65)
     )
 
     private fun profile(
@@ -102,7 +110,10 @@ object PictureTuning {
         VIVID to profile(100, 70, 55, 6, 1, 2, 2, 2, 0, 0, 1, 1, 2),
         STANDARD to profile(100, 50, 50, 5, 2, 2, 1, 2, 0, 0, 1, 1, 1),
         GAME to profile(100, 50, 55, 3, 2, 2, 0, 1, 0, 1, 0, 0, 1),
-        ENERGY to profile(60, 50, 50, 5, 3, 2, 1, 1, 0, 0, 1, 1, 1)
+        ENERGY to profile(60, 50, 50, 5, 3, 2, 1, 1, 0, 0, 1, 1, 1),
+        // Music videos: neutral white, richer colour for stage lights, punchy but not clipped,
+        // light sharpening, low motion smoothing (most clips are 24/30 fps).
+        MUSIC to profile(100, 55, 58, 4, 2, 2, 1, 2, 0, 0, 1, 1, 1)
     )
 
     /*
@@ -128,7 +139,8 @@ object PictureTuning {
         VIVID to mapOf(K_BRIGHTNESS to 43),
         SPORT to mapOf(K_BRIGHTNESS to 43) + NEUTRAL_WB,
         GAME to mapOf(K_BRIGHTNESS to 43, K_CONTRAST to 55) + NEUTRAL_WB,
-        ENERGY to mapOf(K_BRIGHTNESS to 43)
+        ENERGY to mapOf(K_BRIGHTNESS to 43),
+        MUSIC to mapOf(K_BRIGHTNESS to 43) + NEUTRAL_WB
     )
 
     private val ORIGINAL: Map<Int, Map<String, Int>> = mapOf(
