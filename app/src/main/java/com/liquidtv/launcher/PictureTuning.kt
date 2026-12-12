@@ -108,7 +108,6 @@ object PictureTuning {
     /*
      * Eye calibration with test patterns on 2026-12-12 (black-level bars, near-white bars):
      * - Brightness 43: the darkest bar (level 2 of 255) only just visible; at 50 blacks looked grey.
-     *   Movie keeps 46 because its dark gamma already deepens shadows.
      * - Contrast 55 still shows every near-white bar (no clipping) and adds punch.
      * - White balance: near-white looked yellow at the Standard colour temperature; red/green
      *   gain down a little and blue up removed it. Applied to the modes that use that temperature.
@@ -120,7 +119,11 @@ object PictureTuning {
     private val NEUTRAL_WB = mapOf(K_GAIN_R to 47, K_GAIN_G to 48, K_GAIN_B to 53)
     private val FACTORY_CAL = mapOf(K_BRIGHTNESS to 50, K_GAIN_R to 50, K_GAIN_G to 50, K_GAIN_B to 50)
     private val CALIBRATED: Map<Int, Map<String, Int>> = mapOf(
-        MOVIE to mapOf(K_BRIGHTNESS to 46, K_CONTRAST to 55),
+        // Movie, checked on its own in a dim room: backlight 80 (at 100 the LCD glow turned black
+        // grey), brightness 41 (darkest bar faint), contrast 48 (fewer tinted near-white bars than
+        // at 55, all 7 still distinct), and a lighter warm-white correction than Standard.
+        MOVIE to mapOf(K_BACKLIGHT to 80, K_BRIGHTNESS to 41, K_CONTRAST to 48,
+            K_GAIN_R to 48, K_GAIN_G to 49, K_GAIN_B to 52),
         STANDARD to mapOf(K_BRIGHTNESS to 43, K_CONTRAST to 55) + NEUTRAL_WB,
         VIVID to mapOf(K_BRIGHTNESS to 43),
         SPORT to mapOf(K_BRIGHTNESS to 43) + NEUTRAL_WB,
