@@ -378,6 +378,22 @@ class AppRepository(
         return "${availMb}MB free / ${totalMb}MB"
     }
 
+    /** Free memory in MB right now. */
+    fun availMemMb(): Long {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        return mi.availMem / (1024 * 1024)
+    }
+
+    /** True when Android reports low memory or less than a fifth of RAM is free. */
+    fun isMemoryLow(): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        return mi.lowMemory || (mi.totalMem > 0 && mi.availMem * 5 < mi.totalMem)
+    }
+
     fun killBackgroundProcesses(apps: List<AppEntry>): String {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         for (app in apps) {

@@ -204,6 +204,13 @@ class MainActivity : android.app.Activity() {
     private lateinit var standbyDateText: TextView
     private lateinit var standbyStatusText: TextView
     private var sleepRemainingSec: Int = 0
+    private val tabSwitchHandler = Handler(Looper.getMainLooper())
+    private lateinit var topBar: LinearLayout
+    private lateinit var wifiBtn: TextView
+    private lateinit var ramBoostBtn: TextView
+    private var ramBoostRunning = false
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private var pendingTab: Tab? = null
     private var sleepDimmed: Boolean = false
     private var sleepDriftTick: Int = 0
     private var allApps: List<AppEntry> = emptyList()
@@ -212,6 +219,8 @@ class MainActivity : android.app.Activity() {
         override fun run() {
             updateClockUi()
             ramPill.text = appRepo.freeMemorySummary().substringBefore(" free")
+            refreshNetworkIcon()
+            refreshStatusChip()
             val todayKey = catalog.currentDayKey()
             if (lastCatalogDayKey.isNotBlank() && todayKey != lastCatalogDayKey) {
                 lastCatalogDayKey = todayKey
@@ -342,6 +351,8 @@ class MainActivity : android.app.Activity() {
         heroRotateHandler.removeCallbacks(heroRotateTick)
         heroRotateHandler.postDelayed(heroRotateTick, HERO_ROTATE_MS)
         WifiAutoReconnectManager.setLauncherForeground(true)
+        registerNetworkCallback()
+        refreshNetworkIcon()
         clockHandler.removeCallbacks(clockTick)
         clockHandler.post(clockTick)
         clockHandler.removeCallbacks(wallpaperRotateTick)
@@ -378,6 +389,9 @@ class MainActivity : android.app.Activity() {
     override fun onPause() {
         heroRotateHandler.removeCallbacks(heroRotateTick)
         WifiAutoReconnectManager.setLauncherForeground(false)
+        unregisterNetworkCallback()
+        tabSwitchHandler.removeCallbacksAndMessages(null)
+        pendingTab = null
         clockHandler.removeCallbacks(clockTick)
         clockHandler.removeCallbacks(wallpaperRotateTick)
         geminiMiniOrb.stopAnimation()
@@ -406,6 +420,7 @@ class MainActivity : android.app.Activity() {
         TvGuardianAgent.unregister(this)
         clockHandler.removeCallbacksAndMessages(null)
         heroRotateHandler.removeCallbacksAndMessages(null)
+        tabSwitchHandler.removeCallbacksAndMessages(null)
         if (::slidingTabPill.isInitialized) slidingTabPill.animate().cancel()
         if (::slidingTrendingPill.isInitialized) slidingTrendingPill.animate().cancel()
         if (::slidingCatPill.isInitialized) slidingCatPill.animate().cancel()
@@ -439,7 +454,8 @@ class MainActivity : android.app.Activity() {
             clipChildren = false
             clipToPadding = false
         }
-        mainCol.addView(buildTopBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 68f)))
+        topBar = buildTopBar()
+        mainCol.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 68f)))
 
         // Pages are clipped to their own area: without this, scrolled rows were drawn over the
         // top bar (the pages themselves don't clip so focused tiles can grow past their rows).
@@ -630,10 +646,12 @@ class MainActivity : android.app.Activity() {
         }
 
         // Wi-Fi and Settings sit at the far left, before Gemini (user's request).
-        val wifiBtn = makeTopIconButton("Wi-Fi", LiquidTheme.ACCENT_CYAN) { appRepo.openWifi() }
-        val settingsBtn = makeTopIconButton("⚙", LiquidTheme.ACCENT_CYAN) { appRepo.openSystemSettings() }
-        bar.addView(wifiBtn, marginEndParams(4f))
-        bar.addView(settingsBtn, marginEndParams(8f))
+        // The Wi-Fi icon shows the live connection (signal bars, Ethernet, or crossed out).
+        wifiBtn = makeTopIconOnlyButton(R.drawable.ic_line_wifi_3, "Wi-Fi") { appRepo.openWifi() }
+        val settingsBtn = makeTopIconOnlyButton(R.drawable.ic_line_tune, "Settings") { appRepo.openSystemSettings() }
+        bar.addView(wifiBtn, iconButtonParams(6f))
+        bar.addView(settingsBtn, iconButtonParams(8f))
+        refreshNetworkIcon()
 
         // Gemini Sparkle Orb Pill
         val geminiPill = LinearLayout(this).apply {
@@ -643,7 +661,7 @@ class MainActivity : android.app.Activity() {
             isClickable = true
             background = LiquidTheme.focusStateBackground(
                 com.liquidtv.launcher.ui.GeminiColors.rounded(context, com.liquidtv.launcher.ui.GeminiColors.SURFACE_HIGH, 22f, com.liquidtv.launcher.ui.GeminiColors.OUTLINE, 1f),
-                com.liquidtv.launcher.ui.GeminiColors.rounded(context, com.liquidtv.launcher.ui.GeminiColors.CHIP, 22f, com.liquidtv.launcher.ui.GeminiColors.ACCENT, 2f)
+                com.liquidtv.launcher.ui.GeminiColors.rounded(context, com.liquidtv.launcher.ui.GeminiColors.CHIP, 22f, LiquidTheme.FOCUS_PRIMARY, 2f)
             )
             setPadding(LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 5f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 5f))
             setOnFocusChangeListener { v, f ->
@@ -707,13 +725,18 @@ class MainActivity : android.app.Activity() {
                 maxLines = 1
                 setPadding(LiquidTheme.dp(context, 13f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 13f), LiquidTheme.dp(context, 6f))
                 setOnFocusChangeListener { _, hasFocus ->
+                    // Switch pages only once focus rests on a tab, so moving across the tabs to
+                    // reach Status or the clock doesn't flip through every page on the way.
+                    tabSwitchHandler.removeCallbacksAndMessages(null)
                     if (hasFocus && activeTab != tab) {
-                        selectTab(tab, animated = true)
-                    } else {
-                        styleTabButtons()
+                        pendingTab = tab
+                        tabSwitchHandler.postDelayed({ flushPendingTab() }, TAB_SWITCH_DELAY_MS)
+                    } else if (!hasFocus) {
+                        pendingTab = null
                     }
+                    styleTabButtons()
                 }
-                setOnClickListener { selectTab(tab, animated = true) }
+                setOnClickListener { pendingTab = null; selectTab(tab, animated = true) }
                 // DOWN from "Apps" goes to the selected category (never "Uninstall Apps"):
                 // focusFirstOptionOfNextRow() handles that for every row.
             }
@@ -770,6 +793,9 @@ class MainActivity : android.app.Activity() {
 
         clockText = makeTopIconButton("10:30 AM", LiquidTheme.ACCENT_GOLD) { showClockAndSleepSheet() }
 
+        // RAM Boost has its own button: OK plays the boost animation and frees memory.
+        ramBoostBtn = makeTopIconOnlyButton(R.drawable.ic_line_zap, "Boost RAM") { boostRam() }
+        rightCluster.addView(ramBoostBtn, iconButtonParams(6f))
         rightCluster.addView(statusChip, marginEndParams(6f))
         rightCluster.addView(clockText)
         bar.addView(rightCluster)
@@ -807,15 +833,123 @@ class MainActivity : android.app.Activity() {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
             isClickable = true
-            background = LiquidTheme.focusStateBackground(
-                LiquidTheme.glassDrawable(context, 18f, false, accent),
-                LiquidTheme.glassDrawable(context, 18f, true, accent)
-            )
+            background = topButtonBackground(accent)
             setPadding(LiquidTheme.dp(context, 11f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 11f), LiquidTheme.dp(context, 6f))
             setOnFocusChangeListener { v, f ->
                 LiquidTheme.applyFocusSpring(v, f, 1.15f, 2f)
             }
             setOnClickListener { onClick() }
+        }
+    }
+
+    /** Top-bar button background: the accent tints it at rest; focus is the same blue everywhere. */
+    private fun topButtonBackground(restAccent: Int) = LiquidTheme.focusStateBackground(
+        LiquidTheme.glassDrawable(this, 18f, false, restAccent),
+        LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.FOCUS_PRIMARY)
+    )
+
+    /** A round top-bar button holding only a line icon (size comes from [iconButtonParams]). */
+    private fun makeTopIconOnlyButton(iconRes: Int, description: String, onClick: () -> Unit): TextView {
+        return makeTopIconButton("", LiquidTheme.ACCENT_CYAN, onClick).apply {
+            contentDescription = description
+            setIconOnly(this, iconRes)
+        }
+    }
+
+    private fun setIconOnly(btn: TextView, iconRes: Int) {
+        btn.text = ""
+        val pad = LiquidTheme.dp(this, (ICON_BUTTON_DP - ICON_DP) / 2f)
+        btn.setPadding(pad, 0, pad, 0)
+        btn.gravity = Gravity.CENTER_VERTICAL
+        setLineIcon(btn, iconRes, ICON_DP)
+        btn.compoundDrawablePadding = 0
+    }
+
+    private fun iconButtonParams(marginEndDp: Float): LinearLayout.LayoutParams {
+        val size = LiquidTheme.dp(this, ICON_BUTTON_DP)
+        return LinearLayout.LayoutParams(size, size).apply {
+            marginEnd = LiquidTheme.dp(this@MainActivity, marginEndDp)
+        }
+    }
+
+    /** Wi-Fi bars from the live connection; red and crossed out when there is no internet. */
+    @Suppress("DEPRECATION")
+    private fun refreshNetworkIcon() {
+        if (!::wifiBtn.isInitialized) return
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        val online = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val (icon, label) = when {
+            caps == null -> R.drawable.ic_line_wifi_off to "No network"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> R.drawable.ic_line_ethernet to "Ethernet"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> {
+                val rssi = getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.rssi ?: -100
+                when (android.net.wifi.WifiManager.calculateSignalLevel(rssi, 3)) {
+                    0 -> R.drawable.ic_line_wifi_1 to "Wi-Fi: weak signal"
+                    1 -> R.drawable.ic_line_wifi_2 to "Wi-Fi: good signal"
+                    else -> R.drawable.ic_line_wifi_3 to "Wi-Fi: strong signal"
+                }
+            }
+            else -> R.drawable.ic_line_wifi_3 to "Connected"
+        }
+        val shownIcon = if (caps != null && !online) R.drawable.ic_line_wifi_off else icon
+        wifiBtn.setTextColor(if (online) LiquidTheme.TEXT_PRIMARY else LiquidTheme.ACCENT_ROSE)
+        setLineIcon(wifiBtn, shownIcon, ICON_DP)
+        wifiBtn.compoundDrawablePadding = 0
+        wifiBtn.contentDescription = if (caps != null && !online) "$label, no internet" else label
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                runOnUiThread { refreshNetworkIcon() }
+            }
+            override fun onLost(network: android.net.Network) {
+                runOnUiThread { refreshNetworkIcon() }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Status chip: shield, or a warning when ad blocking is off, plus a small dot when something
+     * needs attention (ad blocking off, or memory low).
+     */
+    private fun refreshStatusChip() {
+        if (!::statusChip.isInitialized) return
+        val adOff = AdBlockController.currentProfile(this) == AdBlockProfile.OFF
+        val lowRam = appRepo.isMemoryLow()
+        setLineIcon(statusChip, if (adOff) R.drawable.ic_line_warning else R.drawable.ic_line_shield)
+        val start = statusChip.compoundDrawablesRelative[0]
+        val dot = if (adOff || lowRam) {
+            GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (adOff) LiquidTheme.ACCENT_ROSE else LiquidTheme.ACCENT_GOLD)
+                val d = LiquidTheme.dp(this@MainActivity, 7f)
+                setBounds(0, 0, d, d)
+            }
+        } else null
+        statusChip.setCompoundDrawablesRelative(start, null, dot, null)
+        statusChip.contentDescription = when {
+            adOff && lowRam -> "Status: ad blocking off, memory low"
+            adOff -> "Status: ad blocking off"
+            lowRam -> "Status: memory low"
+            else -> "Status"
         }
     }
 
@@ -957,6 +1091,30 @@ class MainActivity : android.app.Activity() {
         } else {
             LiquidTheme.glassDrawable(this, cornerDp, false, 0xFFFFFFFF.toInt(), 0xF0)
         }
+    }
+
+    /** Selects the tab that focus is resting on, if its delayed switch hasn't run yet. */
+    private fun flushPendingTab() {
+        tabSwitchHandler.removeCallbacksAndMessages(null)
+        val tab = pendingTab ?: return
+        pendingTab = null
+        if (tabButtons[tab]?.isFocused == true && activeTab != tab) selectTab(tab, animated = true)
+    }
+
+    /**
+     * Entering the tab group from a side button (Gemini on the left, Status on the right) lands
+     * on the selected tab, not on the nearest one, which would switch the page.
+     */
+    private fun focusActiveTabWhenEnteringTabs(direction: Int): Boolean {
+        val current = currentFocus ?: return false
+        if (tabButtons.values.any { it === current }) return false
+        if (!::topBar.isInitialized || !isInside(current, topBar)) return false
+        val next = current.focusSearch(direction) ?: return false
+        if (tabButtons.values.none { it === next }) return false
+        val active = tabButtons[activeTab] ?: return false
+        if (next === active) return false
+        active.requestFocus()
+        return true
     }
 
     private fun styleTabButtons() {
@@ -2212,10 +2370,95 @@ class MainActivity : android.app.Activity() {
         }
     }
 
+    /** Green result label that fades in just under [anchor], centred on it. */
+    private fun showBoostResultLabel(anchor: View, text: String): TextView {
+        val label = TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            setTextColor(LiquidTheme.ACCENT_GREEN)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            background = LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_GREEN)
+            setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 4f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 4f))
+            alpha = 0f
+            translationZ = 40f
+        }
+        rootFrame.addView(label, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        label.post {
+            val a = IntArray(2)
+            val r = IntArray(2)
+            anchor.getLocationInWindow(a)
+            rootFrame.getLocationInWindow(r)
+            val maxX = (rootFrame.width - label.width - LiquidTheme.dp(this, 12f)).toFloat()
+            label.x = (a[0] - r[0] + anchor.width / 2f - label.width / 2f).coerceIn(0f, maxX.coerceAtLeast(0f))
+            label.y = (a[1] - r[1] + anchor.height + LiquidTheme.dp(this, 8f)).toFloat()
+            label.translationY = label.translationY - LiquidTheme.dp(this, 6f)
+            label.animate().alpha(1f).translationYBy(LiquidTheme.dp(this, 6f).toFloat()).setDuration(220).start()
+        }
+        return label
+    }
+
+    /**
+     * Frees memory with the RAM Boost button's animation: a glowing ring sweeps round the button
+     * while the icon spins and pulses, then the button shows how much memory was freed.
+     */
     private fun boostRam() {
-        val summary = appRepo.killBackgroundProcesses(allApps)
-        ramPill.text = summary.substringBefore(" free")
-        Toast.makeText(this, "RAM Boosted: $summary", Toast.LENGTH_SHORT).show()
+        if (ramBoostRunning) return
+        if (!::ramBoostBtn.isInitialized) {
+            val summary = appRepo.killBackgroundProcesses(allApps)
+            ramPill.text = summary.substringBefore(" free")
+            return
+        }
+        ramBoostRunning = true
+        val btn = ramBoostBtn
+        val restBackground = btn.background
+        val before = appRepo.availMemMb()
+        fun restScale() = if (btn.isFocused) 1.15f else 1f
+        val ring = com.liquidtv.launcher.ui.BoostRingDrawable(LiquidTheme.ACCENT_GREEN, LiquidTheme.dpF(this, 2f))
+        btn.foreground = ring
+        btn.background = LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_GREEN)
+        btn.setTextColor(LiquidTheme.ACCENT_GREEN)
+        setIconOnly(btn, R.drawable.ic_line_zap)
+
+        val spin = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = RAM_BOOST_ANIM_MS
+            interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                val t = it.animatedValue as Float
+                ring.progress = t
+                btn.rotation = 720f * t
+                val pulse = restScale() * (1f + 0.2f * kotlin.math.sin(Math.PI * t).toFloat())
+                btn.scaleX = pulse
+                btn.scaleY = pulse
+            }
+        }
+        scope.launch {
+            val freeing = scope.launch(Dispatchers.IO) { appRepo.killBackgroundProcesses(allApps) }
+            spin.start()
+            kotlinx.coroutines.delay(RAM_BOOST_ANIM_MS)
+            freeing.join()
+            val after = kotlinx.coroutines.withContext(Dispatchers.IO) { appRepo.availMemMb() }
+            val freed = (after - before).coerceAtLeast(0)
+            ramPill.text = "${after}MB"
+
+            // Result: a bounce, and a small label under the button with what was freed (a label,
+            // not a wider button, so the tabs in the middle of the bar don't shift).
+            btn.foreground = null
+            btn.rotation = 0f
+            btn.animate().scaleX(restScale() * 1.12f).scaleY(restScale() * 1.12f).setDuration(140).withEndAction {
+                btn.animate().scaleX(restScale()).scaleY(restScale()).setDuration(220).start()
+            }.start()
+            val label = showBoostResultLabel(btn, if (freed >= 5) "+${freed}MB freed  •  ${after}MB free" else "${after}MB free  •  Already clean")
+            refreshStatusChip()
+
+            kotlinx.coroutines.delay(RAM_BOOST_RESULT_MS)
+            label.animate().alpha(0f).setDuration(250).withEndAction { rootFrame.removeView(label) }.start()
+            btn.background = restBackground
+            btn.setTextColor(LiquidTheme.TEXT_PRIMARY)
+            setIconOnly(btn, R.drawable.ic_line_zap)
+            btn.scaleX = restScale()
+            btn.scaleY = restScale()
+            ramBoostRunning = false
+        }
     }
 
     private fun triggerTvPowerOff() {
@@ -2291,11 +2534,8 @@ class MainActivity : android.app.Activity() {
         adBlockPill.background = LiquidTheme.glassDrawable(this, 16f, adBlockPill.isFocused, accent)
         if (::statusChip.isInitialized) {
             // The chip shows at a glance whether ad blocking is on; details are in its sheet.
-            setLineIcon(statusChip, if (profile == AdBlockProfile.OFF) R.drawable.ic_line_warning else R.drawable.ic_line_shield)
-            statusChip.background = LiquidTheme.focusStateBackground(
-                LiquidTheme.glassDrawable(this, 18f, false, accent),
-                LiquidTheme.glassDrawable(this, 18f, true, accent)
-            )
+            statusChip.background = topButtonBackground(accent)
+            refreshStatusChip()
         }
         if (profile != AdBlockProfile.OFF) {
             scope.launch {
@@ -2484,11 +2724,14 @@ class MainActivity : android.app.Activity() {
         val timeStr = timeFmt.format(now)
         if (sleepRemainingSec > 0) {
             val mins = (sleepRemainingSec + 59) / 60
-            clockText.text = "⏲ ${mins}m • $timeStr"
+            // Sleep timer running: moon icon and minutes left beside the time.
+            clockText.text = "${mins}m  •  $timeStr"
             clockText.setTextColor(LiquidTheme.ACCENT_GOLD)
+            setLineIcon(clockText, R.drawable.ic_line_moon, 15f)
         } else {
             clockText.text = timeStr
             clockText.setTextColor(LiquidTheme.TEXT_PRIMARY)
+            setLineIcon(clockText, null)
         }
         if (::standbyTimeText.isInitialized) {
             standbyTimeText.text = timeStr
@@ -2668,9 +2911,9 @@ class MainActivity : android.app.Activity() {
                 }
             },
             "StandBy Ambient Clock (OLED)" to { openStandbyClock(sleepBlackout = false) },
-            "⏲  Sleep TV in 15 minutes" to { startSleepTimer(15) },
-            "⏲  Sleep TV in 30 minutes" to { startSleepTimer(30) },
-            "⏲  Sleep TV in 60 minutes" to { startSleepTimer(60) }
+            "Sleep TV in 15 minutes" to { startSleepTimer(15) },
+            "Sleep TV in 30 minutes" to { startSleepTimer(30) },
+            "Sleep TV in 60 minutes" to { startSleepTimer(60) }
         )
         if (sleepRemainingSec > 0) {
             val mins = (sleepRemainingSec + 59) / 60
@@ -2741,6 +2984,19 @@ class MainActivity : android.app.Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            // DOWN or OK on a tab that is still waiting to switch: switch now, so DOWN enters the
+            // page the user is looking at.
+            if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN || event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                event.keyCode == KeyEvent.KEYCODE_ENTER
+            ) {
+                if (pendingTab != null) flushPendingTab()
+            }
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (focusActiveTabWhenEnteringTabs(View.FOCUS_LEFT)) return true
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (focusActiveTabWhenEnteringTabs(View.FOCUS_RIGHT)) return true
+            }
+        }
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN &&
             focusFirstOptionOfNextRow()
         ) return true
@@ -2859,6 +3115,11 @@ class MainActivity : android.app.Activity() {
         private const val REQ_MIC = 101
         private const val MANAGE_PINS_PKG = "__liquidtv_manage_pins__"
         private const val SUBSCRIPTIONS_PILL_TEXT = "Plans"
+        private const val TAB_SWITCH_DELAY_MS = 450L
+        private const val ICON_BUTTON_DP = 34f
+        private const val ICON_DP = 17f
+        private const val RAM_BOOST_ANIM_MS = 1400L
+        private const val RAM_BOOST_RESULT_MS = 2600L
         private const val APPS_HINT_TEXT = "Long-press OK on an app  →  Pin / Uninstall"
         @Volatile private var liveInstance: java.lang.ref.WeakReference<MainActivity>? = null
         private const val HERO_ROTATE_MS = 12_000L
