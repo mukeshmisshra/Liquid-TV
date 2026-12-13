@@ -601,6 +601,9 @@ class MainActivity : android.app.Activity() {
         LiquidTheme.applyNewYorkTree(rootFrame)
         val initialTab = Tab.values().getOrElse(savedInstanceState?.getInt("active_tab", 0) ?: 0) { Tab.FOR_YOU }
         selectTab(initialTab, animated = false)
+        // Start on the active tab (For You on a fresh start), not on Wi-Fi, the first button in
+        // the top bar: a stray OK would open Wi-Fi settings.
+        rootFrame.post { tabButtons[activeTab]?.requestFocus() }
     }
 
     private fun buildTopBar(): LinearLayout {
@@ -697,19 +700,8 @@ class MainActivity : android.app.Activity() {
                     }
                 }
                 setOnClickListener { selectTab(tab, animated = true) }
-                if (tab == Tab.APPS) {
-                    // DOWN from "Apps" would land on the nearest pill below, "Uninstall Apps" (it sits
-                    // under the Apps tab). Go to the current category instead, All Apps by default,
-                    // never straight into uninstall mode.
-                    setOnKeyListener { _, keyCode, event ->
-                        if (keyCode != KeyEvent.KEYCODE_DPAD_DOWN || activeTab != Tab.APPS) return@setOnKeyListener false
-                        if (event.action == KeyEvent.ACTION_DOWN) {
-                            val cat = if (activeAppCategory == AppCategory.UNINSTALL) AppCategory.ALL else activeAppCategory
-                            appCatButtons[cat]?.requestFocus()
-                        }
-                        true
-                    }
-                }
+                // DOWN from "Apps" goes to the selected category (never "Uninstall Apps"):
+                // focusFirstOptionOfNextRow() handles that for every row.
             }
             tabButtons[tab] = btn
             tabsRow.addView(btn)
@@ -2261,10 +2253,9 @@ class MainActivity : android.app.Activity() {
         scope.launch {
             val res = AdBlockController.verifyLiveBlocking()
             lastAdBlockResult = res
-            val profile = AdBlockController.currentProfile(this@MainActivity)
             refreshAdBlockStatus()
             val summary = "${res.blockedCount}/${res.totalTested} ad servers blocked"
-            val msg = if (toastPrefix != null) "$toastPrefix • $summary" else "${profile.label}: $summary"
+            val msg = if (toastPrefix != null) "$toastPrefix • $summary" else "${AdBlockController.currentLabel(this@MainActivity)}: $summary"
             Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             if (openSheet) showAdBlockSheet()
         }
@@ -2292,7 +2283,7 @@ class MainActivity : android.app.Activity() {
             "✕  Close" to {}
         )
         showGlassActionSheet(
-            heading = "TV AdBlock Shield  •  ${active.label}$liveSuffix",
+            heading = "TV AdBlock Shield  •  ${AdBlockController.currentLabel(this)}$liveSuffix",
             accent = if (active == AdBlockProfile.OFF) LiquidTheme.ACCENT_GOLD else LiquidTheme.ACCENT_GREEN,
             returnFocus = adBlockPill,
             actions = actions
@@ -2722,7 +2713,7 @@ class MainActivity : android.app.Activity() {
             val first = lm.findViewByPosition(0)
             if (first != null) return first.requestFocus()
             row.scrollToPosition(0)
-            row.post { (lm.findViewByPosition(0) ?: next).requestFocus() }
+            row.post { (lm.findViewByPosition(0) ?: row.getChildAt(0) ?: next)?.requestFocus() }
             return true
         }
 

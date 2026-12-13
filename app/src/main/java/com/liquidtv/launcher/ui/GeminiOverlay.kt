@@ -1370,7 +1370,7 @@ class GeminiOverlay(
                         val speech = if (active == AdBlockProfile.OFF) {
                             "AdBlock Shield is currently paused. Opening AdBlock settings."
                         } else {
-                            "AdBlock Shield is active with ${active.label}. Verifying ad servers now."
+                            "AdBlock Shield is active with ${AdBlockController.currentLabel(context)}. Verifying ad servers now."
                         }
                         "ADBLOCK_CHECK" to speech
                     }

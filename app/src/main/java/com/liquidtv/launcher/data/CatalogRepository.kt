@@ -1788,6 +1788,17 @@ class CatalogRepository {
     /** Last search-grounding outcome, shown in the assistant's status line. */
     @Volatile var lastSearchStatus: String = ""
 
+    /**
+     * Removes Markdown formatting (bold/italic markers, # headings, * bullets) but keeps a `*` or
+     * `#` that belongs to the text, such as "C#", "5*3" or "#1".
+     */
+    private fun stripMarkdown(text: String): String = text
+        .replace("**", "")
+        .replace(Regex("(?m)^[ \\t]*#{1,6}[ \\t]+"), "")
+        .replace(Regex("(?m)^([ \\t]*)\\*[ \\t]+"), "$1")
+        .replace(Regex("(?<![\\w*])\\*(?=\\S)([^*\\n]+?)(?<=\\S)\\*(?![\\w*])"), "$1")
+        .trim()
+
     private fun postGeminiPrompt(
         apiKey: String,
         systemText: String,
@@ -1851,11 +1862,7 @@ class CatalogRepository {
                             if (part.optBoolean("thought", false)) continue
                             joined.append(part.optString("text"))
                         }
-                        val txt = joined.toString()
-                            .replace("**", "")
-                            .replace("*", "")
-                            .replace("#", "")
-                            .trim()
+                        val txt = stripMarkdown(joined.toString())
                         if (txt.isNotBlank()) return txt
                     }
                 } else {

@@ -36,13 +36,21 @@ enum class AdBlockProfile(
         label = "Paused (System Default DNS)",
         hostname = "",
         shortBadge = "⚠ Ads Off"
+    ),
+
+    /** A Private DNS host that isn't one of the presets above (set in TV settings or by adb). */
+    CUSTOM(
+        id = "custom",
+        label = "Custom Private DNS",
+        hostname = "",
+        shortBadge = "🛡 Custom DNS"
     );
 
     companion object {
         fun fromHostname(hostname: String?): AdBlockProfile {
             val clean = hostname?.trim()?.lowercase().orEmpty()
             return values().firstOrNull { it.hostname.isNotEmpty() && it.hostname == clean }
-                ?: if (clean.isEmpty()) OFF else HAGEZI_PRO_PLUS
+                ?: if (clean.isEmpty()) OFF else CUSTOM
         }
     }
 }
@@ -76,6 +84,14 @@ object AdBlockController {
         if (mode != "hostname") return AdBlockProfile.OFF
         val host = Settings.Global.getString(context.contentResolver, "private_dns_specifier")
         return AdBlockProfile.fromHostname(host)
+    }
+
+    /** What to call the active DNS: the preset's name, or the real hostname for a custom one. */
+    fun currentLabel(context: Context): String {
+        val profile = currentProfile(context)
+        if (profile != AdBlockProfile.CUSTOM) return profile.label
+        val host = Settings.Global.getString(context.contentResolver, "private_dns_specifier")?.trim().orEmpty()
+        return if (host.isEmpty()) profile.label else "Private DNS: $host"
     }
 
     fun applyProfile(context: Context, prefs: PrefsManager, profile: AdBlockProfile): Boolean {

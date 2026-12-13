@@ -391,7 +391,7 @@ object TvGuardianAgent {
             append("- Storage: ${String.format(Locale.US, "%.2f", freeGb)}GB free / ${String.format(Locale.US, "%.2f", totalGb)}GB total\n")
             append("- Poster Cache: $cacheFiles files (${cacheBytes / 1024}KB), $staleFiles stale >${staleDays}d\n")
             append("- Network: $netInfo, wifiSleepPolicy=$wifiSleep\n")
-            append("- AdBlock DNS: ${adBlock.label}, AnimationScale=$animScale\n")
+            append("- AdBlock DNS: ${AdBlockController.currentLabel(context)}, AnimationScale=$animScale\n")
             append("- LocationMode=$locationMode, CachedCity=${city.ifBlank { "none" }}\n")
             append("- ScreenOffTimeout=${timeoutMs / 60000}min, Volume=$volPct% (muted=$muted)\n")
             if (subAlert.isNotBlank()) {
@@ -469,7 +469,7 @@ object TvGuardianAgent {
 
         if ("ENABLE_ADBLOCK" in actions) {
             AdBlockController.ensureActiveIfPreferred(context, prefs)
-            executed.add("AdBlock: ${AdBlockController.currentProfile(context).label}")
+            executed.add("AdBlock: ${AdBlockController.currentLabel(context)}")
         }
 
         if ("SET_ANIM_TURBO" in actions) {
@@ -549,10 +549,8 @@ object TvGuardianAgent {
         }
 
         if ("SYNC_LOCATION_WEATHER" in actions) {
-            try {
-                Settings.Secure.putInt(cr, "location_mode", 3)
-            } catch (_: Exception) {
-            }
+            // Location is left as the user set it (it used to be forced to high accuracy every
+            // cycle). With location off, weather falls back to the saved home city.
             GoogleWallpaperController.ensureSystemBackdropActive(context)
             catalog.prewarmNetworkAndLocation(context)
             catalog.refreshLiveCatalog(context)
