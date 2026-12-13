@@ -2674,6 +2674,89 @@ class MainActivity : android.app.Activity() {
         openStandbyClock(sleepBlackout = true)
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN &&
+            focusFirstOptionOfNextRow()
+        ) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * DOWN into another row lands on that row's first option, not on whichever option happens to
+     * sit under the current one. Selector rows (app categories, trending filters) land on the
+     * selected option instead, since focusing one switches what the page shows. Moving down inside
+     * a row (the apps grid) is left alone. Returns false to let normal focus handling run.
+     */
+    private fun focusFirstOptionOfNextRow(): Boolean {
+        if (!::mainCol.isInitialized) return false
+        if (::standbyOverlay.isInitialized && standbyOverlay.visibility == View.VISIBLE) return false
+        val current = currentFocus ?: return false
+        if (!isInside(current, mainCol)) return false
+        // Moving down inside the same row (the apps grid) keeps the normal behaviour.
+        val currentRow: View = rowOf(current) ?: (current.parent as? View ?: return false)
+        val next = current.focusSearch(View.FOCUS_DOWN)
+        if (next != null && isInside(next, currentRow)) return false
+
+        // The next row is the nearest one below, even if it doesn't reach under the current option
+        // (Android's own search skipped the app categories when pressing DOWN from the clock).
+        val loc = IntArray(2)
+        current.getLocationOnScreen(loc)
+        val currentCenterY = loc[1] + current.height / 2
+        var nearest: View? = null
+        var nearestTop = Int.MAX_VALUE
+        val all = ArrayList<View>()
+        mainCol.addFocusables(all, View.FOCUS_DOWN)
+        for (v in all) {
+            if (!v.isShown || isInside(v, currentRow)) continue
+            v.getLocationOnScreen(loc)
+            if (loc[1] >= currentCenterY && loc[1] < nearestTop) {
+                nearestTop = loc[1]
+                nearest = v
+            }
+        }
+        val row = rowOf(nearest ?: return false) ?: return nearest.requestFocus()
+
+        if (row is RecyclerView) {
+            val lm = row.layoutManager ?: return false
+            if ((row.adapter?.itemCount ?: 0) == 0) return false
+            val first = lm.findViewByPosition(0)
+            if (first != null) return first.requestFocus()
+            row.scrollToPosition(0)
+            row.post { (lm.findViewByPosition(0) ?: next).requestFocus() }
+            return true
+        }
+
+        val target: View? = when {
+            appCatButtons.values.any { isInside(it, row) } ->
+                appCatButtons[if (activeAppCategory == AppCategory.UNINSTALL) AppCategory.ALL else activeAppCategory]
+            trendingFilterButtons.values.any { isInside(it, row) } -> trendingFilterButtons[activeTrendingFilter]
+            else -> ArrayList<View>().also { row.addFocusables(it, View.FOCUS_FORWARD) }.firstOrNull { it.isShown }
+        }
+        if (target == null || !target.isShown) return false
+        return target.requestFocus()
+    }
+
+    /** The row a focusable belongs to: its list (RecyclerView), else its nearest horizontal LinearLayout. */
+    private fun rowOf(view: View): ViewGroup? {
+        var p = view.parent
+        var horizontal: ViewGroup? = null
+        while (p is ViewGroup && p !== mainCol) {
+            if (p is RecyclerView) return p
+            if (horizontal == null && p is LinearLayout && p.orientation == LinearLayout.HORIZONTAL) horizontal = p
+            p = p.parent
+        }
+        return horizontal
+    }
+
+    private fun isInside(view: View, ancestor: View): Boolean {
+        var v: Any? = view
+        while (v is View) {
+            if (v === ancestor) return true
+            v = v.parent
+        }
+        return false
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (::standbyOverlay.isInitialized && standbyOverlay.visibility == View.VISIBLE) {
             dismissStandbyClock()
