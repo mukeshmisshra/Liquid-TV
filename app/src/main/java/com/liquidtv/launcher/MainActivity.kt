@@ -612,6 +612,12 @@ class MainActivity : android.app.Activity() {
             setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 6f))
         }
 
+        // Wi-Fi and Settings sit at the far left, before Gemini (user's request).
+        val wifiBtn = makeTopIconButton("Wi-Fi", LiquidTheme.ACCENT_CYAN) { appRepo.openWifi() }
+        val settingsBtn = makeTopIconButton("⚙", LiquidTheme.ACCENT_CYAN) { appRepo.openSystemSettings() }
+        bar.addView(wifiBtn, marginEndParams(4f))
+        bar.addView(settingsBtn, marginEndParams(8f))
+
         // Gemini Sparkle Orb Pill
         val geminiPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -755,8 +761,6 @@ class MainActivity : android.app.Activity() {
         adBlockPill = makeTopIconButton("🛡 Ads", LiquidTheme.ACCENT_GREEN) { showAdBlockSheet() }
         cinemaBtn = makeTopIconButton("🎬 24p", LiquidTheme.ACCENT_GOLD) { toggleCinemaMode() }
         val inputsBtn = makeTopIconButton("Inputs", LiquidTheme.ACCENT_CYAN) { appRepo.openInputs() }
-        val wifiBtn = makeTopIconButton("Wi-Fi", LiquidTheme.ACCENT_CYAN) { appRepo.openWifi() }
-        val settingsBtn = makeTopIconButton("⚙", LiquidTheme.ACCENT_CYAN) { appRepo.openSystemSettings() }
 
         clockText = makeTopIconButton("10:30 AM", LiquidTheme.ACCENT_GOLD) { showClockAndSleepSheet() }
 
@@ -764,8 +768,6 @@ class MainActivity : android.app.Activity() {
         rightCluster.addView(adBlockPill, marginEndParams(4f))
         rightCluster.addView(cinemaBtn, marginEndParams(4f))
         rightCluster.addView(inputsBtn, marginEndParams(4f))
-        rightCluster.addView(wifiBtn, marginEndParams(4f))
-        rightCluster.addView(settingsBtn, marginEndParams(4f))
         rightCluster.addView(clockText)
         bar.addView(rightCluster)
 
