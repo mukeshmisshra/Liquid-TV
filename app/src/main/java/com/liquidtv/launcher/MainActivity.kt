@@ -130,7 +130,6 @@ class MainActivity : android.app.Activity() {
     private lateinit var adBlockPill: TextView
     private lateinit var statusChip: TextView
     private lateinit var subscriptionsPill: TextView
-    private lateinit var agentNotesPill: TextView
     private var lastCatalogDayKey: String = ""
     private var lastAdBlockResult: AdBlockTestResult? = null
     private lateinit var geminiMiniOrb: GeminiSparkleView
@@ -212,7 +211,7 @@ class MainActivity : android.app.Activity() {
     private val clockTick = object : Runnable {
         override fun run() {
             updateClockUi()
-            ramPill.text = "⚡ ${appRepo.freeMemorySummary().substringBefore(" free")}"
+            ramPill.text = appRepo.freeMemorySummary().substringBefore(" free")
             val todayKey = catalog.currentDayKey()
             if (lastCatalogDayKey.isNotBlank() && todayKey != lastCatalogDayKey) {
                 lastCatalogDayKey = todayKey
@@ -766,7 +765,8 @@ class MainActivity : android.app.Activity() {
         ramPill = makeTopIconButton("⚡ RAM", LiquidTheme.ACCENT_GREEN) { boostRam() }
         adBlockPill = makeTopIconButton("🛡 Ads", LiquidTheme.ACCENT_GREEN) { showAdBlockSheet() }
         cinemaBtn = makeTopIconButton("🎬 24p", LiquidTheme.ACCENT_GOLD) { toggleCinemaMode() }
-        statusChip = makeTopIconButton("🛡 Status", LiquidTheme.ACCENT_GREEN) { showStatusSheet() }
+        statusChip = makeTopIconButton("Status", LiquidTheme.ACCENT_GREEN) { showStatusSheet() }
+        setLineIcon(statusChip, R.drawable.ic_line_shield)
 
         clockText = makeTopIconButton("10:30 AM", LiquidTheme.ACCENT_GOLD) { showClockAndSleepSheet() }
 
@@ -779,13 +779,15 @@ class MainActivity : android.app.Activity() {
 
     /** The Status chip's sheet: RAM, AdBlock, motion, Inputs and Theme in one place. */
     private fun showStatusSheet() {
+        val blocked = lastAdBlockResult?.let { "  (${it.blockedCount}/${it.totalTested} blocked)" } ?: ""
         val actions = listOf(
-            "${ramPill.text} free  •  Boost RAM" to { boostRam() },
-            "${adBlockPill.text}  •  ${AdBlockController.currentLabel(this)}" to { showAdBlockSheet() },
-            "${cinemaBtn.text}  •  Switch 24p / Smooth" to { toggleCinemaMode() },
-            "📡  Inputs (HDMI / TV)" to { appRepo.openInputs() },
-            "${themeBtn.text}  •  Change theme" to { showThemeChooser() },
-            "✕  Close" to {}
+            "RAM: ${ramPill.text} free  •  Boost" to { boostRam() },
+            "Ad blocking: ${AdBlockController.currentLabel(this)}$blocked" to { showAdBlockSheet() },
+            "Motion: ${cinemaBtn.text}  •  Switch 24p / Smooth" to { toggleCinemaMode() },
+            "Inputs (HDMI / TV)" to { appRepo.openInputs() },
+            "Theme: ${LiquidTheme.preset.label}  •  Change" to { showThemeChooser() },
+            "Jarvis & Friday notes" to { showAgentNotebookSheet() },
+            "Close" to {}
         )
         showGlassActionSheet(
             heading = "TV Status",
@@ -976,7 +978,7 @@ class MainActivity : android.app.Activity() {
 
         // 0. Personal greeting line
         greetingText = TextView(this).apply {
-            textSize = 20f
+            textSize = 18f
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setShadowLayer(8f, 0f, 2f, 0xB0000000.toInt())
@@ -991,7 +993,8 @@ class MainActivity : android.app.Activity() {
         val (heroCard, heroRefs) = buildSpotlightCard(matchPrefix = "INTERNET_TREND", accentStroke = LiquidTheme.ACCENT_CYAN)
         heroStage = heroRefs
         heroCardView = heroCard
-        col.addView(heroCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 226f)))
+        // Same height as the Trending hero, so the next row peeks in above the fold.
+        col.addView(heroCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 198f)))
 
         // 2. Pinned Apps Dock + Live Subscription Expiry Countdown Pill
         val pinnedHeaderRow = LinearLayout(this).apply {
@@ -1011,11 +1014,9 @@ class MainActivity : android.app.Activity() {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        agentNotesPill = makeTopIconButton("📓 Jarvis & Friday", LiquidTheme.ACCENT_CYAN) {
-            showAgentNotebookSheet()
-        }
-        pinnedHeaderRow.addView(subscriptionsPill, marginEndParams(6f))
-        pinnedHeaderRow.addView(agentNotesPill)
+        setLineIcon(subscriptionsPill, R.drawable.ic_line_ticket)
+        // Jarvis & Friday notes moved to the Status sheet (they aren't about pinned apps).
+        pinnedHeaderRow.addView(subscriptionsPill)
         col.addView(pinnedHeaderRow, sectionHeaderParams(14f))
 
         val dockRv = horizontalRecycler()
@@ -1032,13 +1033,13 @@ class MainActivity : android.app.Activity() {
 
         // 2.5 Gemini's daily picks, learned from what the user actually watches
         picksAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { userFocusHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
-        picksSection = buildTrendingSection("✦  Gemini की आज की पसंद", picksAdapter, 18f)
+        picksSection = buildTrendingSection("✦  Gemini's Picks for Today", picksAdapter, 12f)
         picksSection.visibility = View.GONE
         col.addView(picksSection)
 
         // 2.6 Recently played from this launcher, to jump straight back in
         recentAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { userFocusHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
-        recentSection = buildTrendingSection("⏱  हाल में चलाया", recentAdapter, 18f)
+        recentSection = buildTrendingSection("Recently Played", recentAdapter, 18f, R.drawable.ic_line_history)
         recentSection.visibility = View.GONE
         col.addView(recentSection)
 
@@ -1059,12 +1060,12 @@ class MainActivity : android.app.Activity() {
         return scroll
     }
 
-    private fun buildTrendingSection(title: String, adapter: MediaCardAdapter, topDp: Float): LinearLayout {
+    private fun buildTrendingSection(title: String, adapter: MediaCardAdapter, topDp: Float, icon: Int? = null): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            addView(sectionHeader(title), sectionHeaderParams(topDp))
+            addView(sectionHeader(title, icon), sectionHeaderParams(topDp))
             val rv = horizontalRecycler()
             rv.adapter = adapter
             addView(rv)
@@ -1111,11 +1112,21 @@ class MainActivity : android.app.Activity() {
 
         val filterRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
             translationZ = 24f
         }
         for (flt in TrendingFilter.values()) {
+            // Thin divider between the content filters and the platform filters.
+            if (flt == TrendingFilter.NETFLIX) {
+                filterRow.addView(View(this).apply {
+                    setBackgroundColor(if (LiquidTheme.isJetBlack) 0x4DFFFFFF else 0x40000000)
+                }, LinearLayout.LayoutParams(LiquidTheme.dp(this, 1f), LiquidTheme.dp(this, 16f)).apply {
+                    marginStart = LiquidTheme.dp(this@MainActivity, 6f)
+                    marginEnd = LiquidTheme.dp(this@MainActivity, 6f)
+                })
+            }
             val btn = TextView(this).apply {
                 text = flt.label
                 textSize = 11.5f
@@ -1142,23 +1153,23 @@ class MainActivity : android.app.Activity() {
 
         // 3. Filterable Trending Sections
         trendingSeriesAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateTrendingSpotlight(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
-        trendingSeriesSection = buildTrendingSection("🔥  Trending TV Shows & Web Series", trendingSeriesAdapter, 12f)
+        trendingSeriesSection = buildTrendingSection("Trending TV Shows & Web Series", trendingSeriesAdapter, 12f, R.drawable.ic_line_trending)
         col.addView(trendingSeriesSection)
 
         trendingMoviesAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateTrendingSpotlight(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
-        trendingMoviesSection = buildTrendingSection("🎬  Trending Movies", trendingMoviesAdapter, 12f)
+        trendingMoviesSection = buildTrendingSection("Trending Movies", trendingMoviesAdapter, 12f, R.drawable.ic_line_movie)
         col.addView(trendingMoviesSection)
 
         trendingSciFiAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateTrendingSpotlight(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
-        trendingSciFiSection = buildTrendingSection("🌌  Trending Sci-Fi & Thrillers", trendingSciFiAdapter, 12f)
+        trendingSciFiSection = buildTrendingSection("Trending Sci-Fi & Thrillers", trendingSciFiAdapter, 12f, R.drawable.ic_line_trending)
         col.addView(trendingSciFiSection)
 
         trendingActionAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateTrendingSpotlight(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
-        trendingActionSection = buildTrendingSection("⚡  Trending Action & Superheroes", trendingActionAdapter, 12f)
+        trendingActionSection = buildTrendingSection("Trending Action & Superheroes", trendingActionAdapter, 12f, R.drawable.ic_line_trending)
         col.addView(trendingActionSection)
 
         trendingPlatformAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateTrendingSpotlight(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
-        trendingPlatformSection = buildTrendingSection("✨  Curated Highlights", trendingPlatformAdapter, 12f)
+        trendingPlatformSection = buildTrendingSection("Curated Highlights", trendingPlatformAdapter, 12f, R.drawable.ic_line_trending)
         trendingPlatformSection.visibility = View.GONE
         col.addView(trendingPlatformSection)
 
@@ -1181,15 +1192,16 @@ class MainActivity : android.app.Activity() {
 
         if (isPlatformMode) {
             val (heading, items) = when (filter) {
-                TrendingFilter.INDIAN -> "🇮🇳  Indian Picks & Web Originals" to catalog.getIndianPicks()
-                TrendingFilter.NETFLIX -> "🔴  Trending on Netflix" to catalog.getTrendingByPlatform(Platform.NETFLIX)
-                TrendingFilter.PRIME -> "🔵  Trending on Prime Video" to catalog.getTrendingByPlatform(Platform.PRIME)
-                TrendingFilter.HOTSTAR -> "⚡  Trending on JioHotstar" to catalog.getTrendingByPlatform(Platform.HOTSTAR)
+                TrendingFilter.INDIAN -> "Indian Picks & Web Originals" to catalog.getIndianPicks()
+                TrendingFilter.NETFLIX -> "Trending on Netflix" to catalog.getTrendingByPlatform(Platform.NETFLIX)
+                TrendingFilter.PRIME -> "Trending on Prime Video" to catalog.getTrendingByPlatform(Platform.PRIME)
+                TrendingFilter.HOTSTAR -> "Trending on JioHotstar" to catalog.getTrendingByPlatform(Platform.HOTSTAR)
                 else -> "" to emptyList()
             }
             (trendingPlatformSection.getChildAt(0) as? TextView)?.text = heading
-            trendingPlatformAdapter.submit(items)
+            // The first title goes to the spotlight, so the row starts with the next one.
             items.firstOrNull()?.let { updateTrendingSpotlight(it) }
+            trendingPlatformAdapter.submit(items.drop(1))
         }
         styleTrendingFilterButtons()
         val target = trendingFilterButtons[filter] ?: return
@@ -1248,7 +1260,8 @@ class MainActivity : android.app.Activity() {
 
         val meta = TextView(this).apply {
             textSize = 12f
-            setTextColor(LiquidTheme.ACCENT_CYAN)
+            // Neutral, so blue stays the colour of focus and buttons.
+            setTextColor(LiquidTheme.TEXT_SECONDARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
         leftInfo.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -1281,7 +1294,7 @@ class MainActivity : android.app.Activity() {
             refs.currentItem?.let { toggleWatchlistItem(it) }
         }
         // "Already watched" replaces the Gemini shortcut (Gemini stays in the top bar).
-        val geminiShortcutBtn = makeHeroButton("✓  देख लिया", false) {
+        val geminiShortcutBtn = makeHeroButton("✓  Watched", false) {
             refs.currentItem?.let { markAlreadyWatched(it) }
         }
 
@@ -1450,10 +1463,11 @@ class MainActivity : android.app.Activity() {
         headerRow.addView(catCapsule, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         appsHintLabel = TextView(this).apply {
-            text = "Hold OK on any app to Pin or Uninstall"
-            textSize = 11.5f
-            setTextColor(LiquidTheme.TEXT_MUTED)
-            gravity = Gravity.END
+            text = APPS_HINT_TEXT
+            textSize = 12.5f
+            setTextColor(LiquidTheme.TEXT_SECONDARY)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
         headerRow.addView(appsHintLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         page.addView(headerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1520,8 +1534,8 @@ class MainActivity : android.app.Activity() {
                 appsHintLabel.text = "Select an app to Uninstall  •  System apps hidden"
                 appsHintLabel.setTextColor(LiquidTheme.ACCENT_ROSE)
             } else {
-                appsHintLabel.text = "Hold OK on any app to Pin or Uninstall"
-                appsHintLabel.setTextColor(LiquidTheme.TEXT_MUTED)
+                appsHintLabel.text = APPS_HINT_TEXT
+                appsHintLabel.setTextColor(LiquidTheme.TEXT_SECONDARY)
             }
         }
         styleCatButtons()
@@ -1533,14 +1547,32 @@ class MainActivity : android.app.Activity() {
         styleSlidingGroup(appCatButtons, activeAppCategory, slidingCatPill, 14f, LiquidTheme.ACCENT_CYAN)
     }
 
-    private fun sectionHeader(text: String): TextView {
+    private fun sectionHeader(text: String, icon: Int? = null): TextView {
         return TextView(this).apply {
             this.text = text
             textSize = 14.5f
             letterSpacing = 0.01f
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setLineIcon(this, icon, 17f)
         }
+    }
+
+    /**
+     * Puts a monochrome line icon (res/drawable/ic_line_*) before a label, tinted like its text.
+     * Replaces the colour emoji that used to act as icons and clashed with the glass UI.
+     */
+    private fun setLineIcon(tv: TextView, iconRes: Int?, sizeDp: Float = 15f) {
+        if (iconRes == null) {
+            tv.setCompoundDrawablesRelative(null, null, null, null)
+            return
+        }
+        val d = getDrawable(iconRes)?.mutate() ?: return
+        val px = LiquidTheme.dp(this, sizeDp)
+        d.setBounds(0, 0, px, px)
+        d.setTint(tv.currentTextColor)
+        tv.setCompoundDrawablesRelative(d, null, null, null)
+        tv.compoundDrawablePadding = LiquidTheme.dp(this, 6f)
     }
 
     private fun sectionHeaderParams(topDp: Float): LinearLayout.LayoutParams {
@@ -1584,12 +1616,13 @@ class MainActivity : android.app.Activity() {
         if (suffix == "INTERNET_TREND") {
             // The "why" (trending on the web / Gemini's pick) lives in this badge, so the
             // description below stays one language and fits in two lines.
-            val tagPrefix = when {
-                catalog.isWebTrendingMatch(item) || item.id.startsWith("live_") -> "🌐 INTERNET TRENDING NOW"
-                !why.isNullOrBlank() -> "✦ GEMINI PICK"
-                else -> "🔥 TRENDING ON OTT"
+            val (tagPrefix, tagIcon) = when {
+                catalog.isWebTrendingMatch(item) || item.id.startsWith("live_") -> "TRENDING ONLINE" to R.drawable.ic_line_globe
+                !why.isNullOrBlank() -> "✦ GEMINI PICK" to null
+                else -> "TRENDING ON OTT" to R.drawable.ic_line_trending
             }
             stage.matchPill.text = "$tagPrefix  •  ${catalog.computeMatchPercent(item)}% MATCH"
+            setLineIcon(stage.matchPill, tagIcon, 13f)
         } else {
             stage.matchPill.text = "${catalog.computeMatchPercent(item)}$suffix"
         }
@@ -1620,8 +1653,10 @@ class MainActivity : android.app.Activity() {
         thrillerAdapter.submit(catalog.getPersonalizedForBucket(GenreBucket.THRILLER))
         actionAdapter.submit(catalog.getPersonalizedForBucket(GenreBucket.ACTION_HERO))
 
-        trendingSeriesAdapter.submit(catalog.getTrendingSeries())
-        trendingMoviesAdapter.submit(catalog.getTrendingMovies())
+        // The spotlight already shows the top trending series; don't repeat it as the row's first card.
+        val spotlightId = catalog.getTrendingSpotlight().id
+        trendingSeriesAdapter.submit(catalog.getTrendingSeries().filterNot { it.id == spotlightId })
+        trendingMoviesAdapter.submit(catalog.getTrendingMovies().filterNot { it.id == spotlightId })
         trendingSciFiAdapter.submit(catalog.getTrendingSciFiThriller())
         trendingActionAdapter.submit(catalog.getTrendingAction())
         if (activeTrendingFilter == TrendingFilter.INDIAN ||
@@ -1716,30 +1751,30 @@ class MainActivity : android.app.Activity() {
     private fun showThemeChooser() {
         val current = prefs.getThemePreset()
         val presets = listOf(
-            ThemePreset.JET_BLACK to "🌑",
-            ThemePreset.MIDNIGHT_OCEAN to "🌊",
-            ThemePreset.WARM_CINEMA to "🍿",
-            ThemePreset.LIGHT to "☀",
-            ThemePreset.GOOGLE_WALLPAPER to "🖼"
+            ThemePreset.JET_BLACK,
+            ThemePreset.MIDNIGHT_OCEAN,
+            ThemePreset.WARM_CINEMA,
+            ThemePreset.LIGHT,
+            ThemePreset.GOOGLE_WALLPAPER
         )
-        val actions = presets.map { (preset, icon) ->
-            val label = if (current == preset) "✓  $icon  ${preset.label}" else "$icon  ${preset.label}"
+        val actions = presets.map { preset ->
+            val label = if (current == preset) "✓  ${preset.label}" else preset.label
             label to { switchThemePreset(preset) }
         }.toMutableList()
         if (current == ThemePreset.GOOGLE_WALLPAPER) {
-            actions.add("🔄  Next Google TV Wallpaper" to {
+            actions.add("Next Google TV Wallpaper" to {
                 loadGoogleWallpaper(advanceNext = true)
             })
         }
-        actions.add("✨  Launch Google TV Ambient" to {
+        actions.add("Launch Google TV Ambient" to {
             if (!GoogleWallpaperController.launchGoogleAmbient(this)) {
                 GoogleWallpaperController.openGoogleAmbientSettings(this)
             }
         })
-        actions.add("⚙  Google Ambient Settings" to {
+        actions.add("Google Ambient Settings" to {
             GoogleWallpaperController.openGoogleAmbientSettings(this)
         })
-        actions.add("✕  Close" to {})
+        actions.add("Close" to {})
 
         showGlassActionSheet(
             heading = "Theme & Google TV Wallpapers",
@@ -1771,7 +1806,7 @@ class MainActivity : android.app.Activity() {
     private fun markAlreadyWatched(item: MediaItem) {
         TasteProfile.markWatched(item)
         if (prefs.isInWatchlist(item.id)) prefs.toggleWatchlist(item.id)
-        Toast.makeText(this, "${item.title}: देख लिया ✓  अब ये दोबारा नहीं दिखेगा", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "${item.title} marked as watched ✓  It won't be suggested again", Toast.LENGTH_SHORT).show()
         refreshWatchlist()
         val picks = DailyPicks.cached(this, catalog)
         showPicks(picks)
@@ -1840,16 +1875,16 @@ class MainActivity : android.app.Activity() {
         }
     }
 
-    /** Greeting by time of day, plus today's date (Hindi). */
+    /** Greeting by time of day, plus today's date (English, like the rest of the menus). */
     private fun greetingLine(): String {
         val cal = java.util.Calendar.getInstance()
         val hello = when (cal.get(java.util.Calendar.HOUR_OF_DAY)) {
-            in 4..11 -> "सुप्रभात ☀️"
-            in 12..16 -> "नमस्ते 🌤️"
-            in 17..20 -> "शुभ संध्या 🌆"
-            else -> "शुभ रात्रि 🌙"
+            in 4..11 -> "Good morning"
+            in 12..16 -> "Good afternoon"
+            in 17..20 -> "Good evening"
+            else -> "Good night"
         }
-        val date = java.text.SimpleDateFormat("EEEE, d MMMM", java.util.Locale("hi", "IN")).format(cal.time)
+        val date = java.text.SimpleDateFormat("EEEE, d MMMM", java.util.Locale.ENGLISH).format(cal.time)
         return "$hello   •   $date"
     }
 
@@ -1888,17 +1923,17 @@ class MainActivity : android.app.Activity() {
         val apps = allApps.filter { it.packageName != packageName }
             .sortedWith(compareByDescending<AppEntry> { it.packageName in pinned }.thenBy { it.label.lowercase() })
         val actions = mutableListOf<Pair<String, () -> Unit>>()
-        actions.add("✓  Done" to {})
+        actions.add("Done" to {})
         apps.forEachIndexed { i, app ->
             val isPinned = app.packageName in pinned
-            actions.add((if (isPinned) "★  ${app.label}   —  हटाएँ" else "＋  ${app.label}   —  जोड़ें") to {
+            actions.add((if (isPinned) "${app.label}   —  Remove" else "＋  ${app.label}   —  Add") to {
                 prefs.togglePinnedPackage(app.packageName)
                 loadApps()
                 showManagePinsSheet(focusPkg = app.packageName)
             })
         }
         showGlassActionSheet(
-            heading = "Pinned Apps जोड़ें / हटाएँ",
+            heading = "Add / Remove Pinned Apps",
             accent = LiquidTheme.ACCENT_CYAN,
             returnFocus = currentFocus,
             // Keep the highlight on the app just changed, even though it moved in the list.
@@ -1934,7 +1969,7 @@ class MainActivity : android.app.Activity() {
         val trackedSvc = SubscriptionTracker.serviceForApp(app.packageName, app.label)
         val hasSavedPlan = SubscriptionTracker.getStatus(prefs, trackedSvc).expiryMs != null
         if (app.category == AppCategory.STREAMING || SubscriptionTracker.serviceForPackage(app.packageName) != null || hasSavedPlan) {
-            actions.add("🎟  Set ${app.label} Countdown / Expiry" to {
+            actions.add("Set ${app.label} Countdown / Expiry" to {
                 showSubscriptionDurationPicker(trackedSvc)
             })
         }
@@ -1943,12 +1978,12 @@ class MainActivity : android.app.Activity() {
             appRepo.openAppInfo(app.packageName)
         })
         if (app.isUninstallable) {
-            actions.add("🗑  Uninstall ${app.label}" to {
+            actions.add("Uninstall ${app.label}" to {
                 pendingAppsRefresh = true
                 appRepo.uninstallApp(app.packageName)
             })
         }
-        actions.add("✕  Close" to {})
+        actions.add("Close" to {})
 
         showGlassActionSheet(
             heading = app.label,
@@ -1964,7 +1999,7 @@ class MainActivity : android.app.Activity() {
             accent = LiquidTheme.ACCENT_ROSE,
             returnFocus = currentFocus,
             actions = listOf(
-                "🗑  Confirm Uninstall ${app.label}" to {
+                "Confirm Uninstall ${app.label}" to {
                     pendingAppsRefresh = true
                     appRepo.uninstallApp(app.packageName)
                 },
@@ -1972,7 +2007,7 @@ class MainActivity : android.app.Activity() {
                     pendingAppsRefresh = true
                     appRepo.openAppInfo(app.packageName)
                 },
-                "✕  Cancel" to {}
+                "Cancel" to {}
             )
         )
     }
@@ -1987,12 +2022,12 @@ class MainActivity : android.app.Activity() {
                 "▶  Play on ${item.platform.displayName}" to { launchMediaWithGenie(item, heroStage.playBtn) },
                 "▶  Watch YouTube Trailer" to { launchTrailerWithGenie(item, heroStage.trailerBtn) },
                 (if (inWatchlist) "✓  Remove from Watchlist" else "＋  Save to My Watchlist") to { toggleWatchlistItem(item) },
-                "✓  देख लिया (दोबारा मत दिखाओ)" to { markAlreadyWatched(item) },
-                "✦  Ask Gemini about ${item.title}" to {
+                "Already watched (don't suggest again)" to { markAlreadyWatched(item) },
+                "Ask Gemini about ${item.title}" to {
                     TasteProfile.record(item, TasteProfile.Signal.GEMINI_ASK)
                     openGeminiWithQuery(item.title)
                 },
-                "✕  Close" to {}
+                "Close" to {}
             )
         )
     }
@@ -2098,7 +2133,7 @@ class MainActivity : android.app.Activity() {
             val summary = kotlinx.coroutines.withContext(Dispatchers.IO) {
                 appRepo.killBackgroundProcesses(allApps)
             }
-            ramPill.text = "⚡ ${summary.substringBefore(" free")}"
+            ramPill.text = summary.substringBefore(" free")
         }
     }
 
@@ -2142,7 +2177,7 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun updateCinemaPill() {
-        cinemaBtn.text = if (isCinemaModeOn()) "🎬 24p" else "📺 Smooth"
+        cinemaBtn.text = if (isCinemaModeOn()) "24p (Cinema)" else "Smooth"
     }
 
     private fun toggleCinemaMode() {
@@ -2179,7 +2214,7 @@ class MainActivity : android.app.Activity() {
 
     private fun boostRam() {
         val summary = appRepo.killBackgroundProcesses(allApps)
-        ramPill.text = "⚡ ${summary.substringBefore(" free")}"
+        ramPill.text = summary.substringBefore(" free")
         Toast.makeText(this, "RAM Boosted: $summary", Toast.LENGTH_SHORT).show()
     }
 
@@ -2210,15 +2245,15 @@ class MainActivity : android.app.Activity() {
                 showDefaultAppPickerForRole(role)
             })
         }
-        actions.add("🔄  Reset All Defaults" to {
+        actions.add("Reset All Defaults" to {
             prefs.clearAllDefaultApps()
             Toast.makeText(this, "All default apps reset", Toast.LENGTH_SHORT).show()
             showDefaultAppsSheet()
         })
-        actions.add("⚙  Android System Default Apps" to {
+        actions.add("Android System Default Apps" to {
             appRepo.openSettingsSection("SETTINGS_DEFAULT_APPS")
         })
-        actions.add("✕  Close" to {})
+        actions.add("Close" to {})
         showGlassActionSheet(
             heading = "Gemini Voice Default Apps  •  Say \"Set SmartTube as default music app\"",
             accent = LiquidTheme.ACCENT_CYAN,
@@ -2256,7 +2291,7 @@ class MainActivity : android.app.Activity() {
         adBlockPill.background = LiquidTheme.glassDrawable(this, 16f, adBlockPill.isFocused, accent)
         if (::statusChip.isInitialized) {
             // The chip shows at a glance whether ad blocking is on; details are in its sheet.
-            statusChip.text = if (profile == AdBlockProfile.OFF) "⚠ Status" else "🛡 Status"
+            setLineIcon(statusChip, if (profile == AdBlockProfile.OFF) R.drawable.ic_line_warning else R.drawable.ic_line_shield)
             statusChip.background = LiquidTheme.focusStateBackground(
                 LiquidTheme.glassDrawable(this, 18f, false, accent),
                 LiquidTheme.glassDrawable(this, 18f, true, accent)
@@ -2305,22 +2340,22 @@ class MainActivity : android.app.Activity() {
         val active = AdBlockController.currentProfile(this)
         val liveSuffix = lastAdBlockResult?.let { " • ${it.blockedCount}/${it.totalTested} Blocked" } ?: ""
         val actions = listOf(
-            "${if (active == AdBlockProfile.HAGEZI_PRO_PLUS) "✓ " else ""}🛡  HaGeZi Pro++ (Recommended • TV Safe)" to {
+            "${if (active == AdBlockProfile.HAGEZI_PRO_PLUS) "✓ " else ""}HaGeZi Pro++ (Recommended • TV Safe)" to {
                 applyAdBlockProfile(AdBlockProfile.HAGEZI_PRO_PLUS)
             },
-            "${if (active == AdBlockProfile.HAGEZI_ULTIMATE) "✓ " else ""}🔥  HaGeZi Ultimate (Max Strict AdBlock)" to {
+            "${if (active == AdBlockProfile.HAGEZI_ULTIMATE) "✓ " else ""}HaGeZi Ultimate (Max Strict AdBlock)" to {
                 applyAdBlockProfile(AdBlockProfile.HAGEZI_ULTIMATE)
             },
-            "${if (active == AdBlockProfile.ADGUARD) "✓ " else ""}🟢  AdGuard DNS (Ad & Tracker Block)" to {
+            "${if (active == AdBlockProfile.ADGUARD) "✓ " else ""}AdGuard DNS (Ad & Tracker Block)" to {
                 applyAdBlockProfile(AdBlockProfile.ADGUARD)
             },
-            "🔍  Verify Live Ad-Block Test Now" to {
+            "Verify Live Ad-Block Test Now" to {
                 runLiveAdBlockCheck(openSheet = true)
             },
             "${if (active == AdBlockProfile.OFF) "✓ " else ""}⏸  Pause AdBlock (Automatic DNS)" to {
                 applyAdBlockProfile(AdBlockProfile.OFF)
             },
-            "✕  Close" to {}
+            "Close" to {}
         )
         showGlassActionSheet(
             heading = "TV AdBlock Shield  •  ${AdBlockController.currentLabel(this)}$liveSuffix",
@@ -2356,11 +2391,11 @@ class MainActivity : android.app.Activity() {
             })
         }
         val speedIdx = actions.size
-        actions.add("🎚  Speed: $speedLabel  (Tap to switch)" to {
+        actions.add("Speed: $speedLabel  (Tap to switch)" to {
             geminiOverlay.setSpeechRateOption(nextRate, preview = true)
             showVoicePickerSheet(focusIdx = speedIdx)
         })
-        actions.add("✓  Done" to { openGemini() })
+        actions.add("Done" to { openGemini() })
 
         showGlassActionSheet(
             heading = "Gemini Indian Voice Picker  •  Tap any voice to preview",
@@ -2493,10 +2528,10 @@ class MainActivity : android.app.Activity() {
                 (st.daysRemaining ?: 0) <= 0 -> "Expired (${st.formattedDate})"
                 else -> "${st.daysRemaining}d left • Ends ${st.formattedDate}"
             }
-            "🎟  ${st.service.displayName}  —  $detail" to {
+            "${st.service.displayName}  —  $detail" to {
                 showSubscriptionDurationPicker(st.service)
             }
-        } + ("✕  Close" to {})
+        } + ("Close" to {})
 
         showGlassActionSheet(
             heading = "OTT Subscriptions & Expiry Tracker",
@@ -2510,37 +2545,37 @@ class MainActivity : android.app.Activity() {
         val cur = SubscriptionTracker.getStatus(prefs, svc)
         val curNote = if (cur.formattedDate != null) " (${cur.daysRemaining}d left • ${cur.formattedDate})" else ""
         val actions = listOf(
-            "📅  7 Days (1 Week)" to {
+            "7 Days (1 Week)" to {
                 SubscriptionTracker.setDaysRemaining(prefs, svc.id, 7)
                 refreshSubscriptionsUi()
                 showSubscriptionsSheet()
             },
-            "📅  15 Days" to {
+            "15 Days" to {
                 SubscriptionTracker.setDaysRemaining(prefs, svc.id, 15)
                 refreshSubscriptionsUi()
                 showSubscriptionsSheet()
             },
-            "📅  30 Days (1 Month)" to {
+            "30 Days (1 Month)" to {
                 SubscriptionTracker.setDaysRemaining(prefs, svc.id, 30)
                 refreshSubscriptionsUi()
                 showSubscriptionsSheet()
             },
-            "📅  90 Days (3 Months)" to {
+            "90 Days (3 Months)" to {
                 SubscriptionTracker.setDaysRemaining(prefs, svc.id, 90)
                 refreshSubscriptionsUi()
                 showSubscriptionsSheet()
             },
-            "📅  180 Days (6 Months)" to {
+            "180 Days (6 Months)" to {
                 SubscriptionTracker.setDaysRemaining(prefs, svc.id, 180)
                 refreshSubscriptionsUi()
                 showSubscriptionsSheet()
             },
-            "📅  365 Days (1 Year)" to {
+            "365 Days (1 Year)" to {
                 SubscriptionTracker.setDaysRemaining(prefs, svc.id, 365)
                 refreshSubscriptionsUi()
                 showSubscriptionsSheet()
             },
-            "🗑  Clear ${svc.displayName} Expiry" to {
+            "Clear ${svc.displayName} Expiry" to {
                 SubscriptionTracker.clearSubscription(prefs, svc.id)
                 refreshSubscriptionsUi()
                 showSubscriptionsSheet()
@@ -2573,7 +2608,7 @@ class MainActivity : android.app.Activity() {
     private fun showAgentNotebookSheet() {
         val snap = AgentNotebook.readSnapshot(this)
         val actions = mutableListOf<Pair<String, () -> Unit>>(
-            "⚡  Run Jarvis & Friday Together" to {
+            "Run Jarvis & Friday Together" to {
                 Toast.makeText(this, "Jarvis & Friday researching trending shows & updating Notes...", Toast.LENGTH_SHORT).show()
                 scope.launch {
                     val summary = TvGuardianAgent.runOptimizationCycle(this@MainActivity, catalog, artworkLoader, appRepo, prefs, allApps)
@@ -2584,7 +2619,7 @@ class MainActivity : android.app.Activity() {
                     showAgentNotebookSheet()
                 }
             },
-            "🌐  Fetch Live Trending Shows & Movies" to {
+            "Fetch Live Trending Shows & Movies" to {
                 Toast.makeText(this, "Jarvis & Friday searching Google for trending shows & movies...", Toast.LENGTH_SHORT).show()
                 scope.launch {
                     val intel = TvGuardianAgent.fetchTeamLiveWebIntel(this@MainActivity, catalog)
@@ -2595,13 +2630,13 @@ class MainActivity : android.app.Activity() {
                     showAgentNotebookSheet()
                 }
             },
-            "🌐  Web Intel: ${snap.webIntel.take(54)}" to { showAgentNotebookSheet() },
-            "🛡  Jarvis: ${snap.workingOn.take(54)}" to { showAgentNotebookSheet() },
-            "🐞  Friday: ${snap.agent2WorkingOn.take(54)}" to { showAgentNotebookSheet() },
-            "💬  Team Handoff: ${snap.handoffNote.take(52)}" to { showAgentNotebookSheet() }
+            "Web Intel: ${snap.webIntel.take(54)}" to { showAgentNotebookSheet() },
+            "Jarvis: ${snap.workingOn.take(54)}" to { showAgentNotebookSheet() },
+            "Friday: ${snap.agent2WorkingOn.take(54)}" to { showAgentNotebookSheet() },
+            "Team Handoff: ${snap.handoffNote.take(52)}" to { showAgentNotebookSheet() }
         )
         snap.todoItems.take(2).forEach { item ->
-            actions.add("📋  NEXT: ${item.text.take(52)}" to {
+            actions.add("NEXT: ${item.text.take(52)}" to {
                 AgentNotebook.completeTodo(this, item.text, author = "Jarvis & Friday")
                 Toast.makeText(this, "Marked completed in Shared Agent Notes", Toast.LENGTH_SHORT).show()
                 showAgentNotebookSheet()
@@ -2612,14 +2647,14 @@ class MainActivity : android.app.Activity() {
         }
         // What the agents have taught themselves (self-learning Brain), most confident first.
         AgentBrain.lessons(this).take(3).forEach { lesson ->
-            actions.add("🧠  (${lesson.confidence}/10) ${lesson.text.take(50)}" to { showAgentNotebookSheet() })
+            actions.add("(${lesson.confidence}/10) ${lesson.text.take(50)}" to { showAgentNotebookSheet() })
         }
-        actions.add("✕  Close" to {})
+        actions.add("Close" to {})
 
         showGlassActionSheet(
-            heading = "🤖 Jarvis & Friday Notes  •  ${snap.updatedAt}",
+            heading = "Jarvis & Friday Notes  •  ${snap.updatedAt}",
             accent = LiquidTheme.ACCENT_CYAN,
-            returnFocus = if (::agentNotesPill.isInitialized) agentNotesPill else statusChip,
+            returnFocus = statusChip,
             actions = actions
         )
     }
@@ -2627,21 +2662,21 @@ class MainActivity : android.app.Activity() {
     private fun showClockAndSleepSheet() {
         val nowLabel = SimpleDateFormat("EEE, MMM d • hh:mm a", Locale.getDefault()).format(Date())
         val actions = mutableListOf<Pair<String, () -> Unit>>(
-            "🖼  Google TV Ambient Wallpaper" to {
+            "Google TV Ambient Wallpaper" to {
                 if (!GoogleWallpaperController.launchGoogleAmbient(this)) {
                     GoogleWallpaperController.openGoogleAmbientSettings(this)
                 }
             },
-            "🌙  StandBy Ambient Clock (OLED)" to { openStandbyClock(sleepBlackout = false) },
+            "StandBy Ambient Clock (OLED)" to { openStandbyClock(sleepBlackout = false) },
             "⏲  Sleep TV in 15 minutes" to { startSleepTimer(15) },
             "⏲  Sleep TV in 30 minutes" to { startSleepTimer(30) },
             "⏲  Sleep TV in 60 minutes" to { startSleepTimer(60) }
         )
         if (sleepRemainingSec > 0) {
             val mins = (sleepRemainingSec + 59) / 60
-            actions.add("✕  Cancel Sleep Timer (${mins}m left)" to { cancelSleepTimer() })
+            actions.add("Cancel Sleep Timer (${mins}m left)" to { cancelSleepTimer() })
         }
-        actions.add("✕  Close" to {})
+        actions.add("Close" to {})
 
         showGlassActionSheet(
             heading = "Clock & Sleep Timer  •  $nowLabel",
@@ -2823,7 +2858,8 @@ class MainActivity : android.app.Activity() {
     companion object {
         private const val REQ_MIC = 101
         private const val MANAGE_PINS_PKG = "__liquidtv_manage_pins__"
-        private const val SUBSCRIPTIONS_PILL_TEXT = "🎟 Plans"
+        private const val SUBSCRIPTIONS_PILL_TEXT = "Plans"
+        private const val APPS_HINT_TEXT = "Long-press OK on an app  →  Pin / Uninstall"
         @Volatile private var liveInstance: java.lang.ref.WeakReference<MainActivity>? = null
         private const val HERO_ROTATE_MS = 12_000L
         private const val HERO_IDLE_MS = 20_000L

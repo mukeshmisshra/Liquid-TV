@@ -25,6 +25,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+/** Cards show their match % only at or above this; the hero always shows it. */
+private const val TOP_MATCH_PERCENT = 90
+
 class MediaCardAdapter(
     private val scope: CoroutineScope,
     private val catalog: CatalogRepository,
@@ -144,8 +147,10 @@ class MediaCardAdapter(
         val expired = PlatformAccess.isExpired(item.platform)
         holder.platformPill.text = if (expired) "${item.platform.displayName.uppercase()} • EXPIRED" else item.platform.displayName.uppercase()
         holder.platformPill.background = LiquidTheme.solidPill(ctx, if (expired) 0xE6475569.toInt() else item.platform.badgeColor, 8f)
-        holder.matchText.text = "${catalog.computeMatchPercent(item)}%"
-        holder.matchText.visibility = if (expired) View.GONE else View.VISIBLE
+        // Match % only on strong matches; a number on every card stops meaning anything.
+        val match = catalog.computeMatchPercent(item)
+        holder.matchText.text = "$match% match"
+        holder.matchText.visibility = if (expired || match < TOP_MATCH_PERCENT) View.GONE else View.VISIBLE
         holder.container.alpha = if (expired) 0.72f else 1f
         holder.title.text = item.title
         val normalSub = "${item.year} • ★ ${item.rating} • ${item.tags.firstOrNull() ?: ""}"

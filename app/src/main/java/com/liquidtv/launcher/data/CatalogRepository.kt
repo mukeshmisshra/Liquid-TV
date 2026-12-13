@@ -1904,7 +1904,7 @@ class CatalogRepository {
             conn = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 8000 }
             if (conn.responseCode != 200) { shortWeatherDebug = "http:${conn.responseCode}"; return@withContext null }
             val cur = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONObject("current") ?: return@withContext null
-            val txt = "${cur.optDouble("temperature_2m").toInt()}°C · ${weatherCodeDescription(cur.optInt("weather_code", 0), true)}"
+            val txt = "${cur.optDouble("temperature_2m").toInt()}°C · ${weatherCodeDescription(cur.optInt("weather_code", 0), false).replaceFirstChar { it.uppercase() }}"
             shortWeather = System.currentTimeMillis() to txt
             txt
         } catch (e: Throwable) {
