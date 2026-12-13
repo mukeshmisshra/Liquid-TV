@@ -128,6 +128,7 @@ class MainActivity : android.app.Activity() {
     private lateinit var ramPill: TextView
     private lateinit var cinemaBtn: TextView
     private lateinit var adBlockPill: TextView
+    private lateinit var statusChip: TextView
     private lateinit var subscriptionsPill: TextView
     private lateinit var agentNotesPill: TextView
     private var lastCatalogDayKey: String = ""
@@ -422,6 +423,18 @@ class MainActivity : android.app.Activity() {
         backdropView = LiquidBackdropView(this)
         rootFrame.addView(backdropView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
+        // Readability scrim over busy wallpapers: darker behind the top bar and the lower rows,
+        // lighter in the middle so the wallpaper still shows. Dark themes only.
+        if (LiquidTheme.isJetBlack) {
+            val scrim = View(this).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(0xB3000000.toInt(), 0x40000000, 0x59000000, 0xB3000000.toInt())
+                )
+            }
+            rootFrame.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+
         mainCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
@@ -429,9 +442,11 @@ class MainActivity : android.app.Activity() {
         }
         mainCol.addView(buildTopBar(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 68f)))
 
+        // Pages are clipped to their own area: without this, scrolled rows were drawn over the
+        // top bar (the pages themselves don't clip so focused tiles can grow past their rows).
         val pageHost = FrameLayout(this).apply {
-            clipChildren = false
-            clipToPadding = false
+            clipChildren = true
+            clipToPadding = true
         }
         forYouPage = buildForYouPage()
         trendingPage = buildTrendingPage()
@@ -643,7 +658,7 @@ class MainActivity : android.app.Activity() {
         geminiPill.addView(geminiMiniOrb, LinearLayout.LayoutParams(miniSize, miniSize))
         val geminiLabel = TextView(this).apply {
             text = "GEMINI"
-            textSize = 11f
+            textSize = 12.5f
             letterSpacing = 0.08f
             setTextColor(com.liquidtv.launcher.ui.GeminiColors.ON_SURFACE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -686,7 +701,7 @@ class MainActivity : android.app.Activity() {
         for (tab in Tab.values()) {
             val btn = TextView(this).apply {
                 text = tab.label
-                textSize = 12.5f
+                textSize = 14f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 isFocusable = true
                 isClickable = true
@@ -735,13 +750,12 @@ class MainActivity : android.app.Activity() {
             clipChildren = false
             clipToPadding = false
             addView(navCapsule)
-            addView(themeBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = LiquidTheme.dp(this@MainActivity, 8f)
-            })
         }
         bar.addView(navWrapper, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        // Right Status & Quick System Actions
+        // Right: one Status chip + clock. RAM, AdBlock, motion (24p/Smooth), Inputs and Theme
+        // live in the Status sheet instead of five pills of their own. The old pills stay as
+        // off-screen views because their text is still kept up to date and shown in the sheet.
         val rightCluster = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -752,24 +766,39 @@ class MainActivity : android.app.Activity() {
         ramPill = makeTopIconButton("⚡ RAM", LiquidTheme.ACCENT_GREEN) { boostRam() }
         adBlockPill = makeTopIconButton("🛡 Ads", LiquidTheme.ACCENT_GREEN) { showAdBlockSheet() }
         cinemaBtn = makeTopIconButton("🎬 24p", LiquidTheme.ACCENT_GOLD) { toggleCinemaMode() }
-        val inputsBtn = makeTopIconButton("Inputs", LiquidTheme.ACCENT_CYAN) { appRepo.openInputs() }
+        statusChip = makeTopIconButton("🛡 Status", LiquidTheme.ACCENT_GREEN) { showStatusSheet() }
 
         clockText = makeTopIconButton("10:30 AM", LiquidTheme.ACCENT_GOLD) { showClockAndSleepSheet() }
 
-        rightCluster.addView(ramPill, marginEndParams(4f))
-        rightCluster.addView(adBlockPill, marginEndParams(4f))
-        rightCluster.addView(cinemaBtn, marginEndParams(4f))
-        rightCluster.addView(inputsBtn, marginEndParams(4f))
+        rightCluster.addView(statusChip, marginEndParams(6f))
         rightCluster.addView(clockText)
         bar.addView(rightCluster)
 
         return bar
     }
 
+    /** The Status chip's sheet: RAM, AdBlock, motion, Inputs and Theme in one place. */
+    private fun showStatusSheet() {
+        val actions = listOf(
+            "${ramPill.text} free  •  Boost RAM" to { boostRam() },
+            "${adBlockPill.text}  •  ${AdBlockController.currentLabel(this)}" to { showAdBlockSheet() },
+            "${cinemaBtn.text}  •  Switch 24p / Smooth" to { toggleCinemaMode() },
+            "📡  Inputs (HDMI / TV)" to { appRepo.openInputs() },
+            "${themeBtn.text}  •  Change theme" to { showThemeChooser() },
+            "✕  Close" to {}
+        )
+        showGlassActionSheet(
+            heading = "TV Status",
+            accent = LiquidTheme.ACCENT_GREEN,
+            returnFocus = statusChip,
+            actions = actions
+        )
+    }
+
     private fun makeTopIconButton(label: String, accent: Int, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
-            textSize = 10.5f
+            textSize = 12.5f
             maxLines = 1
             isSingleLine = true
             setTextColor(LiquidTheme.TEXT_PRIMARY)
@@ -777,10 +806,10 @@ class MainActivity : android.app.Activity() {
             isFocusable = true
             isClickable = true
             background = LiquidTheme.focusStateBackground(
-                LiquidTheme.glassDrawable(context, 16f, false, accent),
-                LiquidTheme.glassDrawable(context, 16f, true, accent)
+                LiquidTheme.glassDrawable(context, 18f, false, accent),
+                LiquidTheme.glassDrawable(context, 18f, true, accent)
             )
-            setPadding(LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 6f))
+            setPadding(LiquidTheme.dp(context, 11f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 11f), LiquidTheme.dp(context, 6f))
             setOnFocusChangeListener { v, f ->
                 LiquidTheme.applyFocusSpring(v, f, 1.15f, 2f)
             }
@@ -975,7 +1004,8 @@ class MainActivity : android.app.Activity() {
             sectionHeader("Pinned Apps"),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        subscriptionsPill = makeTopIconButton(SubscriptionTracker.summaryPillText(prefs), LiquidTheme.ACCENT_GOLD) {
+        // Days left already show on each app tile; this pill only opens the plans sheet.
+        subscriptionsPill = makeTopIconButton(SUBSCRIPTIONS_PILL_TEXT, LiquidTheme.ACCENT_GOLD) {
             showSubscriptionsSheet()
         }.apply {
             maxLines = 1
@@ -1193,11 +1223,12 @@ class MainActivity : android.app.Activity() {
             setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f))
         }
         val matchPill = TextView(this).apply {
-            textSize = 10.5f
-            setTextColor(if (LiquidTheme.isJetBlack) 0xFF34D399.toInt() else 0xFF047857.toInt())
+            textSize = 11f
+            // Light green on a solid dark-green pill (green on translucent green was hard to read).
+            setTextColor(if (LiquidTheme.isJetBlack) 0xFF6EE7B7.toInt() else 0xFF065F46.toInt())
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f))
-            background = LiquidTheme.solidPill(context, if (LiquidTheme.isJetBlack) 0x3310B981 else 0x22059669, 10f)
+            background = LiquidTheme.solidPill(context, if (LiquidTheme.isJetBlack) 0xE6052E22.toInt() else 0x33059669, 10f)
             tag = matchPrefix
         }
         badges.addView(platformPill)
@@ -1549,21 +1580,22 @@ class MainActivity : android.app.Activity() {
         stage.platformPill.text = item.platform.displayName.uppercase()
         stage.platformPill.background = LiquidTheme.solidPill(this, item.platform.badgeColor, 10f)
         val suffix = (stage.matchPill.tag as? String) ?: "% MATCH"
+        val why = DailyPicks.reasonFor(item.id)
         if (suffix == "INTERNET_TREND") {
-            val tagPrefix = if (catalog.isWebTrendingMatch(item) || item.id.startsWith("live_")) "🌐 INTERNET TRENDING NOW" else "🔥 TRENDING ON OTT"
+            // The "why" (trending on the web / Gemini's pick) lives in this badge, so the
+            // description below stays one language and fits in two lines.
+            val tagPrefix = when {
+                catalog.isWebTrendingMatch(item) || item.id.startsWith("live_") -> "🌐 INTERNET TRENDING NOW"
+                !why.isNullOrBlank() -> "✦ GEMINI PICK"
+                else -> "🔥 TRENDING ON OTT"
+            }
             stage.matchPill.text = "$tagPrefix  •  ${catalog.computeMatchPercent(item)}% MATCH"
         } else {
             stage.matchPill.text = "${catalog.computeMatchPercent(item)}$suffix"
         }
         stage.title.text = item.title
         stage.meta.text = "${item.year}  •  ★ ${item.rating}  •  ${item.runtimeOrSeasons}  •  ${item.tags.joinToString(" • ")}"
-        val why = DailyPicks.reasonFor(item.id)
-        stage.synopsis.text = when {
-            suffix == "INTERNET_TREND" && (catalog.isWebTrendingMatch(item) || item.id.startsWith("live_")) ->
-                "🔥 इंटरनेट पर अभी ट्रेंडिंग — ${item.synopsis}"
-            !why.isNullOrBlank() -> "✦ $why  —  ${item.synopsis}"
-            else -> item.synopsis
-        }
+        stage.synopsis.text = item.synopsis
         stage.watchlistBtn.text = if (prefs.isInWatchlist(item.id)) "✓  Saved" else "＋  Watchlist"
         stage.poster.setImageDrawable(
             GradientDrawable(
@@ -1712,7 +1744,7 @@ class MainActivity : android.app.Activity() {
         showGlassActionSheet(
             heading = "Theme & Google TV Wallpapers",
             accent = LiquidTheme.ACCENT_CYAN,
-            returnFocus = themeBtn,
+            returnFocus = statusChip,
             initialFocusIdx = current.id.coerceIn(0, presets.lastIndex),
             actions = actions
         )
@@ -2222,6 +2254,14 @@ class MainActivity : android.app.Activity() {
         adBlockPill.text = profile.shortBadge
         val accent = if (profile == AdBlockProfile.OFF) LiquidTheme.ACCENT_GOLD else LiquidTheme.ACCENT_GREEN
         adBlockPill.background = LiquidTheme.glassDrawable(this, 16f, adBlockPill.isFocused, accent)
+        if (::statusChip.isInitialized) {
+            // The chip shows at a glance whether ad blocking is on; details are in its sheet.
+            statusChip.text = if (profile == AdBlockProfile.OFF) "⚠ Status" else "🛡 Status"
+            statusChip.background = LiquidTheme.focusStateBackground(
+                LiquidTheme.glassDrawable(this, 18f, false, accent),
+                LiquidTheme.glassDrawable(this, 18f, true, accent)
+            )
+        }
         if (profile != AdBlockProfile.OFF) {
             scope.launch {
                 val res = AdBlockController.verifyLiveBlocking()
@@ -2285,7 +2325,7 @@ class MainActivity : android.app.Activity() {
         showGlassActionSheet(
             heading = "TV AdBlock Shield  •  ${AdBlockController.currentLabel(this)}$liveSuffix",
             accent = if (active == AdBlockProfile.OFF) LiquidTheme.ACCENT_GOLD else LiquidTheme.ACCENT_GREEN,
-            returnFocus = adBlockPill,
+            returnFocus = statusChip,
             actions = actions
         )
     }
@@ -2439,7 +2479,7 @@ class MainActivity : android.app.Activity() {
     private fun refreshSubscriptionsUi() {
         PlatformAccess.update(prefs, allApps)
         if (::subscriptionsPill.isInitialized) {
-            subscriptionsPill.text = SubscriptionTracker.summaryPillText(prefs)
+            subscriptionsPill.text = SUBSCRIPTIONS_PILL_TEXT
         }
         if (::dockAdapter.isInitialized) dockAdapter.notifyDataSetChanged()
         if (::appsGridAdapter.isInitialized) appsGridAdapter.notifyDataSetChanged()
@@ -2461,7 +2501,7 @@ class MainActivity : android.app.Activity() {
         showGlassActionSheet(
             heading = "OTT Subscriptions & Expiry Tracker",
             accent = LiquidTheme.ACCENT_GOLD,
-            returnFocus = if (::subscriptionsPill.isInitialized) subscriptionsPill else themeBtn,
+            returnFocus = if (::subscriptionsPill.isInitialized) subscriptionsPill else statusChip,
             actions = actions
         )
     }
@@ -2510,7 +2550,7 @@ class MainActivity : android.app.Activity() {
         showGlassActionSheet(
             heading = "${svc.displayName} Plan$curNote",
             accent = LiquidTheme.ACCENT_GOLD,
-            returnFocus = if (::subscriptionsPill.isInitialized) subscriptionsPill else themeBtn,
+            returnFocus = if (::subscriptionsPill.isInitialized) subscriptionsPill else statusChip,
             actions = actions
         )
     }
@@ -2579,7 +2619,7 @@ class MainActivity : android.app.Activity() {
         showGlassActionSheet(
             heading = "🤖 Jarvis & Friday Notes  •  ${snap.updatedAt}",
             accent = LiquidTheme.ACCENT_CYAN,
-            returnFocus = if (::agentNotesPill.isInitialized) agentNotesPill else themeBtn,
+            returnFocus = if (::agentNotesPill.isInitialized) agentNotesPill else statusChip,
             actions = actions
         )
     }
@@ -2783,6 +2823,7 @@ class MainActivity : android.app.Activity() {
     companion object {
         private const val REQ_MIC = 101
         private const val MANAGE_PINS_PKG = "__liquidtv_manage_pins__"
+        private const val SUBSCRIPTIONS_PILL_TEXT = "🎟 Plans"
         @Volatile private var liveInstance: java.lang.ref.WeakReference<MainActivity>? = null
         private const val HERO_ROTATE_MS = 12_000L
         private const val HERO_IDLE_MS = 20_000L

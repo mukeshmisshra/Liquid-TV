@@ -96,10 +96,10 @@ class MediaCardAdapter(
         }
         val matchText = TextView(ctx).apply {
             textSize = 9.5f
-            setTextColor(0xFF34D399.toInt())
+            setTextColor(0xFF6EE7B7.toInt())
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
-            background = LiquidTheme.solidPill(ctx, 0xAA06281E.toInt(), 8f)
+            background = LiquidTheme.solidPill(ctx, 0xE6052E22.toInt(), 8f)
         }
         badgeRow.addView(platformPill)
         badgeRow.addView(matchText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -335,10 +335,13 @@ class AppTileAdapter(
         holder.label.text = if (app.isFavorite && !compactDock && !uninstallMode) "★ ${app.label}" else app.label
         holder.uninstallBadge.visibility = if (uninstallMode) View.VISIBLE else View.GONE
         val badgeInfo = if (!uninstallMode) SubscriptionTracker.getBadgeForApp(prefs, app) else null
+        // "Set Plan" (no expiry entered yet) only shows on the focused tile, so a row of
+        // streaming apps isn't covered in the same badge; real "Nd left" badges always show.
+        val setPlanOnly = badgeInfo != null && badgeInfo.first == SubscriptionTracker.SET_PLAN_BADGE
         if (badgeInfo != null) {
             holder.expiryBadge.text = badgeInfo.first
             holder.expiryBadge.background = LiquidTheme.solidPill(ctx, badgeInfo.second, 8f)
-            holder.expiryBadge.visibility = View.VISIBLE
+            holder.expiryBadge.visibility = if (setPlanOnly && !holder.card.hasFocus()) View.GONE else View.VISIBLE
         } else {
             holder.expiryBadge.visibility = View.GONE
         }
@@ -372,7 +375,8 @@ class AppTileAdapter(
             holder.label.setTextColor(
                 if (hasFocus) activeAccent else LiquidTheme.TEXT_SECONDARY
             )
-            LiquidTheme.applyFocusSpring(holder.root, hasFocus, 1.14f, 5f)
+            if (setPlanOnly) holder.expiryBadge.visibility = if (hasFocus) View.VISIBLE else View.GONE
+            LiquidTheme.applyFocusSpring(holder.root, hasFocus, 1.16f, 5f)
             if (hasFocus) holder.sheen.triggerSweep() else holder.sheen.clearSweep()
         }
         applyRing(holder.card.hasFocus())

@@ -637,11 +637,13 @@ class GeminiOverlay(
             "🌐 Web" to { openGeminiWeb(lastQueryText) },
             "Close" to { dismiss() }
         )
-        for ((label, action) in samples) {
+        for ((i, pair) in samples.withIndex()) {
+            val (label, action) = pair
             val chip = makeMiniChip(label) { action() }
             if (firstChip == null) firstChip = chip
+            // Space between chips only (none after the last), so the row is truly centred.
             chipsRow.addView(chip, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = LiquidTheme.dp(context, 8f)
+                marginEnd = if (i < samples.lastIndex) LiquidTheme.dp(context, 8f) else 0
             })
         }
         panel.addView(chipsRow, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {

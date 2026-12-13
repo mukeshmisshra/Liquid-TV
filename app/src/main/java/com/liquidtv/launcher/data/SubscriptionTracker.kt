@@ -92,6 +92,9 @@ object SubscriptionTracker {
         return statusFromExpiry(service, exp)
     }
 
+    /** Badge text for a streaming app with no plan entered yet. */
+    const val SET_PLAN_BADGE = "⏳ Set Plan"
+
     fun getBadgeForApp(prefs: PrefsManager?, app: AppEntry): Pair<String, Int>? {
         if (prefs == null) return null
         val svc = serviceForApp(app.packageName, app.label)
@@ -100,7 +103,7 @@ object SubscriptionTracker {
             return st.shortBadge to st.accentColor
         }
         val isStreaming = app.category == AppCategory.STREAMING || serviceForPackage(app.packageName) != null
-        return if (isStreaming) ("⏳ Set Plan" to 0xB30F172A.toInt()) else null
+        return if (isStreaming) (SET_PLAN_BADGE to 0xB30F172A.toInt()) else null
     }
 
     fun setDaysRemaining(prefs: PrefsManager, serviceId: String, days: Int) {

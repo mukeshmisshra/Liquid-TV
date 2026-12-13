@@ -196,16 +196,18 @@ object LiquidTheme {
         val outer = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
             cornerRadius = r
-            setStroke(dp(context, if (focused) 4f else 1f), if (focused) accentColor else normalStrokeColor)
+            setStroke(dp(context, if (focused) 5f else 1f), if (focused) accentColor else normalStrokeColor)
         }
         if (!focused) return outer
+        // Dark inner rim right inside the accent ring: the ring stays visible on white tiles
+        // (Netflix, Play Store), where a light rim used to disappear into the artwork.
         val innerRim = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
-            cornerRadius = (r - dpF(context, 2.2f)).coerceAtLeast(4f)
-            setStroke(dp(context, 1.25f), 0xD8FFFFFF.toInt())
+            cornerRadius = (r - dpF(context, 4.5f)).coerceAtLeast(4f)
+            setStroke(dp(context, 2f), 0xD9050A14.toInt())
         }
         return LayerDrawable(arrayOf(outer, innerRim)).apply {
-            val rimInset = dp(context, 2.6f)
+            val rimInset = dp(context, 4.5f)
             setLayerInset(1, rimInset, rimInset, rimInset, rimInset)
         }
     }
@@ -291,19 +293,51 @@ object LiquidTheme {
     private var nyLargeBold: Typeface? = null
 
     fun fontRegular(ctx: Context): Typeface = nyRegular ?: run {
-        ctx.resources.getFont(R.font.new_york_regular).also { nyRegular = it }
+        serifWithDevanagari(ctx, R.font.new_york_regular, 400).also { nyRegular = it }
     }
 
     fun fontSemibold(ctx: Context): Typeface = nySemibold ?: run {
-        ctx.resources.getFont(R.font.new_york_semibold).also { nySemibold = it }
+        serifWithDevanagari(ctx, R.font.new_york_semibold, 600).also { nySemibold = it }
     }
 
     fun fontBold(ctx: Context): Typeface = nyBold ?: run {
-        ctx.resources.getFont(R.font.new_york_bold).also { nyBold = it }
+        serifWithDevanagari(ctx, R.font.new_york_bold, 700).also { nyBold = it }
     }
 
     fun fontLargeBold(ctx: Context): Typeface = nyLargeBold ?: run {
-        ctx.resources.getFont(R.font.new_york_large_bold).also { nyLargeBold = it }
+        serifWithDevanagari(ctx, R.font.new_york_large_bold, 700).also { nyLargeBold = it }
+    }
+
+    private const val DEVANAGARI_SERIF = "/system/fonts/NotoSerifDevanagari-VF.ttf"
+
+    /**
+     * The serif UI font with a serif Hindi fallback. Without it, Devanagari fell back to the
+     * system's sans font, which looked lighter and different next to the serif English text.
+     * Uses the TV's own Noto Serif Devanagari (no font is bundled); falls back to the plain font.
+     */
+    private fun serifWithDevanagari(ctx: Context, resId: Int, weight: Int): Typeface {
+        val plain = ctx.resources.getFont(resId)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return plain
+        return try {
+            val deva = java.io.File(DEVANAGARI_SERIF)
+            if (!deva.canRead()) return plain
+            val main = android.graphics.fonts.FontFamily.Builder(
+                android.graphics.fonts.Font.Builder(ctx.resources, resId).setWeight(weight).build()
+            ).build()
+            val hindi = android.graphics.fonts.FontFamily.Builder(
+                android.graphics.fonts.Font.Builder(deva)
+                    .setWeight(weight)
+                    .setFontVariationSettings("'wght' $weight")
+                    .build()
+            ).build()
+            Typeface.CustomFallbackBuilder(main)
+                .addCustomFallback(hindi)
+                .setSystemFallback("serif")
+                .setStyle(android.graphics.fonts.FontStyle(weight, android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT))
+                .build()
+        } catch (_: Exception) {
+            plain
+        }
     }
 
     fun applyNewYorkTree(view: View) {
