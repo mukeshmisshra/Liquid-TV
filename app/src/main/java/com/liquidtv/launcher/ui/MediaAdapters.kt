@@ -92,13 +92,13 @@ class MediaCardAdapter(
             setPadding(pad, pad, pad, 0)
         }
         val platformPill = TextView(ctx).apply {
-            textSize = 9.5f
+            textSize = 11f
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
         }
         val matchText = TextView(ctx).apply {
-            textSize = 9.5f
+            textSize = 11f
             setTextColor(0xFF6EE7B7.toInt())
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
@@ -116,14 +116,14 @@ class MediaCardAdapter(
             setPadding(pad, 0, pad, pad)
         }
         val title = TextView(ctx).apply {
-            textSize = 13.5f
+            textSize = 15f
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         val sub = TextView(ctx).apply {
-            textSize = 10.5f
+            textSize = 12f
             setTextColor(0xFFCBD5E1.toInt())
             maxLines = 1
         }
@@ -137,7 +137,7 @@ class MediaCardAdapter(
         container.addView(borderOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         LiquidTheme.applyNewYorkTree(container)
-        return Holder(container, image, sheen, platformPill, matchText, title, sub, borderOverlay)
+        return Holder(container, image, scrim, bottomCol, sheen, platformPill, matchText, title, sub, borderOverlay)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
@@ -162,12 +162,23 @@ class MediaCardAdapter(
             intArrayOf(item.accentColor, item.secondaryColor)
         )
         holder.image.setImageDrawable(fallback)
+        holder.hasArt = false
+
+        // Posters usually carry their own title, so the card's title and meta show only on focus
+        // (or when there is no artwork yet), instead of printing the name twice.
+        val showText = { focused: Boolean ->
+            val show = focused || !holder.hasArt
+            holder.textBlock.visibility = if (show) View.VISIBLE else View.INVISIBLE
+            holder.scrim.alpha = if (show) 1f else 0.35f
+        }
 
         holder.artJob?.cancel()
         holder.artJob = scope.launch {
             val bmp = artworkLoader.loadArtwork(item, 320, 200)
             if (bmp != null && holder.boundId == item.id) {
                 holder.image.setImageBitmap(bmp)
+                holder.hasArt = true
+                showText(holder.container.hasFocus())
             }
         }
 
@@ -188,6 +199,7 @@ class MediaCardAdapter(
             if (focused) holder.sheen.triggerSweep() else holder.sheen.clearSweep()
             // Gemini's reason replaces the meta line while the card is focused.
             holder.sub.text = if (focused && !reason.isNullOrBlank()) "✦ $reason" else normalSub
+            showText(focused)
         }
         updateFocus(holder.container.hasFocus())
 
@@ -210,6 +222,8 @@ class MediaCardAdapter(
     class Holder(
         val container: FrameLayout,
         val image: ImageView,
+        val scrim: View,
+        val textBlock: View,
         val sheen: LiquidSheenView,
         val platformPill: TextView,
         val matchText: TextView,
@@ -219,6 +233,7 @@ class MediaCardAdapter(
     ) : RecyclerView.ViewHolder(container) {
         var boundId: String = ""
         var artJob: Job? = null
+        var hasArt = false
     }
 }
 

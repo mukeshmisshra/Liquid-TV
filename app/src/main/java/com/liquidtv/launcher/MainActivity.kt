@@ -205,11 +205,61 @@ class MainActivity : android.app.Activity() {
     private lateinit var standbyStatusText: TextView
     private var sleepRemainingSec: Int = 0
     private val tabSwitchHandler = Handler(Looper.getMainLooper())
-    private lateinit var topBar: LinearLayout
+    private lateinit var topBar: FrameLayout
     private lateinit var wifiBtn: TextView
     private lateinit var ramBoostBtn: TextView
     private var ramBoostRunning = false
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private val undoHandler = Handler(Looper.getMainLooper())
+    private var pendingUndo: PendingUndo? = null
+    private var notesSheetOpen = false
+    private var launcherResumed = false
+    private var launcherPausedAtMs = 0L
+
+    /**
+     * Shared Undo for one-press actions that hide or complete something (hero "Watched", Notes
+     * "Mark done"): the button turns into "Undo (5)"; the action runs when the countdown ends,
+     * when another undoable action starts, when its sheet closes or the launcher is left.
+     */
+    private inner class PendingUndo(val btn: TextView, val restoreLabel: String, val commit: () -> Unit) {
+        var secondsLeft = UNDO_SECONDS
+        val tick: Runnable = object : Runnable {
+            override fun run() {
+                if (pendingUndo !== this@PendingUndo) return
+                secondsLeft -= 1
+                if (secondsLeft <= 0) commitPendingUndo() else {
+                    btn.text = label()
+                    undoHandler.postDelayed(this, 1000L)
+                }
+            }
+        }
+        fun label() = "↶  Undo  ($secondsLeft)"
+    }
+
+    private fun armUndo(btn: TextView, restoreLabel: String, commit: () -> Unit) {
+        commitPendingUndo()
+        val pu = PendingUndo(btn, restoreLabel, commit)
+        pendingUndo = pu
+        btn.text = pu.label()
+        undoHandler.postDelayed(pu.tick, 1000L)
+    }
+
+    private fun isUndoArmedOn(btn: View) = pendingUndo?.btn === btn
+
+    private fun commitPendingUndo() {
+        val pu = pendingUndo ?: return
+        pendingUndo = null
+        undoHandler.removeCallbacks(pu.tick)
+        pu.btn.text = pu.restoreLabel
+        pu.commit()
+    }
+
+    private fun cancelPendingUndo() {
+        val pu = pendingUndo ?: return
+        pendingUndo = null
+        undoHandler.removeCallbacks(pu.tick)
+        pu.btn.text = pu.restoreLabel
+    }
     private var pendingTab: Tab? = null
     private var sleepDimmed: Boolean = false
     private var sleepDriftTick: Int = 0
@@ -324,10 +374,16 @@ class MainActivity : android.app.Activity() {
     }
 
     override fun onNewIntent(intent: Intent?) {
+        // HOME pressed while the launcher is already showing (not returning from another app).
+        // Android pauses the launcher just before delivering the HOME intent, so "paused a moment
+        // ago" counts as showing; coming back from an app, the pause was long before.
+        val alreadyShowing = launcherResumed || System.currentTimeMillis() - launcherPausedAtMs < 1500L
         super.onNewIntent(intent)
         setIntent(intent)
         if (isVoiceTriggerIntent(intent)) {
             rootFrame.post { openGemini() }
+        } else if (alreadyShowing && intent?.hasCategory(Intent.CATEGORY_HOME) == true && ::mainCol.isInitialized) {
+            rootFrame.post { goHomeTop() }
         }
     }
 
@@ -342,6 +398,7 @@ class MainActivity : android.app.Activity() {
 
     override fun onResume() {
         super.onResume()
+        launcherResumed = true
         greetingText?.text = greetingLine()
         reviveRemoteServiceIfDead()
         scope.launch {
@@ -387,8 +444,11 @@ class MainActivity : android.app.Activity() {
     }
 
     override fun onPause() {
+        launcherResumed = false
+        launcherPausedAtMs = System.currentTimeMillis()
         heroRotateHandler.removeCallbacks(heroRotateTick)
         WifiAutoReconnectManager.setLauncherForeground(false)
+        commitPendingUndo()
         unregisterNetworkCallback()
         tabSwitchHandler.removeCallbacksAndMessages(null)
         pendingTab = null
@@ -421,6 +481,7 @@ class MainActivity : android.app.Activity() {
         clockHandler.removeCallbacksAndMessages(null)
         heroRotateHandler.removeCallbacksAndMessages(null)
         tabSwitchHandler.removeCallbacksAndMessages(null)
+        undoHandler.removeCallbacksAndMessages(null)
         if (::slidingTabPill.isInitialized) slidingTabPill.animate().cancel()
         if (::slidingTrendingPill.isInitialized) slidingTrendingPill.animate().cancel()
         if (::slidingCatPill.isInitialized) slidingCatPill.animate().cancel()
@@ -636,21 +697,27 @@ class MainActivity : android.app.Activity() {
         rootFrame.post { tabButtons[activeTab]?.requestFocus() }
     }
 
-    private fun buildTopBar(): LinearLayout {
-        val bar = LinearLayout(this).apply {
+    private fun buildTopBar(): FrameLayout {
+        // Three clusters in a FrameLayout: the tabs stay centred on screen whatever the side
+        // clusters do (the clock widening for the sleep timer used to push them left).
+        val bar = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            setPadding(LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 6f))
+        }
+        val leftCluster = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 6f))
         }
 
         // Wi-Fi and Settings sit at the far left, before Gemini (user's request).
         // The Wi-Fi icon shows the live connection (signal bars, Ethernet, or crossed out).
         wifiBtn = makeTopIconOnlyButton(R.drawable.ic_line_wifi_3, "Wi-Fi") { appRepo.openWifi() }
         val settingsBtn = makeTopIconOnlyButton(R.drawable.ic_line_tune, "Settings") { appRepo.openSystemSettings() }
-        bar.addView(wifiBtn, iconButtonParams(6f))
-        bar.addView(settingsBtn, iconButtonParams(8f))
+        leftCluster.addView(wifiBtn, iconButtonParams(6f))
+        leftCluster.addView(settingsBtn, iconButtonParams(8f))
         refreshNetworkIcon()
 
         // Gemini Sparkle Orb Pill
@@ -683,7 +750,8 @@ class MainActivity : android.app.Activity() {
         geminiPill.addView(geminiLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginStart = LiquidTheme.dp(this@MainActivity, 5f)
         })
-        bar.addView(geminiPill)
+        leftCluster.addView(geminiPill)
+        bar.addView(leftCluster, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START or Gravity.CENTER_VERTICAL))
 
         // Center Navigation Capsule (For You • Trending • Apps) + Adjacent Theme Capsule
         val navCapsule = FrameLayout(this).apply {
@@ -773,7 +841,7 @@ class MainActivity : android.app.Activity() {
             clipToPadding = false
             addView(navCapsule)
         }
-        bar.addView(navWrapper, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(navWrapper, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
         // Right: one Status chip + clock. RAM, AdBlock, motion (24p/Smooth), Inputs and Theme
         // live in the Status sheet instead of five pills of their own. The old pills stay as
@@ -798,7 +866,7 @@ class MainActivity : android.app.Activity() {
         rightCluster.addView(ramBoostBtn, iconButtonParams(6f))
         rightCluster.addView(statusChip, marginEndParams(6f))
         rightCluster.addView(clockText)
-        bar.addView(rightCluster)
+        bar.addView(rightCluster, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL))
 
         return bar
     }
@@ -1131,7 +1199,7 @@ class MainActivity : android.app.Activity() {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 32f))
+            setPadding(LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 32f))
         }
 
         // 0. Personal greeting line
@@ -1243,7 +1311,7 @@ class MainActivity : android.app.Activity() {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 32f))
+            setPadding(LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 32f))
         }
 
         // 1. Trending Now Liquid Glass Spotlight
@@ -1452,8 +1520,14 @@ class MainActivity : android.app.Activity() {
             refs.currentItem?.let { toggleWatchlistItem(it) }
         }
         // "Already watched" replaces the Gemini shortcut (Gemini stays in the top bar).
-        val geminiShortcutBtn = makeHeroButton("✓  Watched", false) {
-            refs.currentItem?.let { markAlreadyWatched(it) }
+        // One press arms a 5-second Undo on the same button; the title is hidden when it runs out.
+        lateinit var geminiShortcutBtn: TextView
+        geminiShortcutBtn = makeHeroButton(WATCHED_LABEL, false) {
+            if (isUndoArmedOn(geminiShortcutBtn)) {
+                cancelPendingUndo()
+            } else {
+                refs.currentItem?.let { item -> armUndo(geminiShortcutBtn, WATCHED_LABEL) { markAlreadyWatched(item) } }
+            }
         }
 
         actionRow.addView(playBtn, marginEndParams(8f))
@@ -1556,7 +1630,7 @@ class MainActivity : android.app.Activity() {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 18f))
+            setPadding(LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 18f))
         }
 
         // 1. Header Row: Sliding Category Filter Capsule + Subtle Helper Hint
@@ -1763,6 +1837,10 @@ class MainActivity : android.app.Activity() {
     private fun updateTrendingSpotlight(item: MediaItem) = updateSpotlightStage(trendingStage, item, updateGlobalBackdrop = activeTab == Tab.TRENDING)
 
     private fun updateSpotlightStage(stage: SpotlightStage, item: MediaItem, updateGlobalBackdrop: Boolean) {
+        // A pending "Watched" on this hero is applied before the hero moves on to another title.
+        if (stage.currentItem?.id != item.id && pendingUndo?.let { isInside(it.btn, stage.playBtn.parent as View) } == true) {
+            commitPendingUndo()
+        }
         stage.currentItem = item
         if (updateGlobalBackdrop) {
             backdropView.setAccentColor(item.accentColor)
@@ -1844,7 +1922,10 @@ class MainActivity : android.app.Activity() {
 
     private fun showPicks(picks: List<DailyPicks.Pick>) {
         if (picks.isEmpty()) return
-        picksAdapter.submit(picks.map { it.item })
+        // Titles already in Recently Played or My Watchlist aren't repeated in Gemini's Picks.
+        val elsewhere = TasteProfile.recentlyPlayedIds().toSet() + prefs.getWatchlistIds()
+        val items = picks.map { it.item }
+        picksAdapter.submit(items.filterNot { it.id in elsewhere }.ifEmpty { items })
         picksSection.visibility = View.VISIBLE
         lastTopPickId = picks.first().item.id
     }
@@ -1865,6 +1946,7 @@ class MainActivity : android.app.Activity() {
         if (::watchlistAdapter.isInitialized) {
             watchlistAdapter.submit(saved)
         }
+        if (::picksAdapter.isInitialized) showPicks(DailyPicks.cached(this, catalog))
         if (::watchlistSection.isInitialized) {
             watchlistSection.visibility = if (saved.isNotEmpty()) View.VISIBLE else View.GONE
         }
@@ -1964,11 +2046,10 @@ class MainActivity : android.app.Activity() {
     private fun markAlreadyWatched(item: MediaItem) {
         TasteProfile.markWatched(item)
         if (prefs.isInWatchlist(item.id)) prefs.toggleWatchlist(item.id)
-        Toast.makeText(this, "${item.title} marked as watched ✓  It won't be suggested again", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "${item.title} marked as watched", Toast.LENGTH_SHORT).show()
         refreshWatchlist()
         val picks = DailyPicks.cached(this, catalog)
         showPicks(picks)
-        picksAdapter.submit(picks.map { it.item })
         if (picks.isEmpty()) picksSection.visibility = View.GONE
         updateHero(personalHero())
         if (::trendingStage.isInitialized && trendingStage.currentItem?.id == item.id) {
@@ -1989,6 +2070,7 @@ class MainActivity : android.app.Activity() {
             (::standbyOverlay.isInitialized && standbyOverlay.visibility == View.VISIBLE)
         ) return
         if (System.currentTimeMillis() - lastUserHeroMs < HERO_IDLE_MS) return
+        if (pendingUndo != null) return
         val focus = currentFocus
         if (focus != null && focus != heroStage.playBtn && isInsideMediaRow(focus)) return
         val trendingNow = catalog.getLiveInternetTrendingList()
@@ -2191,6 +2273,8 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun hideActionOverlay() {
+        notesSheetOpen = false
+        commitPendingUndo()
         appActionOverlay.visibility = View.GONE
         mainCol.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         val restore = overlayReturnFocus ?: tabButtons[activeTab]
@@ -2848,58 +2932,210 @@ class MainActivity : android.app.Activity() {
         }
     }
 
-    private fun showAgentNotebookSheet() {
+    /**
+     * Jarvis & Friday Notes. Left: the things you can do (Run, Fetch, mark a next step done,
+     * Close), the only focus stops. Right: what the agents report, as plain text that wraps
+     * instead of being cut mid-word. Run and Fetch keep the sheet open and show progress on
+     * the button; marking a step done uses the shared Undo countdown.
+     */
+    private fun showAgentNotebookSheet(statusLine: String? = null, focusIdx: Int = 0) {
         val snap = AgentNotebook.readSnapshot(this)
-        val actions = mutableListOf<Pair<String, () -> Unit>>(
-            "Run Jarvis & Friday Together" to {
-                Toast.makeText(this, "Jarvis & Friday researching trending shows & updating Notes...", Toast.LENGTH_SHORT).show()
-                scope.launch {
-                    val summary = TvGuardianAgent.runOptimizationCycle(this@MainActivity, catalog, artworkLoader, appRepo, prefs, allApps)
-                    refreshPersonalizedData()
-                    updateHero(personalHero())
-                    updateTrendingSpotlight(catalog.getTrendingSpotlight())
-                    Toast.makeText(this@MainActivity, summary, Toast.LENGTH_LONG).show()
-                    showAgentNotebookSheet()
-                }
-            },
-            "Fetch Live Trending Shows & Movies" to {
-                Toast.makeText(this, "Jarvis & Friday searching Google for trending shows & movies...", Toast.LENGTH_SHORT).show()
-                scope.launch {
-                    val intel = TvGuardianAgent.fetchTeamLiveWebIntel(this@MainActivity, catalog)
-                    refreshPersonalizedData()
-                    updateHero(personalHero())
-                    updateTrendingSpotlight(catalog.getTrendingSpotlight())
-                    Toast.makeText(this@MainActivity, intel.take(120), Toast.LENGTH_LONG).show()
-                    showAgentNotebookSheet()
-                }
-            },
-            "Web Intel: ${snap.webIntel.take(54)}" to { showAgentNotebookSheet() },
-            "Jarvis: ${snap.workingOn.take(54)}" to { showAgentNotebookSheet() },
-            "Friday: ${snap.agent2WorkingOn.take(54)}" to { showAgentNotebookSheet() },
-            "Team Handoff: ${snap.handoffNote.take(52)}" to { showAgentNotebookSheet() }
-        )
-        snap.todoItems.take(2).forEach { item ->
-            actions.add("NEXT: ${item.text.take(52)}" to {
-                AgentNotebook.completeTodo(this, item.text, author = "Jarvis & Friday")
-                Toast.makeText(this, "Marked completed in Shared Agent Notes", Toast.LENGTH_SHORT).show()
-                showAgentNotebookSheet()
+        overlayReturnFocus = statusChip
+        appActionOverlay.removeAllViews()
+        notesSheetOpen = true
+        val ctx = this
+        fun dp(v: Float) = LiquidTheme.dp(ctx, v)
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            clipChildren = false
+            clipToPadding = false
+            background = LiquidTheme.glassDrawable(context, 24f, true, LiquidTheme.ACCENT_CYAN, 0xF5)
+            setPadding(dp(24f), dp(20f), dp(24f), dp(20f))
+        }
+        panel.addView(TextView(this).apply {
+            text = "Jarvis & Friday Notes"
+            textSize = 17f
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        val subtitle = TextView(this).apply {
+            text = statusLine ?: "Updated ${snap.updatedAt}"
+            textSize = 12.5f
+            setTextColor(LiquidTheme.TEXT_SECONDARY)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        panel.addView(subtitle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(2f)
+            bottomMargin = dp(14f)
+        })
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val left = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(left, LinearLayout.LayoutParams(dp(270f), ViewGroup.LayoutParams.WRAP_CONTENT))
+        body.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(26f) })
+        panel.addView(body)
+
+        fun sectionLabel(host: LinearLayout, text: String, topDp: Float) {
+            host.addView(TextView(this).apply {
+                this.text = text
+                textSize = 11f
+                letterSpacing = 0.12f
+                setTextColor(LiquidTheme.ACCENT_CYAN)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(topDp)
+                bottomMargin = dp(4f)
             })
         }
-        snap.doneItems.takeLast(2).reversed().forEach { item ->
-            actions.add("✓  [${item.stamp}] ${item.text.take(48)}" to { showAgentNotebookSheet() })
+        fun infoLine(text: String, lines: Int, color: Int = LiquidTheme.TEXT_PRIMARY) {
+            if (text.isBlank()) return
+            right.addView(TextView(this).apply {
+                this.text = text
+                textSize = 13f
+                setTextColor(color)
+                maxLines = lines
+                ellipsize = TextUtils.TruncateAt.END
+                setLineSpacing(0f, 1.05f)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5f)
+            })
         }
-        // What the agents have taught themselves (self-learning Brain), most confident first.
-        AgentBrain.lessons(this).take(3).forEach { lesson ->
-            actions.add("(${lesson.confidence}/10) ${lesson.text.take(50)}" to { showAgentNotebookSheet() })
-        }
-        actions.add("Close" to {})
 
-        showGlassActionSheet(
-            heading = "Jarvis & Friday Notes  •  ${snap.updatedAt}",
-            accent = LiquidTheme.ACCENT_CYAN,
-            returnFocus = statusChip,
-            actions = actions
-        )
+        // ---- Left: actions
+        val buttons = ArrayList<TextView>()
+        fun addButton(label: String, maxLines: Int = 1, onClick: (TextView) -> Unit): TextView {
+            lateinit var btn: TextView
+            btn = makeHeroButton(label, false, scaleTarget = 1.05f) { onClick(btn) }.apply {
+                id = View.generateViewId()
+                this.maxLines = maxLines
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            buttons.add(btn)
+            left.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8f)
+            })
+            return btn
+        }
+        var running = false
+        fun runAgents(btn: TextView, workingText: String, job: suspend () -> String) {
+            if (running) return
+            running = true
+            val original = btn.text
+            btn.text = workingText
+            subtitle.text = "Working… the sheet updates when they finish"
+            val pulse = android.animation.ObjectAnimator.ofFloat(btn, View.ALPHA, 1f, 0.55f).apply {
+                duration = 650
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                start()
+            }
+            scope.launch {
+                val result = try { job() } catch (e: Exception) { "Failed: ${e.message ?: "error"}" }
+                pulse.cancel()
+                btn.alpha = 1f
+                btn.text = original
+                running = false
+                refreshPersonalizedData()
+                updateHero(personalHero())
+                updateTrendingSpotlight(catalog.getTrendingSpotlight())
+                val line = "Updated just now  •  ${result.lines().firstOrNull().orEmpty().take(90)}"
+                if (notesSheetOpen) showAgentNotebookSheet(line, buttons.indexOf(btn).coerceAtLeast(0))
+                else Toast.makeText(this@MainActivity, result.take(120), Toast.LENGTH_LONG).show()
+            }
+        }
+        addButton("Run Jarvis & Friday") { b ->
+            runAgents(b, "Running…") {
+                TvGuardianAgent.runOptimizationCycle(this@MainActivity, catalog, artworkLoader, appRepo, prefs, allApps)
+            }
+        }
+        addButton("Fetch Trending Now") { b ->
+            runAgents(b, "Fetching…") { TvGuardianAgent.fetchTeamLiveWebIntel(this@MainActivity, catalog) }
+        }
+        val todos = snap.todoItems.take(3)
+        if (todos.isNotEmpty()) sectionLabel(left, "NEXT", 6f)
+        for (item in todos) {
+            val label = "✓  Mark done:  ${item.text}"
+            addButton(label, maxLines = 2) { b ->
+                when {
+                    isUndoArmedOn(b) -> cancelPendingUndo()
+                    b.tag == "done" -> Unit
+                    else -> armUndo(b, label) {
+                        AgentNotebook.completeTodo(this, item.text, author = "Jarvis & Friday")
+                        b.tag = "done"
+                        b.text = "✓  Done:  ${item.text}"
+                        b.alpha = 0.6f
+                    }
+                }
+            }
+        }
+        addButton("Close") { hideActionOverlay() }
+
+        // ---- Right: reports
+        sectionLabel(right, "NOW", 0f)
+        infoLine("Jarvis — ${snap.workingOn}", 2)
+        infoLine("Friday — ${snap.agent2WorkingOn}", 2)
+        infoLine("Handoff — ${snap.handoffNote}", 2)
+        if (snap.webIntel.isNotBlank()) {
+            val ageMs = if (snap.webIntelAtMs > 0) System.currentTimeMillis() - snap.webIntelAtMs else -1L
+            val age = ageLabel(ageMs)
+            val stale = ageMs > 3L * 24 * 60 * 60 * 1000
+            sectionLabel(right, if (age.isBlank()) "WEB INTEL" else "WEB INTEL  •  ${age.uppercase()}", 8f)
+            infoLine(snap.webIntel, 2, if (stale) LiquidTheme.TEXT_SECONDARY else LiquidTheme.TEXT_PRIMARY)
+            if (stale) infoLine("Old — use Fetch Trending Now to refresh", 1, LiquidTheme.ACCENT_GOLD)
+        }
+        val done = snap.doneItems.takeLast(2).reversed()
+        if (done.isNotEmpty()) {
+            sectionLabel(right, "DONE", 8f)
+            done.forEach { infoLine("${it.stamp}  ${it.text}", 1, LiquidTheme.TEXT_SECONDARY) }
+        }
+        val lessons = AgentBrain.lessons(this).take(2)
+        if (lessons.isNotEmpty()) {
+            sectionLabel(right, "LEARNED", 8f)
+            lessons.forEach { infoLine("${it.text}  (${it.confidence}/10)", 2, LiquidTheme.TEXT_SECONDARY) }
+        }
+
+        // Focus stays inside the sheet's buttons.
+        for (i in buttons.indices) {
+            val b = buttons[i]
+            b.nextFocusUpId = buttons[(i - 1 + buttons.size) % buttons.size].id
+            b.nextFocusDownId = buttons[(i + 1) % buttons.size].id
+            b.nextFocusLeftId = b.id
+            b.nextFocusRightId = b.id
+        }
+        mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        mainCol.clearFocus()
+        val width = (resources.displayMetrics.widthPixels - dp(2 * PAGE_SIDE_DP)).coerceAtMost(dp(860f))
+        appActionOverlay.addView(panel, FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        LiquidTheme.applyNewYorkTree(panel)
+        appActionOverlay.visibility = View.VISIBLE
+        appActionOverlay.bringToFront()
+        val target = buttons.getOrNull(focusIdx) ?: buttons.first()
+        target.post { target.requestFocus() }
+    }
+
+    /** "just now", "3h ago", "2d ago", "5 weeks old". */
+    private fun ageLabel(ms: Long): String {
+        if (ms < 0) return ""
+        val h = ms / 3_600_000L
+        val d = h / 24
+        return when {
+            h < 1 -> "just now"
+            h < 24 -> "${h}h ago"
+            d < 14 -> "${d}d ago"
+            else -> "${d / 7} weeks old"
+        }
     }
 
     private fun showClockAndSleepSheet() {
@@ -2993,8 +3229,10 @@ class MainActivity : android.app.Activity() {
                 if (pendingTab != null) flushPendingTab()
             }
             when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_LEFT -> if (focusActiveTabWhenEnteringTabs(View.FOCUS_LEFT)) return true
-                KeyEvent.KEYCODE_DPAD_RIGHT -> if (focusActiveTabWhenEnteringTabs(View.FOCUS_RIGHT)) return true
+                KeyEvent.KEYCODE_DPAD_LEFT ->
+                    if (focusActiveTabWhenEnteringTabs(View.FOCUS_LEFT) || holdFocusAtRowEdge(View.FOCUS_LEFT)) return true
+                KeyEvent.KEYCODE_DPAD_RIGHT ->
+                    if (focusActiveTabWhenEnteringTabs(View.FOCUS_RIGHT) || holdFocusAtRowEdge(View.FOCUS_RIGHT)) return true
             }
         }
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN &&
@@ -3059,6 +3297,65 @@ class MainActivity : android.app.Activity() {
     }
 
     /** The row a focusable belongs to: its list (RecyclerView), else its nearest horizontal LinearLayout. */
+    /**
+     * LEFT on a row's first item or RIGHT on its last stays put (with a small nudge), instead of
+     * jumping to the top bar or another row. The top bar itself is left alone.
+     */
+    private fun holdFocusAtRowEdge(direction: Int): Boolean {
+        if (!::mainCol.isInitialized) return false
+        if (appActionOverlay.visibility == View.VISIBLE) return false
+        val current = currentFocus ?: return false
+        if (!isInside(current, mainCol) || (::topBar.isInitialized && isInside(current, topBar))) return false
+        val row = rowOf(current) ?: return false
+        val next = current.focusSearch(direction)
+        if (next != null && isInside(next, row)) return false
+        val atEdge = if (row is RecyclerView) {
+            var item: View = current
+            while (item.parent !== row) item = item.parent as? View ?: return false
+            val pos = row.getChildAdapterPosition(item)
+            val count = row.adapter?.itemCount ?: 0
+            if (pos == RecyclerView.NO_POSITION) return false
+            val span = (row.layoutManager as? androidx.recyclerview.widget.GridLayoutManager)?.spanCount ?: 0
+            when {
+                span > 1 && direction == View.FOCUS_LEFT -> pos % span == 0
+                span > 1 -> pos % span == span - 1 || pos == count - 1
+                direction == View.FOCUS_LEFT -> pos == 0
+                else -> pos == count - 1
+            }
+        } else true
+        if (!atEdge) return false
+        val nudge = LiquidTheme.dp(this, 6f).toFloat() * if (direction == View.FOCUS_LEFT) -1 else 1
+        current.animate().cancel()
+        current.animate().translationX(nudge).setDuration(70).withEndAction {
+            current.animate().translationX(0f).setDuration(120).start()
+        }.start()
+        return true
+    }
+
+    /** Scrolls the current page back to its top and puts focus on its tab. */
+    private fun scrollPageToTopAndFocusTab() {
+        when (val page = pageFor(activeTab)) {
+            is ScrollView -> page.smoothScrollTo(0, 0)
+            else -> findRecycler(page)?.scrollToPosition(0)
+        }
+        tabButtons[activeTab]?.requestFocus()
+    }
+
+    private fun findRecycler(v: View): RecyclerView? {
+        if (v is RecyclerView) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) findRecycler(v.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    /** HOME while already on the launcher: close sheets and go to the top of For You. */
+    private fun goHomeTop() {
+        if (appActionOverlay.visibility == View.VISIBLE) hideActionOverlay()
+        if (geminiOverlay.visibility == View.VISIBLE) geminiOverlay.dismiss()
+        pendingTab = null
+        if (activeTab != Tab.FOR_YOU) selectTab(Tab.FOR_YOU, animated = true)
+        scrollPageToTopAndFocusTab()
+    }
+
     private fun rowOf(view: View): ViewGroup? {
         var p = view.parent
         var horizontal: ViewGroup? = null
@@ -3101,6 +3398,12 @@ class MainActivity : android.app.Activity() {
                 geminiOverlay.dismiss()
                 return true
             }
+            // BACK from inside a page first returns to the top of that page and its tab.
+            val f = currentFocus
+            if (f != null && ::topBar.isInitialized && !isInside(f, topBar)) {
+                scrollPageToTopAndFocusTab()
+                return true
+            }
             if (activeTab != Tab.FOR_YOU) {
                 selectTab(Tab.FOR_YOU, animated = true)
                 tabButtons[Tab.FOR_YOU]?.requestFocus()
@@ -3116,6 +3419,10 @@ class MainActivity : android.app.Activity() {
         private const val MANAGE_PINS_PKG = "__liquidtv_manage_pins__"
         private const val SUBSCRIPTIONS_PILL_TEXT = "Plans"
         private const val TAB_SWITCH_DELAY_MS = 450L
+        /** Side margin of the bar and pages: TV safe area (~5% of the 960dp-wide screen). */
+        private const val PAGE_SIDE_DP = 48f
+        private const val UNDO_SECONDS = 5
+        private const val WATCHED_LABEL = "✓  Watched"
         private const val ICON_BUTTON_DP = 34f
         private const val ICON_DP = 17f
         private const val RAM_BOOST_ANIM_MS = 1400L

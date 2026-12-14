@@ -1707,6 +1707,7 @@ class CatalogRepository {
             append("ENABLE_ADBLOCK, SET_ANIM_SNAPPY, SET_ANIM_TURBO, SWEEP_STALE_CACHE, TRIM_RAM_SOFT, SYNC_LOCATION_WEATHER, KEEP_WIFI_AWAKE, COMFORT_SLEEP_TIMEOUT, PROTECT_VOLUME_SAFE, WEB_SYNC_TECH. ")
             append("You also manage the shared Agent Notes with Friday using optional tags: ")
             append("[NOTE_WORKING: ...], [NOTE_HANDOFF: message for Friday], [NOTE_WEB_INTEL: concise live web finding], [NOTE_DONE: ...], ")
+            append("Write the text inside every [NOTE_...] tag in plain English (the Notes screen is English); only your spoken sentence stays in Hindi. ")
             append("[NOTE_ADD_TODO: ...], [NOTE_COMPLETE_TODO: ...], [NOTE_EDIT_TODO: old -> new], [NOTE_REMOVE_TODO: ...]. ")
             append(AgentBrain.learningInstructions(reflection))
             append("First write 1-2 short natural Devanagari Hindi sentences telling the user what Jarvis found and what it is doing and why (mention a subscription only if telemetry says to tell the user), without asterisks or bullets; the app appends the measured result itself. Then append your [AGENT_ACTIONS: ...], [NOTE_*] and learning tags cleanly at the end.")
@@ -1750,6 +1751,7 @@ class CatalogRepository {
             append(". Never invent other fixes. For a bug that needs a code change (crash, mic errors, missing permission or key), add one clear [NOTE_ADD_TODO: Bug: what, where, likely cause] so the developer can fix it, and do not add a todo that is already in the notebook. ")
             append("If the same bug keeps coming back after being fixed, say so and record it as a [LESSON: ...]. ")
             append("Update the shared Notebook with [NOTE_WORKING: ...], [NOTE_HANDOFF: short reply for Jarvis], [NOTE_DONE: ...], [NOTE_COMPLETE_TODO: ...] when a bug todo is gone from the scan. ")
+            append("Write the text inside every [NOTE_...] tag in plain English (the Notes screen is English); only your spoken sentence stays in Hindi. ")
             append(AgentBrain.learningInstructions(reflection))
             append("First write 1 short natural Devanagari Hindi sentence saying which bugs Friday found and fixed (or that the TV is bug-free), concrete, then end with your [BUG_FIXES: ...], [NOTE_*] and learning tags.")
         }
