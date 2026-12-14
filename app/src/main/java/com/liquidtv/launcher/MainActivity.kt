@@ -2939,6 +2939,9 @@ class MainActivity : android.app.Activity() {
      * the button; marking a step done uses the shared Undo countdown.
      */
     private fun showAgentNotebookSheet(statusLine: String? = null, focusIdx: Int = 0) {
+        // A rebuild (e.g. Run finishing) removes the button showing "Undo (n)": settle that
+        // pending action first, so the new sheet shows it done instead of an orphaned countdown.
+        commitPendingUndo()
         val snap = AgentNotebook.readSnapshot(this)
         overlayReturnFocus = statusChip
         appActionOverlay.removeAllViews()
