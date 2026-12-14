@@ -1354,9 +1354,63 @@ class CatalogRepository {
 
     private data class DdgResult(val title: String, val url: String, val snippet: String)
 
-    private fun searchDuckDuckGoLite(query: String): List<DdgResult> {
+    /**
+     * Web results for [query]. DuckDuckGo often answers a TV's GET with a bot check (HTTP 202,
+     * no results), so this also tries a POST and then Brave Search before giving up.
+     */
+    private fun searchWebResults(query: String): List<DdgResult> {
         val enc = URLEncoder.encode(query, "UTF-8")
-        val html = fetchWebText("https://lite.duckduckgo.com/lite/?q=$enc", timeoutMs = 5500) ?: return emptyList()
+        fetchWebText("https://lite.duckduckgo.com/lite/?q=$enc", timeoutMs = 5500)
+            ?.let { parseDuckDuckGoLite(it) }?.takeIf { it.isNotEmpty() }
+            ?.let { Log.i("LiquidTV_Web", "${it.size} results from DuckDuckGo"); return it }
+        postWebForm("https://lite.duckduckgo.com/lite/", "q=$enc", timeoutMs = 5500)
+            ?.let { parseDuckDuckGoLite(it) }?.takeIf { it.isNotEmpty() }
+            ?.let { Log.i("LiquidTV_Web", "${it.size} results from DuckDuckGo (POST)"); return it }
+        val brave = fetchWebText("https://search.brave.com/search?q=$enc&source=web", timeoutMs = 6000)
+            ?.let { parseBraveResults(it) }.orEmpty()
+        if (brave.isEmpty()) Log.w("LiquidTV_Web", "No web results (DuckDuckGo and Brave both empty)")
+        else Log.i("LiquidTV_Web", "${brave.size} results from Brave")
+        return brave
+    }
+
+    private fun postWebForm(urlStr: String, form: String, timeoutMs: Int): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                doOutput = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
+                setRequestProperty("Accept-Language", "en-IN,en;q=0.9,hi;q=0.8")
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            }
+            conn.outputStream.use { it.write(form.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode == 200) conn.inputStream.bufferedReader().use { it.readText() } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /** Brave's result page: each web result is a `data-type="web"` block with a title and a description. */
+    private fun parseBraveResults(html: String): List<DdgResult> {
+        val out = mutableListOf<DdgResult>()
+        val starts = Regex("""<div[^>]*data-type="web"[^>]*>""").findAll(html).map { it.range.first }.toList()
+        for ((i, start) in starts.withIndex()) {
+            if (out.size >= 5) break
+            val block = html.substring(start, if (i + 1 < starts.size) starts[i + 1] else minOf(html.length, start + 6000))
+            val title = Regex("""class="title[^"]*"[^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL).find(block)
+                ?.groupValues?.get(1)?.let { decodeHtmlText(it) }.orEmpty()
+            val snip = Regex("""class="(?:snippet-description|content|generic-snippet)[^"]*"[^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
+                .find(block)?.groupValues?.get(1)?.let { decodeHtmlText(it) }.orEmpty()
+            if (title.isNotBlank()) out.add(DdgResult(title, "", snip))
+        }
+        return out
+    }
+
+    private fun parseDuckDuckGoLite(html: String): List<DdgResult> {
         // Match <a ... result-link ...>...</a> regardless of attribute ordering (href often precedes class)
         val links = Regex("""<a\b([^>]*result-link[^>]*)>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
             .findAll(html).toList()
@@ -1398,20 +1452,30 @@ class CatalogRepository {
         return null
     }
 
+    /** Recipe or "how do I make/do X" questions: these need full steps, not news. */
+    fun isHowToQuery(text: String): Boolean {
+        val q = text.lowercase()
+        return Regex("""\b(recipe|recipes|recipie|reciepe|receipe|recepie|resipi|vidhi|how to (make|cook|prepare|bake))\b""").containsMatchIn(q) ||
+            Regex("""\b(kaise|kese|kaisey)\s+(banate|banaye|banayein|banaen|banaate|banti|banta|bana|banaun|banau|pakate|pakaye)\b""").containsMatchIn(q) ||
+            Regex("""\b(banane|banaane)\s+(ka|ki)\s+(tarika|tareeka|vidhi|recipe|method)\b""").containsMatchIn(q) ||
+            Regex("रेसिपी|विधि|कैसे\\s*(बनाते|बनाएं|बनाएँ|बनाये|बनाए|बनती|बनता|बना|पकाते|पकाएं)|बनाने\\s*(का|की)\\s*(तरीका|तरीक़ा|विधि)").containsMatchIn(text)
+    }
+
     suspend fun fetchLiveInternetContext(rawQuery: String): String = coroutineScope {
         val cleanQ = buildCleanSearchQuery(rawQuery)
         val qLow = rawQuery.lowercase()
+        val howTo = isHowToQuery(rawQuery)
         val isTrendingOverview = (qLow.contains("internet") || qLow.contains("इंटरनेट") ||
             qLow.contains("chal raha") || qLow.contains("चल रहा") || qLow.contains("taaza") || qLow.contains("ताज़ा")) &&
             !qLow.contains("movie") && !qLow.contains("match") && !qLow.contains("मूवी") && !qLow.contains("मैच")
 
-        val newsDeferred = async(Dispatchers.IO) { fetchGoogleNewsRss(cleanQ, topHeadlines = isTrendingOverview) }
+        val newsDeferred = async(Dispatchers.IO) { if (howTo) emptyList() else fetchGoogleNewsRss(cleanQ, topHeadlines = isTrendingOverview) }
         val ddgDeferred = async(Dispatchers.IO) {
             val qForDdg = if (isTrendingOverview) "latest India trending news December 2026" else cleanQ
-            searchDuckDuckGoLite(qForDdg)
+            searchWebResults(if (howTo && !cleanQ.contains("recipe")) "$cleanQ recipe" else qForDdg)
         }
         val wikiDeferred = async(Dispatchers.IO) {
-            if (isTrendingOverview) null else fetchGeneralAnswer(cleanQ)
+            if (isTrendingOverview || howTo) null else fetchGeneralAnswer(cleanQ)
         }
 
         val news = newsDeferred.await()
@@ -1468,6 +1532,7 @@ class CatalogRepository {
             userPrompt
         }
         val wantsWeb = needsLiveWebSearch(userPrompt) || (history.isNotEmpty() && isContextualFollowUp(userPrompt))
+        val howTo = isHowToQuery(userPrompt)
         val nativeBlocked = System.currentTimeMillis() < nativeSearchBlockedUntilMs
         // Fetch live Google News + Web Search upfront when native search quota is blocked (e.g. free tier 429)
         var liveWebContext = if (wantsWeb && nativeBlocked) fetchLiveInternetContext(searchQueryText) else ""
@@ -1478,7 +1543,12 @@ class CatalogRepository {
             append("अगर यूज़र हिंदी या हिंग्लिश में बात करे, तो हमेशा स्वाभाविक देवनागरी हिंदी (जैसे 'मैं बिल्कुल ठीक हूँ', 'बताती हूँ', 'कर देती हूँ') में जवाब दो — रोमन हिंदी बिल्कुल मत लिखो (तकनीकी/ऐप नाम अंग्रेज़ी में रख सकती हो)। ")
             append("If the user speaks pure English, reply warmly and naturally in conversational English. ")
             append("यूज़र का लिंग अपने-आप मत मानो: यूज़र के लिए 'रही हैं', 'चाहती हैं', 'रहे हैं', 'चाहते हैं' जैसे लिंग वाले क्रिया-रूप मत बोलो; 'चाहें तो', 'पसंद करेंगे', 'आपको कैसा लगा' जैसे लिंग-निरपेक्ष वाक्य बोलो, जब तक याददाश्त में यूज़र का लिंग न लिखा हो। ")
-            append("2 से 4 साफ़ बोलने लायक वाक्यों में जवाब दो, बिना किसी स्टार (*) या बुलेट के। ")
+            if (howTo) {
+                append("यह रेसिपी या 'कैसे बनाएँ/करें' वाला सवाल है, इसलिए पूरा काम का जवाब दो: पहली लाइन में 'सामग्री:' के बाद ज़रूरी चीज़ें मात्रा के साथ कॉमा से, फिर हर स्टेप नई लाइन में '1.', '2.' जैसे नंबर से (6 से 10 छोटे स्टेप), आख़िर में एक छोटी टिप। स्टार (*) या बुलेट मत लगाओ। ")
+                append("वेब रिज़ल्ट्स कम हों या न मिलें तो भी अपनी जानकारी से पूरी रेसिपी बताओ; यह कभी मत कहो कि कुछ नहीं मिला, और YouTube पर देखने को मत कहो। ")
+            } else {
+                append("2 से 4 साफ़ बोलने लायक वाक्यों में जवाब दो, बिना किसी स्टार (*) या बुलेट के। ")
+            }
             append("महत्वपूर्ण नियम: जब तक यूज़र ख़ुद मूवी या शो के बारे में न पूछे, फ़िल्मों या शोज़ का नाम कभी मत लो — जिस विषय पर बात हो रही है, सिर्फ़ उसी पर पूरी दिलचस्पी से बात करो। ")
             append("तुम्हारे पास इस TV के पूरे सिस्टम कंट्रोल हैं (Location, Mic, Camera, Bluetooth, Wi-Fi, Display/Sound, Volume, RAM Boost, AdBlock, Sleep Timer, Restart, Power Off, Default Apps, App Launching)। ")
             append("कभी यह मत कहो कि तुम TV कंट्रोल नहीं कर सकतीं, और कभी यह मत कहो कि तुम Google या इंटरनेट से कनेक्टेड नहीं हो। ")
@@ -1486,6 +1556,7 @@ class CatalogRepository {
             append("[ACTION:SETTINGS_WIFI], [ACTION:SETTINGS_BLUETOOTH], [ACTION:SETTINGS_DISPLAY], [ACTION:SETTINGS_SOUND], [ACTION:VOL_UP], [ACTION:VOL_DOWN], [ACTION:MUTE], [ACTION:UNMUTE], [ACTION:BOOST_RAM], [ACTION:ADBLOCK_CHECK], [ACTION:CINEMA], [ACTION:THEME_GOOGLE], [ACTION:NEXT_WALLPAPER], [ACTION:GOOGLE_AMBIENT], [ACTION:SLEEP_30], [ACTION:TV_RESTART], [ACTION:TV_POWER_OFF], या [ACTION:DEFAULT_APPS]। (रीबूट/रीस्टार्ट के लिए हमेशा [ACTION:TV_RESTART] दो, [ACTION:TV_POWER_OFF] तभी दो जब यूज़र सिर्फ़ टीवी बंद करने को कहे।) ")
             append("Current time: $nowStr.$locNote$cachedWeatherNote ")
             append("\nतुम्हारे पास live Internet व Google News सर्च एक्सेस है: ताज़ा ख़बर, क्रिकेट/खेल स्कोर, अगले मैच, नई मूवी रिलीज़, दाम या आज की घटनाएँ पूछने पर नीचे दिए ताज़ा वेब रिज़ल्ट्स से सीधे, साफ़ और भरोसेमंद जवाब दो। जवाब में URLs या लिंक मत पढ़ो। ")
+            append("अगर वेब रिज़ल्ट्स में जवाब न हो पर तुम्हें पता हो, तो अपनी जानकारी से जवाब दो; 'कोई रिज़ल्ट नहीं मिला' सिर्फ़ तब कहो जब सच में कुछ पता न हो। ")
             append("अगर किसी सवाल के लिए ताज़ा इंटरनेट जानकारी की ज़रूरत हो और ऊपर दिए रिज़ल्ट्स काफी न हों, तो सिर्फ़ एक टैग [WEB_SEARCH: संक्षिप्त अंग्रेज़ी सर्च क्वेरी] लिखो ताकि तुरंत ताज़ा वेब सर्च चलाकर तुम्हें डेटा दिया जा सके। ")
             // Real TV awareness: installed apps, subscriptions, watchlist, learned taste.
             if (tvContext.isNotBlank()) append("\nTV की असली हालत (इसी पर भरोसा करो, अंदाज़ा मत लगाओ): $tvContext ")
@@ -1525,7 +1596,7 @@ class CatalogRepository {
 
         var reply: String? = null
         if (wantsWeb && !nativeBlocked) {
-            val grounded = postGeminiPrompt(apiKey, systemText, contentsArr, temperature = 0.85, maxOutputTokens = 420, useSearch = true)
+            val grounded = postGeminiPrompt(apiKey, systemText, contentsArr, temperature = 0.85, maxOutputTokens = if (howTo) 1100 else 420, useSearch = true)
             if (grounded != null && lastSearchStatus == "SEARCHED") {
                 val mentioned = if (asksWatch) allItems.filter { grounded.contains(it.title, ignoreCase = true) }.take(3) else emptyList()
                 return@withContext grounded to mentioned
@@ -1550,7 +1621,7 @@ class CatalogRepository {
                 !wantsWeb -> "NOT_NEEDED"
                 else -> ""
             }
-            reply = postGeminiPrompt(apiKey, systemText, contentsArr, temperature = 0.8, maxOutputTokens = 440, useSearch = false)
+            reply = postGeminiPrompt(apiKey, systemText, contentsArr, temperature = 0.8, maxOutputTokens = if (howTo) 1100 else 440, useSearch = false)
                 ?: return@withContext null
         }
 
@@ -1569,7 +1640,7 @@ class CatalogRepository {
                     put("role", "user")
                     put("parts", JSONArray().put(JSONObject().put("text", "Here are the live web search results for '$subQuery' ($nowStr):\n$extraWeb\nNow answer the user's question directly and warmly without repeating [WEB_SEARCH:].")))
                 })
-                reply = postGeminiPrompt(apiKey, systemText, contentsArr, temperature = 0.75, maxOutputTokens = 440, useSearch = false)
+                reply = postGeminiPrompt(apiKey, systemText, contentsArr, temperature = 0.75, maxOutputTokens = if (howTo) 1100 else 440, useSearch = false)
                     ?: reply
             }
             reply = reply.replace(Regex("""\[WEB_SEARCH:\s*[^\]]*\]""", RegexOption.IGNORE_CASE), "").trim()
@@ -1581,6 +1652,18 @@ class CatalogRepository {
             emptyList()
         }
         reply to mentioned
+    }
+
+    /**
+     * Top web results as plain text, for when Gemini itself can't answer (quota, network).
+     * Null when no search source returned anything.
+     */
+    suspend fun webResultsAnswer(rawQuery: String): String? = withContext(Dispatchers.IO) {
+        val cleanQ = buildCleanSearchQuery(rawQuery)
+        val q = if (isHowToQuery(rawQuery) && !cleanQ.contains("recipe")) "$cleanQ recipe" else cleanQ
+        val results = searchWebResults(q).filter { it.snippet.isNotBlank() }.take(3)
+        if (results.isEmpty()) return@withContext null
+        results.joinToString("\n\n") { "${it.title}\n${it.snippet}" }
     }
 
     /**

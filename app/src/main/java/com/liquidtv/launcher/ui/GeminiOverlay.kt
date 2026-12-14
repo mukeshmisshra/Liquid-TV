@@ -270,6 +270,9 @@ class GeminiOverlay(
     private val statusLabel = TextView(context)
     private val transcriptLabel = TextView(context)
     private val answerLabel = TextView(context)
+    private lateinit var answerScroll: android.widget.ScrollView
+    /** A recipe or other long answer is showing: the orb hides and the answer area grows. */
+    private var longAnswer = false
     private val queryInput = EditText(context)
     private val askButton = TextView(context)
     private val actionsRow = LinearLayout(context)
@@ -484,15 +487,27 @@ class GeminiOverlay(
             maxLines = 24
             setLineSpacing(2f, 1.15f)
         }
-        val maxAnswerPx = LiquidTheme.dp(context, 138f)
-        val answerScroll = object : android.widget.ScrollView(context) {
+        answerScroll = object : android.widget.ScrollView(context) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val cappedSpec = MeasureSpec.makeMeasureSpec(maxAnswerPx, MeasureSpec.AT_MOST)
+                val cappedSpec = MeasureSpec.makeMeasureSpec(LiquidTheme.dp(context, if (longAnswer) LONG_ANSWER_DP else SHORT_ANSWER_DP), MeasureSpec.AT_MOST)
                 super.onMeasure(widthMeasureSpec, cappedSpec)
+                // Focusable only when there is more to read, so the D-pad can scroll it.
+                val overflows = (getChildAt(0)?.measuredHeight ?: 0) > measuredHeight
+                if (isFocusable != overflows) post { isFocusable = overflows }
             }
         }.apply {
             isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
             isFocusable = false
+            // The panel draws children outside their bounds (clipChildren off, for glows), so clip
+            // the answer to its own box or long text runs under the input and chips.
+            clipChildren = true
+            clipToPadding = true
+            outlineProvider = android.view.ViewOutlineProvider.BOUNDS
+            clipToOutline = true
+            setOnFocusChangeListener { v, f ->
+                v.background = if (f) GeminiColors.rounded(context, 0x14FFFFFF, 12f, GeminiColors.SPARK_BLUE, 1.5f) else null
+            }
             addView(answerLabel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         panel.addView(answerScroll, LinearLayout.LayoutParams(LiquidTheme.dp(context, 640f), LayoutParams.WRAP_CONTENT).apply {
@@ -735,6 +750,7 @@ class GeminiOverlay(
         visibility = View.VISIBLE
         matchedItem = null
         lastQueryText = ""
+        setLongAnswerMode(false)
         answerLabel.visibility = View.GONE
         actionsRow.visibility = View.GONE
         picksRow.visibility = View.GONE
@@ -1451,6 +1467,8 @@ class GeminiOverlay(
         }
 
         statusLabel.text = "GEMINI THINKING..."
+        setLongAnswerMode(false)
+        answerLabel.gravity = Gravity.CENTER
         prefs.addRecentGeminiQuery(rawText)
         val wantsTrailer = q.contains("trailer")
         val wantsMusicOrVideo = isYouTubeDirectPlayRequest(q)
@@ -1465,7 +1483,8 @@ class GeminiOverlay(
             q.startsWith("play ") || q.startsWith("watch ") || q.startsWith("open ") ||
                 q.contains("chalao") || q.contains("lagao") || q.contains("chalu") || q.contains("kholo")
             ))
-        val isRecommendPrompt = !wantsMusicOrVideo && (q.contains("best") || q.contains("recommend") || q.contains("suggest") ||
+        val isHowTo = catalog.isHowToQuery(rawText)
+        val isRecommendPrompt = !wantsMusicOrVideo && !isHowTo && (q.contains("best") || q.contains("recommend") || q.contains("suggest") ||
             q.contains("batao") || q.contains("jaisi") || q.contains("aaj raat") ||
             q.contains("pick") || q.contains("like ") || (q.contains("hindi") && (q.contains("movie") || q.contains("series") || q.contains("thriller"))))
         val looksGeneralQuestion = !wantsTrailer && !wantsMusicOrVideo && !q.startsWith("play ") && !q.startsWith("watch ") && !isRecommendPrompt &&
@@ -1536,8 +1555,7 @@ class GeminiOverlay(
                         }
                     }
                     statusLabel.text = if (actionTag != null) "✦ GEMINI TV CONTROL" else "✦ GEMINI AI$searchNote"
-                    answerLabel.text = replyText
-                    answerLabel.visibility = View.VISIBLE
+                    showAnswerText(replyText)
                     if (actionTag != null) {
                         speakOut(replyText, listenForFollowUp = false)
                         postDelayed({
@@ -1562,8 +1580,8 @@ class GeminiOverlay(
             }
 
             // B. General Knowledge & Factual Q&A (works without API key via DuckDuckGo / Wikipedia)
-            if (looksGeneralQuestion) {
-                val fact = catalog.fetchGeneralAnswer(rawText)
+            if (looksGeneralQuestion || isHowTo) {
+                val fact = if (isHowTo) null else catalog.fetchGeneralAnswer(rawText)
                 if (visibility == View.VISIBLE && !fact.isNullOrBlank()) {
                     recordConversationTurn(rawText, fact)
                     playChime(ToneGenerator.TONE_PROP_ACK)
@@ -1602,7 +1620,7 @@ class GeminiOverlay(
             }
 
             // D. Direct streaming catalog & live web title lookup
-            val match = catalog.searchLiveForGemini(rawText)
+            val match = if (isHowTo) null else catalog.searchLiveForGemini(rawText)
             if (visibility != View.VISIBLE) return@launch
 
             if (match != null) {
@@ -1648,7 +1666,7 @@ class GeminiOverlay(
             }
 
             // E. Fallback general answer even if not explicitly phrased as a question
-            val generalFallback = catalog.fetchGeneralAnswer(rawText)
+            val generalFallback = if (isHowTo) null else catalog.fetchGeneralAnswer(rawText)
             if (visibility == View.VISIBLE && !generalFallback.isNullOrBlank()) {
                 recordConversationTurn(rawText, generalFallback)
                 playChime(ToneGenerator.TONE_PROP_ACK)
@@ -1704,12 +1722,22 @@ class GeminiOverlay(
                     }, 700L)
                 }
             } else {
+                // Gemini couldn't answer (API limit or network): show live web results instead of "no match".
+                statusLabel.text = "SEARCHING THE WEB..."
+                val web = if (isChatQuestion || isHowTo || looksGeneralQuestion) catalog.webResultsAnswer(rawText) else null
+                if (visibility != View.VISIBLE) return@launch
                 orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-                statusLabel.text = "GEMINI READY — PICK AN ACTION BELOW"
-                val fallbackMsg = "I didn't find a direct match for $rawText. Try asking for weather, an app, a setting, or open Gemini Web."
-                answerLabel.text = fallbackMsg
-                answerLabel.visibility = View.VISIBLE
-                speakOut("Sorry, I could not match $rawText. Try asking something else.", listenForFollowUp = true)
+                if (web != null) {
+                    recordConversationTurn(rawText, web)
+                    statusLabel.text = "🌐 WEB RESULTS"
+                    showAnswerText(web)
+                    speakOut("Gemini अभी जवाब नहीं दे पाया, इसलिए web पर मिले नतीजे स्क्रीन पर दिखा रही हूँ।", listenForFollowUp = true)
+                } else {
+                    statusLabel.text = "GEMINI READY — PICK AN ACTION BELOW"
+                    val fallbackMsg = "I didn't find a direct match for $rawText. Try asking for weather, an app, a setting, or open Gemini Web."
+                    showAnswerText(fallbackMsg)
+                    speakOut("Sorry, I could not match $rawText. Try asking something else.", listenForFollowUp = true)
+                }
             }
         }
     }
@@ -2395,5 +2423,30 @@ class GeminiOverlay(
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * Shows [text] as the answer. Long answers (recipes with steps) get the orb's space, start
+     * aligned so numbered steps line up, and scroll from the top.
+     */
+    private fun showAnswerText(text: String) {
+        val isLong = text.length > 320 || text.count { it == '\n' } >= 3
+        setLongAnswerMode(isLong)
+        answerLabel.gravity = if (isLong) Gravity.START else Gravity.CENTER
+        answerLabel.text = text
+        answerLabel.visibility = View.VISIBLE
+        answerScroll.scrollTo(0, 0)
+    }
+
+    private fun setLongAnswerMode(on: Boolean) {
+        if (longAnswer == on) return
+        longAnswer = on
+        orbView.visibility = if (on) View.GONE else View.VISIBLE
+        answerScroll.requestLayout()
+    }
+
+    private companion object {
+        const val SHORT_ANSWER_DP = 138f
+        const val LONG_ANSWER_DP = 236f
     }
 }
