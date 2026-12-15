@@ -26,10 +26,11 @@ data class LiveChannel(
     val notAlwaysOn: Boolean
 )
 
-/** The Live TV tab's filters. Every filter except ALL_INDIA shows Hindi channels only. */
+/** The Live TV tab's filters. Sports and All India show every Indian channel; the rest are Hindi only. */
 enum class LiveFilter(val label: String) {
     HINDI("Hindi"),
     NEWS("News"),
+    SPORTS("Sports"),
     ENTERTAINMENT("Entertainment"),
     MOVIES("Movies"),
     MUSIC("Music"),
@@ -38,17 +39,20 @@ enum class LiveFilter(val label: String) {
     ALL_INDIA("All India");
 
     fun matches(c: LiveChannel): Boolean {
-        if (this == ALL_INDIA) return true
-        if (!c.isHindi) return false
         val g = c.group.lowercase()
+        if (this == ALL_INDIA) return true
+        // Only a handful of Indian sports channels exist, so Sports isn't limited to Hindi.
+        if (this == SPORTS) return "sports" in g
+        if (!c.isHindi) return false
         return when (this) {
             HINDI -> true
             NEWS -> "news" in g || "business" in g
+            SPORTS -> "sports" in g
             ENTERTAINMENT -> "entertainment" in g || "general" in g || "comedy" in g
             MOVIES -> "movies" in g
             MUSIC -> "music" in g
             DEVOTIONAL -> "religious" in g || "culture" in g
-            MORE -> listOf("kids", "animation", "sports", "education", "documentary", "lifestyle", "travel").any { it in g }
+            MORE -> listOf("kids", "animation", "education", "documentary", "lifestyle", "travel").any { it in g }
             ALL_INDIA -> true
         }
     }
