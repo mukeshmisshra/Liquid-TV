@@ -44,6 +44,9 @@ import com.liquidtv.launcher.data.DataSaver
 import com.liquidtv.launcher.data.DefaultAppRole
 import com.liquidtv.launcher.data.GenreBucket
 import com.liquidtv.launcher.data.GoogleWallpaperController
+import com.liquidtv.launcher.data.LiveChannel
+import com.liquidtv.launcher.data.LiveFilter
+import com.liquidtv.launcher.data.LiveTvRepository
 import com.liquidtv.launcher.data.MediaItem
 import com.liquidtv.launcher.data.Platform
 import com.liquidtv.launcher.data.PlatformAccess
@@ -57,6 +60,7 @@ import com.liquidtv.launcher.ui.AppTileAdapter
 import com.liquidtv.launcher.ui.GeminiOverlay
 import com.liquidtv.launcher.ui.GeminiSparkleView
 import com.liquidtv.launcher.ui.GenieOverlayView
+import com.liquidtv.launcher.ui.LiveChannelAdapter
 import com.liquidtv.launcher.ui.LiquidBackdropView
 import com.liquidtv.launcher.ui.LiquidTheme
 import com.liquidtv.launcher.ui.MediaCardAdapter
@@ -76,7 +80,8 @@ class MainActivity : android.app.Activity() {
     private enum class Tab(val label: String) {
         FOR_YOU("For You"),
         TRENDING("Trending"),
-        APPS("Apps")
+        APPS("Apps"),
+        LIVE("Live TV")
     }
 
     private enum class TrendingFilter(val label: String) {
@@ -139,6 +144,16 @@ class MainActivity : android.app.Activity() {
     private lateinit var forYouPage: ScrollView
     private lateinit var trendingPage: ScrollView
     private lateinit var appsPage: LinearLayout
+    private lateinit var livePage: LinearLayout
+    private val liveFilterButtons = mutableMapOf<LiveFilter, TextView>()
+    private var activeLiveFilter = LiveFilter.HINDI
+    private lateinit var slidingLivePill: View
+    private lateinit var liveAdapter: LiveChannelAdapter
+    private lateinit var liveGrid: RecyclerView
+    private lateinit var liveStatusLabel: TextView
+    private lateinit var liveHintLabel: TextView
+    private var liveLoadJob: Job? = null
+    private var livePlayJob: Job? = null
 
     // Hero & Trending Spotlight widgets
     private lateinit var heroStage: SpotlightStage
@@ -463,6 +478,7 @@ class MainActivity : android.app.Activity() {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_MODERATE) {
             artworkLoader.trimForBackground()
+            LiveTvRepository.trimMemory()
         }
     }
 
@@ -527,10 +543,12 @@ class MainActivity : android.app.Activity() {
         forYouPage = buildForYouPage()
         trendingPage = buildTrendingPage()
         appsPage = buildAppsPage()
+        livePage = buildLiveTvPage()
 
         pageHost.addView(forYouPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         pageHost.addView(trendingPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         pageHost.addView(appsPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        pageHost.addView(livePage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         mainCol.addView(pageHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         rootFrame.addView(mainCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -578,6 +596,17 @@ class MainActivity : android.app.Activity() {
                     action == "APPS" -> {
                         selectTab(Tab.APPS, animated = true)
                         tabButtons[Tab.APPS]?.requestFocus()
+                    }
+                    action == "LIVE_TV" -> {
+                        selectTab(Tab.LIVE, animated = true)
+                        tabButtons[Tab.LIVE]?.requestFocus()
+                    }
+                    action.startsWith("LIVE_PLAY:") -> {
+                        val name = action.removePrefix("LIVE_PLAY:")
+                        val ch = LiveTvRepository.channels.filter { it.name == name }
+                            .sortedWith(compareByDescending<LiveChannel> { it.isHindi }.thenByDescending { it.quality.removeSuffix("p").toIntOrNull() ?: 0 })
+                            .firstOrNull()
+                        if (ch != null) playLiveChannel(ch, null)
                     }
                     action == "THEME_JET_BLACK" -> switchThemePreset(ThemePreset.JET_BLACK)
                     action == "THEME_OCEAN" -> switchThemePreset(ThemePreset.MIDNIGHT_OCEAN)
@@ -695,6 +724,9 @@ class MainActivity : android.app.Activity() {
         // Start on the active tab (For You on a fresh start), not on Wi-Fi, the first button in
         // the top bar: a stray OK would open Wi-Fi settings.
         rootFrame.post { tabButtons[activeTab]?.requestFocus() }
+        // Live TV channel list loads in the background (from disk, refreshed daily), so
+        // "Aaj Tak lagao" works by voice before the Live TV tab has been opened.
+        rootFrame.postDelayed({ if (LiveTvRepository.channels.isEmpty()) loadLiveChannels(forceRefresh = false) }, LIVE_PRELOAD_DELAY_MS)
     }
 
     private fun buildTopBar(): FrameLayout {
@@ -1032,6 +1064,7 @@ class MainActivity : android.app.Activity() {
         Tab.FOR_YOU -> forYouPage
         Tab.TRENDING -> trendingPage
         Tab.APPS -> appsPage
+        Tab.LIVE -> livePage
     }
 
     private fun selectTab(tab: Tab, animated: Boolean) {
@@ -1039,7 +1072,7 @@ class MainActivity : android.app.Activity() {
         activeTab = tab
         val incoming = pageFor(tab)
         val outgoing = pageFor(prev)
-        val pages = listOf(forYouPage, trendingPage, appsPage)
+        val pages = listOf(forYouPage, trendingPage, appsPage, livePage)
 
         if (!animated || prev == tab) {
             for (p in pages) {
@@ -1087,6 +1120,12 @@ class MainActivity : android.app.Activity() {
             trendingPage.post {
                 styleTrendingFilterButtons()
                 trendingFilterButtons[activeTrendingFilter]?.let { slideCapsulePill(slidingTrendingPill, it, 200L, animated = false) }
+            }
+        } else if (tab == Tab.LIVE) {
+            if (LiveTvRepository.channels.isEmpty()) loadLiveChannels(forceRefresh = false)
+            livePage.post {
+                styleLiveFilterButtons()
+                liveFilterButtons[activeLiveFilter]?.let { slideCapsulePill(slidingLivePill, it, 200L, animated = false) }
             }
         }
     }
@@ -1742,6 +1781,187 @@ class MainActivity : android.app.Activity() {
 
         selectAppCategory(AppCategory.ALL, animated = false)
         return page
+    }
+
+    /**
+     * Live TV: free channels from the iptv-org lists (github.com/iptv-org/iptv). Filters along the
+     * top (Hindi channels by type, or every Indian channel), a grid of channel logos below; OK
+     * plays the channel in VLC (or any installed player).
+     */
+    private fun buildLiveTvPage(): LinearLayout {
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            visibility = View.GONE
+            setPadding(LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 18f))
+        }
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+        }
+        val capsule = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0x8C else 0xB4)
+            val p = LiquidTheme.dp(context, 4f)
+            setPadding(p, p, p, p)
+        }
+        slidingLivePill = View(this).apply {
+            background = if (LiquidTheme.isJetBlack) {
+                LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_CYAN, 0xC8)
+            } else {
+                LiquidTheme.glassDrawable(context, 14f, true, 0xFFFFFFFF.toInt(), 0xFA)
+            }
+        }
+        capsule.addView(slidingLivePill, FrameLayout.LayoutParams(LiquidTheme.dp(this, 90f), LiquidTheme.dp(this, 28f), Gravity.START or Gravity.CENTER_VERTICAL))
+        val filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            translationZ = 24f
+        }
+        for (f in LiveFilter.values()) {
+            val btn = TextView(this).apply {
+                text = f.label
+                textSize = 11.5f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                isFocusable = true
+                isClickable = true
+                setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f))
+                setOnFocusChangeListener { _, hasFocus ->
+                    if (hasFocus && activeLiveFilter != f) selectLiveFilter(f, animated = true) else styleLiveFilterButtons()
+                }
+                setOnClickListener {
+                    // OK on a filter while the list failed to load tries again.
+                    if (LiveTvRepository.channels.isEmpty()) loadLiveChannels(forceRefresh = true) else selectLiveFilter(f, animated = true)
+                }
+                // UP from a filter goes back to the "Live TV" tab, not the nearest tab.
+                setOnKeyListener { _, keyCode, event ->
+                    if (keyCode != KeyEvent.KEYCODE_DPAD_UP) return@setOnKeyListener false
+                    if (event.action == KeyEvent.ACTION_DOWN) tabButtons[Tab.LIVE]?.requestFocus()
+                    true
+                }
+            }
+            liveFilterButtons[f] = btn
+            filterRow.addView(btn)
+        }
+        capsule.addView(filterRow)
+        headerRow.addView(capsule, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        liveHintLabel = TextView(this).apply {
+            text = "OK to play"
+            textSize = 12.5f
+            setTextColor(LiquidTheme.TEXT_SECONDARY)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            maxLines = 1
+        }
+        headerRow.addView(liveHintLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        page.addView(headerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        liveGrid = RecyclerView(this).apply {
+            layoutManager = GridLayoutManager(context, 5)
+            clipToPadding = false
+            clipChildren = false
+            setPadding(0, LiquidTheme.dp(context, 8f), 0, LiquidTheme.dp(context, 16f))
+        }
+        liveAdapter = LiveChannelAdapter(scope) { ch, view -> playLiveChannel(ch, view) }
+        liveGrid.adapter = liveAdapter
+        page.addView(liveGrid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 10f)
+        })
+        liveStatusLabel = TextView(this).apply {
+            text = "Loading channels…"
+            textSize = 14f
+            setTextColor(LiquidTheme.TEXT_MUTED)
+            gravity = Gravity.CENTER
+        }
+        page.addView(liveStatusLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 24f)
+        })
+        return page
+    }
+
+    private fun loadLiveChannels(forceRefresh: Boolean) {
+        if (liveLoadJob?.isActive == true) return
+        liveStatusLabel.text = "Loading channels…"
+        liveStatusLabel.visibility = View.VISIBLE
+        liveLoadJob = scope.launch {
+            LiveTvRepository.load(this@MainActivity, forceRefresh)
+            selectLiveFilter(activeLiveFilter, animated = false)
+        }
+    }
+
+    private fun selectLiveFilter(filter: LiveFilter, animated: Boolean) {
+        activeLiveFilter = filter
+        val all = LiveTvRepository.channels
+        val shown = all.filter { filter.matches(it) }
+        if (::liveAdapter.isInitialized) {
+            liveAdapter.submit(shown)
+            liveGrid.scrollToPosition(0)
+        }
+        if (::liveStatusLabel.isInitialized) {
+            liveStatusLabel.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
+            liveStatusLabel.text = when {
+                liveLoadJob?.isActive == true && all.isEmpty() -> "Loading channels…"
+                all.isEmpty() -> "Couldn't load channels. Check the internet, then press OK on a filter to try again."
+                else -> "No channels here"
+            }
+        }
+        if (::liveHintLabel.isInitialized) {
+            liveHintLabel.text = if (shown.isEmpty()) "Free channels from iptv-org" else "${shown.size} channels  •  OK to play"
+        }
+        styleLiveFilterButtons()
+        val target = liveFilterButtons[filter] ?: return
+        slideCapsulePill(slidingLivePill, target, 200L, animated)
+    }
+
+    private fun styleLiveFilterButtons() {
+        if (!::slidingLivePill.isInitialized) return
+        styleSlidingGroup(liveFilterButtons, activeLiveFilter, slidingLivePill, 14f, LiquidTheme.ACCENT_CYAN)
+    }
+
+    /**
+     * Checks the stream first (iptv-org links often die), falls back to the same channel's other
+     * stream, then opens it in VLC's player directly (VLC's start screen asks for file access
+     * every time and quits on Cancel), else any installed player.
+     */
+    private fun playLiveChannel(ch: LiveChannel, originView: View?) {
+        if (livePlayJob?.isActive == true) return
+        Toast.makeText(this, "Opening ${ch.name}…", Toast.LENGTH_SHORT).show()
+        livePlayJob = scope.launch {
+            val working = LiveTvRepository.firstWorkingStream(ch)
+            if (::liveAdapter.isInitialized) liveAdapter.notifyDataSetChanged()
+            if (working == null) {
+                Toast.makeText(this@MainActivity, "${ch.name} is offline right now. Try another channel.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val uri = android.net.Uri.parse(working.streamUrl)
+            fun view() = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "video/*")
+                putExtra("title", working.name)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val attempts = listOf(
+                view().setClassName(VLC_PKG, "$VLC_PKG.gui.video.VideoPlayerActivity"),
+                view().setPackage(VLC_PKG),
+                view()
+            )
+            genieOverlay.animateLaunch(originView) {
+                val started = attempts.any { intent ->
+                    try {
+                        startActivity(intent); true
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                if (!started) Toast.makeText(this@MainActivity, "Install VLC to play live channels", Toast.LENGTH_LONG).show()
+                else scheduleAsyncBoost()
+            }
+        }
     }
 
     private fun selectAppCategory(cat: AppCategory, animated: Boolean) {
@@ -3306,6 +3526,7 @@ class MainActivity : android.app.Activity() {
             appCatButtons.values.any { isInside(it, row) } ->
                 appCatButtons[if (activeAppCategory == AppCategory.UNINSTALL) AppCategory.ALL else activeAppCategory]
             trendingFilterButtons.values.any { isInside(it, row) } -> trendingFilterButtons[activeTrendingFilter]
+            liveFilterButtons.values.any { isInside(it, row) } -> liveFilterButtons[activeLiveFilter]
             else -> ArrayList<View>().also { row.addFocusables(it, View.FOCUS_FORWARD) }.firstOrNull { it.isShown }
         }
         if (target == null || !target.isShown) return false
@@ -3437,6 +3658,8 @@ class MainActivity : android.app.Activity() {
         private const val TAB_SWITCH_DELAY_MS = 450L
         /** Side margin of the bar and pages: TV safe area (~5% of the 960dp-wide screen). */
         private const val PAGE_SIDE_DP = 48f
+        private const val VLC_PKG = "org.videolan.vlc"
+        private const val LIVE_PRELOAD_DELAY_MS = 6000L
         private const val UNDO_SECONDS = 5
         private const val WATCHED_LABEL = "✓  Watched"
         private const val ICON_BUTTON_DP = 34f

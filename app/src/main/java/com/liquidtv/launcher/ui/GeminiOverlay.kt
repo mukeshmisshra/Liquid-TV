@@ -1474,6 +1474,29 @@ class GeminiOverlay(
             return
         }
 
+        // 8.7 Live TV channels from the Live TV tab ("Aaj Tak lagao", "live channels kholo")
+        if (com.liquidtv.launcher.data.LiveTvRepository.isOpenLiveTabCommand(rawText)) {
+            speakOut("Opening Live TV")
+            dismiss(stopTts = false)
+            onNavigateAction("LIVE_TV")
+            return
+        }
+        if (installedApps.none { q.contains(it.label.lowercase()) }) {
+            com.liquidtv.launcher.data.LiveTvRepository.findInCommand(rawText)?.let { ch ->
+                playChime(ToneGenerator.TONE_PROP_ACK)
+                orbView.setOrbState(GeminiSparkleView.State.LAUNCHING)
+                statusLabel.text = "PLAYING ${ch.name.uppercase()}..."
+                speakOut("Playing ${ch.name}")
+                postDelayed({
+                    if (visibility == View.VISIBLE) {
+                        dismiss(stopTts = false)
+                        onNavigateAction("LIVE_PLAY:${ch.name}")
+                    }
+                }, 260L)
+                return
+            }
+        }
+
         // 9. Universal App Launch ("Hotstar open karo", "Netflix kholo", "Open VLC", "Play Store chalu karo", etc.)
         if (q == "apps" || q == "all apps" || q == "open apps" || q == "apps open karo") {
             speakOut("Opening Apps")
