@@ -10,7 +10,9 @@ import com.liquidtv.launcher.AutoPictureMode
 import com.liquidtv.launcher.MediaWatchService
 import com.liquidtv.launcher.PictureTuning
 import com.liquidtv.launcher.RemoteButtonService
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -152,6 +154,54 @@ object BugHunter {
 
     // ---------- fixes ----------
 
+    private const val A11Y_PREFS = "liquidtv_a11y"
+    private const val KEY_A11Y_BEFORE_FLIP = "enabled_services_before_flip"
+
+    /**
+     * Turns LiquidTV's accessibility service off and on again: after an update Android can leave it
+     * "crashed" and unbound. Only LiquidTV's own entry is removed (other apps' services stay on), and
+     * the flip always finishes: cut off half-way (the launcher closing during the pause), it left the
+     * remote service off for good. The list is saved first, so a flip cut off by the process dying is
+     * put right by [repairInterruptedFlip] on the next try. False when the service isn't enabled.
+     */
+    suspend fun flipRemoteService(context: Context): Boolean = withContext(NonCancellable) {
+        repairInterruptedFlip(context)
+        val cr = context.contentResolver
+        val key = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        val p = context.getSharedPreferences(A11Y_PREFS, Context.MODE_PRIVATE)
+        try {
+            val current = Settings.Secure.getString(cr, key).orEmpty()
+            if (!current.contains("${context.packageName}/")) return@withContext false
+            p.edit().putString(KEY_A11Y_BEFORE_FLIP, current).commit()
+            Settings.Secure.putString(cr, key, current.split(':').filterNot { it.startsWith("${context.packageName}/") }.joinToString(":"))
+            delay(800)
+            Settings.Secure.putString(cr, key, current)
+            Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            p.edit().remove(KEY_A11Y_BEFORE_FLIP).apply()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** A flip cut off by the process dying (LiquidTV's entry still missing): put the saved entries back. */
+    fun repairInterruptedFlip(context: Context) {
+        val p = context.getSharedPreferences(A11Y_PREFS, Context.MODE_PRIVATE)
+        val saved = p.getString(KEY_A11Y_BEFORE_FLIP, null) ?: return
+        try {
+            val cr = context.contentResolver
+            val key = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            val current = Settings.Secure.getString(cr, key).orEmpty()
+            if (!current.contains("${context.packageName}/")) {
+                val merged = (current.split(':') + saved.split(':')).filter { it.isNotBlank() }.distinct().joinToString(":")
+                Settings.Secure.putString(cr, key, merged)
+                Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            }
+        } catch (_: Exception) {
+        }
+        p.edit().remove(KEY_A11Y_BEFORE_FLIP).apply()
+    }
+
     /** Runs one safe fix; returns a short line for the notebook, or null if it does not apply. */
     suspend fun applyFix(context: Context, fix: String): String? {
         val cr = context.contentResolver
@@ -159,13 +209,7 @@ object BugHunter {
             when (fix) {
                 "REVIVE_REMOTE_SERVICE" -> {
                     if (RemoteButtonService.isBound()) return null
-                    val key = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                    val current = Settings.Secure.getString(cr, key).orEmpty()
-                    if (!current.contains("${context.packageName}/")) return null
-                    Settings.Secure.putString(cr, key, current.split(':').filterNot { it.startsWith("${context.packageName}/") }.joinToString(":"))
-                    delay(800)
-                    Settings.Secure.putString(cr, key, current)
-                    Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+                    if (!flipRemoteService(context)) return null
                     delay(3000)
                     if (RemoteButtonService.isBound()) "Remote service restarted" else "Remote service restart tried (still down)"
                 }

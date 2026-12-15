@@ -68,13 +68,32 @@ class MediaWatchService : NotificationListenerService() {
     }
 
     private fun report() {
-        // The session that is playing (first one if several).
-        val playing = controllers.map { it.first }.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-        val c = playing ?: controllers.firstOrNull()?.first
+        val sessions = controllers.map { it.first }
+        // The session that is playing; else one that is only buffering, seeking or paused. A pause or
+        // a buffering stall used to drop the title, so a match flipped from Sport to the app's own
+        // mode and back on resume. Ties go to the app on screen, then to the app already in use.
+        val best = sessions.maxWithOrNull(
+            compareBy<MediaController> { activityRank(it.playbackState?.state) }
+                .thenBy { if (it.packageName == AutoPictureMode.screenApp) 1 else 0 }
+                .thenBy { if (it.packageName == AutoPictureMode.titleApp) 1 else 0 }
+        )
+        val active = best != null && activityRank(best.playbackState?.state) > 0
+        val c = if (active) best else sessions.firstOrNull()
         val md = c?.metadata
         val title = md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             ?: md?.getString(MediaMetadata.METADATA_KEY_TITLE)
-        AutoPictureMode.onMedia(this, c?.packageName, title, playing != null)
+        AutoPictureMode.onMedia(this, c?.packageName, title, active)
+    }
+
+    /** 3 playing, 2 loading or moving (buffering, seeking, next item), 1 paused, 0 stopped/none/error. */
+    private fun activityRank(state: Int?): Int = when (state) {
+        PlaybackState.STATE_PLAYING -> 3
+        PlaybackState.STATE_BUFFERING, PlaybackState.STATE_CONNECTING,
+        PlaybackState.STATE_FAST_FORWARDING, PlaybackState.STATE_REWINDING,
+        PlaybackState.STATE_SKIPPING_TO_NEXT, PlaybackState.STATE_SKIPPING_TO_PREVIOUS,
+        PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM -> 2
+        PlaybackState.STATE_PAUSED -> 1
+        else -> 0
     }
 
     companion object {

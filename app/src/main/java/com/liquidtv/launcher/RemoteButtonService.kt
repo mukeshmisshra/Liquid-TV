@@ -130,6 +130,14 @@ class RemoteButtonService : AccessibilityService() {
                 AutoPictureMode.forgetPick(this@RemoteButtonService, it)
                 return
             }
+            // tools/tvpicture writes its recipes into the User slot (= Music): "original" stops the Music
+            // tuning from overwriting them seconds later; "expert" turns the tuning back on.
+            i?.getStringExtra("musicTuning")?.let { v ->
+                val original = v == "original"
+                PictureTuning.setUsesOriginal(this@RemoteButtonService, PictureTuning.MUSIC, original, restoreUserValues = false)
+                if (!original) PictureTuning.applyFor(this@RemoteButtonService, PictureTuning.MUSIC)
+                return
+            }
             if (i?.hasExtra("night") == true) {
                 lastNight = null
                 pictureHandler.removeCallbacks(nightCheck)
@@ -362,6 +370,20 @@ class RemoteButtonService : AccessibilityService() {
         private var pendingPowerDeadline: Long = 0L
 
         fun isBound(): Boolean = activeInstance?.get() != null
+
+        /**
+         * Puts the TV to sleep (standby, like the remote's power key), not a full shutdown. False when
+         * the service isn't running or Android refused.
+         */
+        fun sleepTv(): Boolean {
+            val svc = activeInstance?.get() ?: return false
+            if (android.os.Build.VERSION.SDK_INT < 28) return false
+            return try {
+                svc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         fun powerOffTv(): Boolean {
             val svc = activeInstance?.get() ?: return false

@@ -220,6 +220,10 @@ class MainActivity : android.app.Activity() {
     private lateinit var standbyDateText: TextView
     private lateinit var standbyStatusText: TextView
     private var sleepRemainingSec: Int = 0
+    /** When the sleep timer ends (SystemClock.elapsedRealtime); 0 = no timer. */
+    private var sleepDeadlineElapsed: Long = 0L
+    /** The timer ended while another app was in front and the TV didn't sleep: show the dark sleep screen on return. */
+    private var pendingSleepScreen = false
     private val tabSwitchHandler = Handler(Looper.getMainLooper())
     private lateinit var topBar: FrameLayout
     private lateinit var wifiBtn: TextView
@@ -305,8 +309,10 @@ class MainActivity : android.app.Activity() {
 
     private val sleepTick = object : Runnable {
         override fun run() {
-            if (sleepRemainingSec <= 0) return
-            sleepRemainingSec -= 1
+            if (sleepDeadlineElapsed <= 0L) return
+            // From the deadline, not by counting ticks, so a busy main thread doesn't stretch it.
+            val leftMs = sleepDeadlineElapsed - android.os.SystemClock.elapsedRealtime()
+            sleepRemainingSec = ((leftMs + 999) / 1000).toInt().coerceAtLeast(0)
             if (sleepRemainingSec <= 0) {
                 triggerSleepTimeout()
             } else {
@@ -362,6 +368,12 @@ class MainActivity : android.app.Activity() {
         appRepo = AppRepository(this, prefs)
 
         buildRootUi(savedInstanceState)
+        savedInstanceState?.getLong("sleep_deadline", 0L)
+            ?.takeIf { it > android.os.SystemClock.elapsedRealtime() }
+            ?.let {
+                sleepDeadlineElapsed = it
+                clockHandler.post(sleepTick)
+            }
         setContentView(rootFrame)
 
         loadApps()
@@ -373,6 +385,10 @@ class MainActivity : android.app.Activity() {
             catalog.prewarmNetworkAndLocation(this@MainActivity)
         }
         TvGuardianAgent.register(this, catalog, artworkLoader, appRepo, prefs) { allApps }
+        try {
+            (getSystemService(android.content.Context.LAUNCHER_APPS_SERVICE) as android.content.pm.LauncherApps).registerCallback(launcherAppsCallback)
+        } catch (_: Exception) {
+        }
         WifiAutoReconnectManager.start(this)
         scope.launch {
             catalog.researchLiveTrendingShowsAndMovies(this@MainActivity)
@@ -448,6 +464,10 @@ class MainActivity : android.app.Activity() {
             pendingAppsRefresh = false
             loadApps()
         }
+        if (pendingSleepScreen) {
+            pendingSleepScreen = false
+            rootFrame.post { showSleepScreen() }
+        }
         if (genieOverlay.hasPendingReturn()) {
             rootFrame.post { genieOverlay.animateReturnFromApp(mainCol) }
         }
@@ -475,6 +495,14 @@ class MainActivity : android.app.Activity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        // Another app is in front (Netflix key, Inputs…): close Gemini, or it keeps answering out loud
+        // over that app, re-opens the mic from the background and keeps the voice engine in RAM.
+        // onStop, not onPause: the mic permission dialog only pauses the launcher.
+        if (::geminiOverlay.isInitialized && geminiOverlay.visibility == View.VISIBLE) geminiOverlay.dismiss()
+        super.onStop()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_MODERATE) {
@@ -486,6 +514,8 @@ class MainActivity : android.app.Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("active_tab", activeTab.ordinal)
+        // A theme change re-creates the launcher: the sleep timer used to vanish with it.
+        if (sleepDeadlineElapsed > 0L) outState.putLong("sleep_deadline", sleepDeadlineElapsed)
     }
 
     override fun onDestroy() {
@@ -495,6 +525,10 @@ class MainActivity : android.app.Activity() {
         }
         if (liveInstance?.get() === this) liveInstance = null
         TvGuardianAgent.unregister(this)
+        try {
+            (getSystemService(android.content.Context.LAUNCHER_APPS_SERVICE) as android.content.pm.LauncherApps).unregisterCallback(launcherAppsCallback)
+        } catch (_: Exception) {
+        }
         clockHandler.removeCallbacksAndMessages(null)
         heroRotateHandler.removeCallbacksAndMessages(null)
         tabSwitchHandler.removeCallbacksAndMessages(null)
@@ -1896,6 +1930,11 @@ class MainActivity : android.app.Activity() {
         liveLoadJob = scope.launch {
             try {
                 LiveTvRepository.load(this@MainActivity, forceRefresh)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Never crash the launcher over the channel list: the grid shows "Couldn't load channels".
+                android.util.Log.w("LiquidTV_Live", "Channel list failed: ${e.message}")
             } finally {
                 // Cleared before the grid refreshes: inside this job liveLoadJob is still
                 // active, which kept "Loading channels…" up for good when the load failed.
@@ -1944,7 +1983,7 @@ class MainActivity : android.app.Activity() {
         Toast.makeText(this, "Opening ${ch.name}…", Toast.LENGTH_SHORT).show()
         livePlayJob = scope.launch {
             val working = LiveTvRepository.firstWorkingStream(ch)
-            if (::liveAdapter.isInitialized) liveAdapter.notifyDataSetChanged()
+            if (::liveAdapter.isInitialized) liveAdapter.refreshBadges()
             if (working == null) {
                 Toast.makeText(this@MainActivity, "${ch.name} is offline right now. Try another channel.", Toast.LENGTH_LONG).show()
                 return@launch
@@ -2263,12 +2302,36 @@ class MainActivity : android.app.Activity() {
         recreate()
     }
 
+    /**
+     * Apps installed, removed or updated while the launcher runs: they used to appear (or disappear)
+     * only after the launcher restarted.
+     */
+    private val launcherAppsCallback = object : android.content.pm.LauncherApps.Callback() {
+        override fun onPackageAdded(packageName: String?, user: android.os.UserHandle?) = appsChanged()
+        override fun onPackageRemoved(packageName: String?, user: android.os.UserHandle?) = appsChanged()
+        override fun onPackageChanged(packageName: String?, user: android.os.UserHandle?) = appsChanged()
+        override fun onPackagesAvailable(packageNames: Array<out String>?, user: android.os.UserHandle?, replacing: Boolean) = appsChanged()
+        override fun onPackagesUnavailable(packageNames: Array<out String>?, user: android.os.UserHandle?, replacing: Boolean) = appsChanged()
+    }
+
+    private val appsChangedReload = Runnable {
+        if (launcherResumed) loadApps() else pendingAppsRefresh = true
+    }
+
+    private fun appsChanged() {
+        // One install or update sends several events: reload once, shortly after the last.
+        clockHandler.removeCallbacks(appsChangedReload)
+        clockHandler.postDelayed(appsChangedReload, 1500L)
+    }
+
     private fun loadApps() {
         scope.launch {
             allApps = appRepo.loadApps()
             PlatformAccess.update(prefs, allApps)
             refreshPersonalizedData()
-            val favorites = allApps.filter { it.isFavorite }.ifEmpty { allApps.take(7) }
+            // No pins saved yet (and none of the starter apps installed) → the first apps; but when the
+            // user removed every pin, the dock stays empty instead of showing seven apps again.
+            val favorites = allApps.filter { it.isFavorite }.ifEmpty { if (prefs.hasSavedPins()) emptyList() else allApps.take(7) }
             dockAdapter.submit(favorites + manageTileEntry())
             selectAppCategory(activeAppCategory, animated = false)
         }
@@ -2332,17 +2395,12 @@ class MainActivity : android.app.Activity() {
     private fun reviveRemoteServiceIfDead() {
         scope.launch {
             kotlinx.coroutines.delay(4000)
-            if (RemoteButtonService.isBound()) return@launch
-            try {
-                val key = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                val current = Settings.Secure.getString(contentResolver, key).orEmpty()
-                if (!current.contains("$packageName/")) return@launch
-                Settings.Secure.putString(contentResolver, key, "")
-                kotlinx.coroutines.delay(800)
-                Settings.Secure.putString(contentResolver, key, current)
-                Settings.Secure.putInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-            } catch (_: Exception) {
+            if (RemoteButtonService.isBound()) {
+                com.liquidtv.launcher.data.BugHunter.repairInterruptedFlip(this@MainActivity)
+                return@launch
             }
+            // Finishes even if the launcher closes meanwhile (see flipRemoteService).
+            com.liquidtv.launcher.data.BugHunter.flipRemoteService(this@MainActivity)
         }
     }
 
@@ -2496,7 +2554,9 @@ class MainActivity : android.app.Activity() {
                 "Already watched (don't suggest again)" to { markAlreadyWatched(item) },
                 "Ask Gemini about ${item.title}" to {
                     TasteProfile.record(item, TasteProfile.Signal.GEMINI_ASK)
-                    openGeminiWithQuery(item.title)
+                    // Asked as a question: the bare title ran as a voice command ("Vikram" read out
+                    // the RAM report, "Ocean's Eleven" switched the theme).
+                    openGeminiWithQuery("${item.title} ${if (item.isMovie) "movie" else "series"} ke baare mein batao?")
                 },
                 "Close" to {}
             )
@@ -2834,7 +2894,10 @@ class MainActivity : android.app.Activity() {
 
     private fun showDefaultAppPickerForRole(role: DefaultAppRole) {
         val currentPkg = prefs.getDefaultAppPackage(role)
-        val candidates = allApps.sortedBy { it.label.lowercase() }.take(7)
+        // Every app, the current choice first: only the first seven by name were listed, so YouTube,
+        // SmartTube or VLC could never be picked.
+        val candidates = allApps.filter { it.packageName != packageName }
+            .sortedWith(compareByDescending<AppEntry> { it.packageName == currentPkg }.thenBy { it.label.lowercase() })
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         for (app in candidates) {
             val mark = if (app.packageName == currentPkg) "✓ " else ""
@@ -2974,21 +3037,42 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun openGemini() {
+        val menuReturn = closeOverlaysForGemini()
         if (geminiOverlay.visibility != View.VISIBLE) {
-            overlayReturnFocus = currentFocus ?: tabButtons[activeTab]
+            overlayReturnFocus = menuReturn ?: currentFocus ?: tabButtons[activeTab]
             mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             mainCol.clearFocus()
         }
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         geminiOverlay.openAndListen(granted)
+        geminiOverlay.bringToFront()
     }
 
     private fun openGeminiWithQuery(query: String) {
-        overlayReturnFocus = currentFocus ?: tabButtons[activeTab]
+        val menuReturn = closeOverlaysForGemini()
+        overlayReturnFocus = menuReturn ?: currentFocus ?: tabButtons[activeTab]
         mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         mainCol.clearFocus()
         geminiOverlay.openWithQuery(query)
+        geminiOverlay.bringToFront()
+    }
+
+    /**
+     * A menu or the standby clock in front: close it, or Gemini opened behind it (heard, not seen).
+     * Returns where focus was before that menu, for when Gemini closes.
+     */
+    private fun closeOverlaysForGemini(): View? {
+        var returnTo: View? = null
+        if (::appActionOverlay.isInitialized && appActionOverlay.visibility == View.VISIBLE) {
+            returnTo = overlayReturnFocus
+            hideActionOverlay()
+        }
+        if (::standbyOverlay.isInitialized && standbyOverlay.visibility == View.VISIBLE) {
+            returnTo = returnTo ?: overlayReturnFocus
+            dismissStandbyClock()
+        }
+        return returnTo
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -3086,8 +3170,8 @@ class MainActivity : android.app.Activity() {
         if (::subscriptionsPill.isInitialized) {
             subscriptionsPill.text = SUBSCRIPTIONS_PILL_TEXT
         }
-        if (::dockAdapter.isInitialized) dockAdapter.notifyDataSetChanged()
-        if (::appsGridAdapter.isInitialized) appsGridAdapter.notifyDataSetChanged()
+        if (::dockAdapter.isInitialized) dockAdapter.refreshBadges()
+        if (::appsGridAdapter.isInitialized) appsGridAdapter.refreshBadges()
     }
 
     private fun showSubscriptionsSheet() {
@@ -3438,11 +3522,15 @@ class MainActivity : android.app.Activity() {
         }
         standbyOverlay.visibility = View.GONE
         mainCol.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-        (overlayReturnFocus ?: clockText).post { (overlayReturnFocus ?: clockText).requestFocus() }
+        // Taken now: the posted step ran after overlayReturnFocus was cleared, so focus always went
+        // to the clock.
+        val target = overlayReturnFocus ?: clockText
         overlayReturnFocus = null
+        target.post { target.requestFocus() }
     }
 
     private fun startSleepTimer(minutes: Int) {
+        sleepDeadlineElapsed = android.os.SystemClock.elapsedRealtime() + minutes * 60_000L
         sleepRemainingSec = minutes * 60
         clockHandler.removeCallbacks(sleepTick)
         clockHandler.postDelayed(sleepTick, 1000L)
@@ -3451,6 +3539,7 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun cancelSleepTimer() {
+        sleepDeadlineElapsed = 0L
         sleepRemainingSec = 0
         clockHandler.removeCallbacks(sleepTick)
         updateClockUi()
@@ -3458,8 +3547,35 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun triggerSleepTimeout() {
+        sleepDeadlineElapsed = 0L
         sleepRemainingSec = 0
         clockHandler.removeCallbacks(sleepTick)
+        updateClockUi()
+        if (launcherResumed) {
+            showSleepScreen()
+            return
+        }
+        // Another app is in front (a film, YouTube…): muting alone left its picture on all night.
+        // Put the TV to sleep (standby, like the remote's power key); if it is still on a moment
+        // later, bring the launcher's dark sleep screen to the front instead.
+        val asked = RemoteButtonService.sleepTv()
+        clockHandler.postDelayed({
+            val pm = getSystemService(POWER_SERVICE) as? android.os.PowerManager
+            if (!asked || pm?.isInteractive != false) {
+                pendingSleepScreen = true
+                try {
+                    startActivity(
+                        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(packageName)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }, if (asked) 2500L else 0L)
+    }
+
+    /** Sleep timer ended on the launcher: sound off and the dimmed standby clock. */
+    private fun showSleepScreen() {
         val am = getSystemService(AUDIO_SERVICE) as? AudioManager
         am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
         openStandbyClock(sleepBlackout = true)

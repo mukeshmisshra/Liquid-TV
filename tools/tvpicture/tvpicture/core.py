@@ -179,7 +179,11 @@ def mode_id(name_or_id):
 
 
 def switch_mode(mode, settle=2.5):
-    adb_shell(f"settings put global picture_mode {mode}")
+    # Only a number reaches the shell command: a backup file's value could be anything, e.g.
+    # "3; reboot". Names and number strings must be a known mode.
+    if isinstance(mode, bool) or not isinstance(mode, int):
+        mode = mode_id(mode)
+    adb_shell(f"settings put global picture_mode {int(mode)}")
     time.sleep(settle)  # the TV loads that mode's stored values
 
 
@@ -215,7 +219,7 @@ def restore(path):
         snap = json.load(f)
     mode = snap.get("picture_mode")
     if mode is not None and mode != current_mode():
-        switch_mode(mode)
+        switch_mode(mode)  # checked there: only a mode number reaches the TV's shell
     return set_values({k: v for k, v in snap.items() if k in KEYS}, backup_first=False)
 
 
@@ -349,11 +353,24 @@ def create_custom_from_mode(name, base_mode, overrides=None):
     return save_custom(name, vals, based_on=MODES[base])
 
 
+def liquidtv_music_tuning(on):
+    """The LiquidTV launcher uses User as its tuned "Music" mode and re-applies that tuning within
+    seconds of a change. off = leave User alone (same as "Tuning: Original" for Music in its
+    picture-mode popup); on = tune it again. Does nothing when LiquidTV is not running."""
+    try:
+        adb_shell("am broadcast -a com.liquidtv.launcher.SHOW_PICTURE_MODE --es musicTuning "
+                  + ("expert" if on else "original"))
+    except TvError:
+        pass
+
+
 def apply_custom(name):
     recipe = list_custom().get(name)
     if recipe is None:
         raise TvError(f"no custom mode named '{name}'")
     _ensure_backup()
+    # Otherwise LiquidTV's Music tuning overwrites the recipe 1.5-4.5 s after the switch to User.
+    liquidtv_music_tuning(False)
     if current_mode() != 0:
         switch_mode(0)
     return set_values(recipe["values"], backup_first=False)

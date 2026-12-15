@@ -181,6 +181,20 @@ object SubscriptionTracker {
             q.contains("kitne din") || q.contains("kitna din") || q.contains("kab khatam") ||
             q.contains("सब्सक्रिप्शन") || q.contains("रिन्यू") || q.contains("प्लान") || q.contains("कितने दिन") || q.contains("कब खत्म")
 
+        val explicitSubWords = has("subscription") || has("subscriptions") || has("subs") || has("ott") || q.contains("सब्सक्रिप्शन")
+        // Another request that just names a service with a date or a number of days: a release date
+        // ("Netflix pe 20 December ko kya aa raha hai"), a title ("Netflix pe 365 Days chalao") or a
+        // delivery ("Amazon order 2 din mein aayega?"). These used to overwrite the saved expiry.
+        val otherIntent = q.contains("?") || has("kya") || has("kaun") || has("kaunsi") || has("kaunsa") ||
+            has("what") || has("which") || has("when") || has("kab") ||
+            has("chalao") || has("chala") || has("lagao") || has("play") || has("dikhao") || has("dekhna") || has("watch") ||
+            has("release") || has("aayega") || has("aayegi") || has("aaega") || has("aaegi") ||
+            q.contains("aa raha") || q.contains("aa rahi") || has("order") || has("delivery") || has("deliver") ||
+            has("match") || has("episode") || has("season") || has("movie") || has("film") || has("series") ||
+            has("trailer") || has("show") ||
+            q.contains("क्या") || q.contains("कब") || q.contains("चलाओ") || q.contains("रिलीज")
+        if (otherIntent && !mentionsSub && !explicitSubWords) return null
+
         // Check exact calendar date first (e.g. "30 October 2027", "15 Jan 2027", "30 अक्टूबर 2027")
         val exactDate = parseExactDateFromQuery(q)
         if (matchedService != null && exactDate != null) {
@@ -257,8 +271,9 @@ object SubscriptionTracker {
             Calendar.DECEMBER to listOf("december", "dec", "दिसंबर", "दिसम्बर")
         )
         val allNames = monthAliases.flatMap { it.second }.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
-        val dayFirst = Regex("""(\d{1,2})\s*(?:st|nd|rd|th)?\s*($allNames)(?:\s*,?\s*(20\d{2}))?""").find(q)
-        val monthFirst = Regex("""($allNames)\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*(20\d{2}))?""").find(q)
+        // Whole month names only: "3 marvel" is not 3 March, "365 days" is not a date.
+        val dayFirst = Regex("""(?<!\d)(\d{1,2})\s*(?:st|nd|rd|th)?\s*($allNames)(?![a-z])(?:\s*,?\s*(20\d{2}))?""").find(q)
+        val monthFirst = Regex("""(?<![a-z])($allNames)\s+(\d{1,2})(?!\d)(?:st|nd|rd|th)?(?:\s*,?\s*(20\d{2}))?""").find(q)
         val day: Int
         val monthToken: String
         val yearStr: String?

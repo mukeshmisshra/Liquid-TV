@@ -48,10 +48,17 @@ Every write session saves a backup first in `data/backups/`.
 
 ## LiquidTV interaction
 
-The LiquidTV launcher re-applies its expert tuning to Movie, Sport, Vivid, Standard, Game and
-Energy Saving (basic values, temperature, gamma, motion, local contrast). Changes to those keys on
-those modes are reverted; use the **User** mode or custom recipes for your own settings. White
-balance and colour-management keys are not touched by the launcher.
+The LiquidTV launcher re-applies its expert tuning to Movie, Sport, Vivid, Standard, Game, Energy
+Saving **and User**, which it uses as its "Music" mode (basic values, brightness, temperature,
+gamma, motion, local contrast, and the white-balance gains on most modes). It does this 1.5 s and
+4.5 s after every mode switch and on its periodic checks, so changes to those keys are reverted.
+Colour-management keys and white-balance offsets are not touched.
+
+- `custom-apply` switches LiquidTV's Music tuning off first (the same as picking "Tuning: Original"
+  for Music in LiquidTV's picture-mode popup), so the recipe stays on User. Pick "Tuning: Expert"
+  there to get the Music tuning back.
+- Before the Music tuning overwrites User values that are not its own, LiquidTV saves them; picking
+  "Tuning: Original" for Music puts them back.
 
 ## MCP server
 

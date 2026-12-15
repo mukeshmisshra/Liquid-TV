@@ -247,6 +247,11 @@ class AppTileAdapter(
 
     private var apps: List<AppEntry> = emptyList()
     private var uninstallMode: Boolean = false
+    /** The subscription badges the cards show now, to refresh them only when they change. */
+    private var shownBadges: List<Pair<String, Int>?> = emptyList()
+
+    private fun badgesNow(): List<Pair<String, Int>?> =
+        apps.map { if (!uninstallMode) SubscriptionTracker.getBadgeForApp(prefs, it) else null }
 
     fun submit(list: List<AppEntry>, uninstallMode: Boolean = false) {
         if (this.uninstallMode == uninstallMode &&
@@ -258,7 +263,20 @@ class AppTileAdapter(
         }
         apps = list
         this.uninstallMode = uninstallMode
+        shownBadges = badgesNow()
         notifyDataSetChanged()
+    }
+
+    /**
+     * Re-draws the cards only when a subscription badge ("5d left", "Expired") changed, and as an
+     * update of the same cards: a full refresh on every return to the launcher rebuilt every card,
+     * and the remote's focus could jump to the Wi-Fi button.
+     */
+    fun refreshBadges() {
+        val now = badgesNow()
+        if (now == shownBadges) return
+        shownBadges = now
+        if (apps.isNotEmpty()) notifyItemRangeChanged(0, apps.size, PAYLOAD_BADGES)
     }
 
     override fun getItemCount(): Int = apps.size
@@ -425,6 +443,7 @@ class AppTileAdapter(
     ) : RecyclerView.ViewHolder(root)
 
     companion object {
+        private const val PAYLOAD_BADGES = "badges"
         private val brightSoftTiles = setOf(
             "com.gi.vpn",
             "org.smarttube.beta",

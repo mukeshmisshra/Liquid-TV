@@ -41,20 +41,40 @@ object GoogleWallpaperController {
     @Volatile
     private var currentIndex: Int = 0
 
-    fun ensureSystemBackdropActive(context: Context): Boolean {
+    /**
+     * Makes Google's Backdrop the TV's screensaver. The automatic callers (launcher start, Jarvis and
+     * Friday's cycles) only set it up on a TV whose screensaver was never chosen, and only once: it
+     * used to be written again every cycle, so turning the screensaver off or picking another one was
+     * undone within about 15 minutes. [force] is for the user's own "start Ambient" action.
+     */
+    fun ensureSystemBackdropActive(context: Context, force: Boolean = false): Boolean {
         return try {
             val cr = context.contentResolver
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (!force) {
+                if (prefs.getBoolean(KEY_SET_UP, false)) return true
+                if (!Settings.Secure.getString(cr, "screensaver_components").isNullOrBlank()) {
+                    // Already chosen (by the user, or by LiquidTV before): leave it as it is.
+                    prefs.edit().putBoolean(KEY_SET_UP, true).apply()
+                    return true
+                }
+            }
             Settings.Secure.putInt(cr, "screensaver_enabled", 1)
             Settings.Secure.putInt(cr, "screensaver_activate_on_sleep", 1)
             Settings.Secure.putString(cr, "screensaver_components", "com.google.android.backdrop/.Backdrop")
+            prefs.edit().putBoolean(KEY_SET_UP, true).apply()
             true
         } catch (_: Exception) {
             false
         }
     }
 
+    private const val PREFS = "liquidtv_wallpaper"
+    private const val KEY_SET_UP = "backdrop_screensaver_set_up"
+
     fun launchGoogleAmbient(context: Context): Boolean {
-        ensureSystemBackdropActive(context)
+        // The user asked for Google's Ambient mode right now: make it the screensaver that starts.
+        ensureSystemBackdropActive(context, force = true)
         val candidates = listOf(
             Intent("android.intent.action.MAIN").apply {
                 setClassName("com.android.systemui", "com.android.systemui.Somnambulator")

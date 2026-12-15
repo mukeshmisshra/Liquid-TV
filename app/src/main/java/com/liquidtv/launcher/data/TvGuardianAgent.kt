@@ -42,6 +42,23 @@ object TvGuardianAgent {
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var periodicJob: Job? = null
 
+    /**
+     * What the network callback and the periodic job work with. The launcher's own objects while it
+     * is open (so its screen sees the agents' updates); app-wide ones once it closes. These used to be
+     * fixed by whoever registered first, so a closed launcher (e.g. after a theme change) stayed in
+     * memory, and in use, for as long as the remote service kept the agents running.
+     */
+    private class Deps(
+        val owner: java.lang.ref.WeakReference<Context>,
+        val catalog: CatalogRepository,
+        val artworkLoader: ArtworkLoader,
+        val appRepo: AppRepository,
+        val prefs: PrefsManager,
+        val appsProvider: () -> List<AppEntry>
+    )
+
+    @Volatile private var deps: Deps? = null
+
     @Volatile
     private var lastAutoRunAtMs: Long = 0L
 
@@ -75,6 +92,11 @@ object TvGuardianAgent {
 
     fun registerPersistent(context: Context) {
         val appCtx = context.applicationContext
+        // The open launcher's objects stay in use; only the callback/job are made sure of.
+        if (deps != null) {
+            deps?.let { register(it.owner.get() ?: appCtx, it.catalog, it.artworkLoader, it.appRepo, it.prefs, it.appsProvider) }
+            return
+        }
         val prefs = PrefsManager(appCtx)
         val catalog = CatalogRepository()
         val artwork = ArtworkLoader(appCtx)
@@ -92,6 +114,8 @@ object TvGuardianAgent {
         appsProvider: () -> List<AppEntry>
     ) {
         val appCtx = context.applicationContext
+        // The latest caller's objects are used from now on (see [deps]).
+        deps = Deps(java.lang.ref.WeakReference(context), catalog, artworkLoader, appRepo, prefs, appsProvider)
         val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         if (callback == null) {
             val req = NetworkRequest.Builder()
@@ -101,12 +125,14 @@ object TvGuardianAgent {
 
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    maybeRunAuto(appCtx, catalog, artworkLoader, appRepo, prefs, appsProvider, network.toString())
+                    val d = deps ?: return
+                    maybeRunAuto(appCtx, d.catalog, d.artworkLoader, d.appRepo, d.prefs, d.appsProvider, network.toString())
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                        maybeRunAuto(appCtx, catalog, artworkLoader, appRepo, prefs, appsProvider, network.toString())
+                        val d = deps ?: return
+                        maybeRunAuto(appCtx, d.catalog, d.artworkLoader, d.appRepo, d.prefs, d.appsProvider, network.toString())
                     }
                 }
             }
@@ -122,8 +148,9 @@ object TvGuardianAgent {
             periodicJob = scope.launch {
                 while (isActive) {
                     delay(MIN_AUTO_INTERVAL_MS)
-                    if (isInternetValidated(appCtx)) {
-                        maybeRunAuto(appCtx, catalog, artworkLoader, appRepo, prefs, appsProvider, lastNetworkKey)
+                    val d = deps
+                    if (d != null && isInternetValidated(appCtx)) {
+                        maybeRunAuto(appCtx, d.catalog, d.artworkLoader, d.appRepo, d.prefs, d.appsProvider, lastNetworkKey)
                     }
                 }
             }
@@ -131,7 +158,19 @@ object TvGuardianAgent {
     }
 
     fun unregister(context: Context) {
-        if (RemoteButtonService.isBound()) return
+        val closingOwnerInUse = deps?.owner?.get() === context
+        if (RemoteButtonService.isBound()) {
+            // The remote service keeps the agents running: hand them app-wide objects instead of the
+            // closing launcher's, unless a newer launcher already registered its own.
+            if (closingOwnerInUse) {
+                deps = null
+                registerPersistent(context)
+            }
+            return
+        }
+        // A newer launcher screen is using the agents: leave them running for it.
+        if (!closingOwnerInUse && deps?.owner?.get() is android.app.Activity) return
+        deps = null
         val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         callback?.let {
             try {
@@ -285,6 +324,10 @@ object TvGuardianAgent {
             prefs.appendAgentMemory("$stamp | ram=${diag.availMb}MB | aiActions=$plannedActions | exec=${executed.take(4).joinToString()}")
             Log.i(TAG, "Dual AI Cycle complete | aiActions=$plannedActions | executed=$executed | summary=$combinedSummary")
             return combinedSummary
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Cancelled (e.g. the user asked Gemini something else): let the caller see it, instead of
+            // reporting "check completed" for a run that was aborted.
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Optimization cycle warning: ${e.message}")
             return "TV optimization check completed."

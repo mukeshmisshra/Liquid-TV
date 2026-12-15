@@ -48,9 +48,18 @@ object AutoPictureMode {
     )
 
     private val SPORT_WORDS = listOf(
-        "cricket", "ipl", " vs ", " v ", "match", "t20", "odi", "test match", "world cup", "live score",
+        "cricket", "ipl", "match", "t20", "odi", "test match", "world cup", "live score",
         "football", "fifa", "premier league", "kabaddi", "hockey", "tennis", "badminton", "wwe", "ufc",
-        "formula 1", "f1 ", "grand prix", "olympic", "sports", "highlights", "क्रिकेट", "मैच"
+        "formula 1", "f1", "grand prix", "olympic", "sports", "highlights", "क्रिकेट", "मैच", "मैचों"
+    )
+
+    /**
+     * Whole words only: "Mismatched" is not a match and "Ripley" has no IPL in it (both used to switch
+     * to Sport). "vs"/"v" count only between two names ("IND vs AUS"; "Rocky V" is a film).
+     */
+    private val SPORT_REGEX = Regex(
+        "(?<![\\p{L}\\p{M}\\p{N}])(?:" + SPORT_WORDS.joinToString("|") { Regex.escape(it) } + ")(?![\\p{L}\\p{M}\\p{N}])" +
+            "|(?<=[\\p{L}\\p{N}] )vs?\\.?(?= +[\\p{L}\\p{N}])"
     )
     /** Music-video titles on YouTube ("Song ft. X", "Official Video", "Lyrical", "Video Song"…). */
     private val MUSIC_WORDS = listOf(
@@ -88,8 +97,16 @@ object AutoPictureMode {
         schedule(c)
     }
 
-    fun onMedia(c: Context, pkg: String?, title: String?, playing: Boolean) {
-        val t = if (playing) title else null
+    /** The app on screen, and the app whose media title is in use (MediaWatchService breaks ties with them). */
+    val screenApp: String? get() = foregroundPkg
+    val titleApp: String? get() = mediaPkg
+
+    /**
+     * [active]: playing, or only paused/buffering. The title is kept while paused, so pausing a match
+     * no longer switches Sport to the app's own mode (and back on resume).
+     */
+    fun onMedia(c: Context, pkg: String?, title: String?, active: Boolean) {
+        val t = if (active) title else null
         if (pkg == mediaPkg && t == mediaTitle) return
         mediaPkg = pkg
         mediaTitle = t
@@ -99,7 +116,7 @@ object AutoPictureMode {
     private fun currentTitle(app: String) =
         if (mediaPkg == app) mediaTitle?.lowercase()?.let { " $it " } else null
 
-    private fun isSport(title: String?) = title != null && SPORT_WORDS.any { title.contains(it) }
+    private fun isSport(title: String?) = title != null && SPORT_REGEX.containsMatchIn(title)
 
     /** A song playing in YouTube (title words), like sport this beats the app's remembered pick. */
     private fun isMusicVideo(app: String, title: String?) =

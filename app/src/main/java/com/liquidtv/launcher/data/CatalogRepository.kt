@@ -687,7 +687,7 @@ class CatalogRepository {
             liveTrendingSummary = briefing
             val rawLower = raw.lowercase()
             liveWebTrendingIds = allItems
-                .filter { it.title.length >= 4 && rawLower.contains(it.title.lowercase()) }
+                .filter { it.title.length >= 4 && mentionsTitle(raw, it.title, writtenText = true) }
                 .map { it.id }
                 .toSet()
             AgentNotebook.setWebIntel(context, briefing, author = "Jarvis & Friday")
@@ -970,6 +970,13 @@ class CatalogRepository {
         }
     }
 
+    /** Stable id for a Gemini daily pick: the same title always gets the same id (safe as a file name). */
+    private fun aiPickId(title: String): String {
+        val slug = title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(40)
+        val hash = (title.lowercase().trim().hashCode().toLong() and 0xffffffffL).toString(36)
+        return "live_ai_${slug}_$hash"
+    }
+
     private fun curateDailyMoviesWithGemini(
         apiKey: String,
         todayKey: String,
@@ -1004,7 +1011,9 @@ class CatalogRepository {
                 }
                 out.add(
                     MediaItem(
-                        id = "live_ai_${todayKey}_$i",
+                        // From the title, not the list position: a second curation the same day reused
+                        // "live_ai_<day>_3" for a different title, so it showed the old poster/trailer.
+                        id = aiPickId(title),
                         title = title,
                         year = o.optInt("y", 2023),
                         rating = o.optString("r", "8.2"),
@@ -1201,14 +1210,50 @@ class CatalogRepository {
             .sortedWith(compareByDescending<MediaItem> { isTrendingItem(it) }.thenByDescending { computeMatchPercent(it) })
     }
 
+    private val titleRegexCache = ConcurrentHashMap<String, Regex>()
+
+    /**
+     * Whether [text] names [title] as whole words. In written text (Gemini replies, headlines) a
+     * one-word title must keep its capital: "dark thrillers" and "dark web" are not the show "Dark".
+     */
+    private fun mentionsTitle(text: String, title: String, writtenText: Boolean): Boolean {
+        val t = title.trim()
+        if (t.length < 3) return false
+        val caseSensitive = writtenText && !t.contains(' ')
+        val rx = titleRegexCache.getOrPut((if (caseSensitive) "cs:" else "ci:") + t) {
+            val body = "(?<![\\p{L}\\p{N}])${Regex.escape(t)}(?![\\p{L}\\p{N}])"
+            if (caseSensitive) Regex(body) else Regex(body, RegexOption.IGNORE_CASE)
+        }
+        return rx.containsMatchIn(text)
+    }
+
+    /** Words in a voice request that are not part of a title. */
+    private val voiceFillerWords = setOf(
+        "play", "chalao", "chala", "chalu", "lagao", "laga", "dikhao", "kholo", "open", "watch", "dekho", "dekhna", "start",
+        "trailer", "movie", "film", "series", "show", "season", "episode", "video", "full", "hd", "dubbed",
+        "on", "pe", "par", "me", "mein", "the", "a", "an", "of", "and", "ka", "ki", "ke", "ko", "hai", "please",
+        "karo", "kar", "do", "de", "add", "save", "to", "watchlist", "wala", "wali", "wale", "mujhe", "zara",
+        "netflix", "prime", "hotstar", "jiohotstar", "youtube", "sonyliv", "sony", "liv", "app"
+    )
+
+    private fun voiceWords(text: String): List<String> =
+        text.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotBlank() }
+
     fun findBestMatchForVoice(query: String): MediaItem? {
         val q = query.lowercase().trim()
-        allItems.firstOrNull { q.contains(it.title.lowercase()) }?.let { return it }
-        allItems.firstOrNull {
-            it.title.lowercase().split(" ", ":", "-").any { word ->
-                word.length > 3 && q.contains(word)
-            }
-        }?.let { return it }
+        // Every title the request names in full, or whose words cover all the request's own words,
+        // ranked by how many of those words it covers: "dark knight trailer" is The Dark Knight, not
+        // "Dark" (the first catalog item used to win), and "play the last kingdom" matches nothing here
+        // (it used to play The Last of Us) so the title lookup further on can find it.
+        val asked = voiceWords(q).filter { it !in voiceFillerWords }.toSet()
+        data class Hit(val item: MediaItem, val full: Boolean, val covered: Int)
+        allItems.mapNotNull { item ->
+            val titleWords = voiceWords(item.title).toSet()
+            val full = mentionsTitle(q, item.title, writtenText = false)
+            val covered = asked.count { it in titleWords }
+            if (full || (covered > 0 && covered == asked.size)) Hit(item, full, covered) else null
+        }.maxWithOrNull(compareBy<Hit> { it.covered }.thenBy { it.full }.thenBy { it.item.title.length })
+            ?.let { return it.item }
 
         val tagMatches = allItems.filter { item ->
             item.tags.any { tag -> q.contains(tag.lowercase()) } ||
@@ -1226,7 +1271,7 @@ class CatalogRepository {
         val q = query.lowercase().trim()
         val curatedOrder = allItems
         val directMatches = curatedOrder.filter { item ->
-            q.contains(item.title.lowercase()) ||
+            mentionsTitle(q, item.title, writtenText = false) ||
                 item.tags.any { tag -> q.contains(tag.lowercase()) } ||
                 ((q.contains("hindi") || q.contains("india") || q.contains("desh")) &&
                     (item.tags.contains("India") || item.id in setOf("family_man", "scam_1992", "special_ops", "farzi", "panchayat", "mirzapur", "asur", "vikram", "kalki"))) ||
@@ -1261,13 +1306,21 @@ class CatalogRepository {
             .matches(q)
     }
 
+    /** Today's "Month Year" (e.g. "December 2026") for search queries, never a fixed month that goes stale. */
+    private fun currentMonthYear(): String =
+        java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH).format(java.util.Date())
+
+    private fun nextMonthYear(): String =
+        java.text.SimpleDateFormat("MMMM yyyy", java.util.Locale.ENGLISH)
+            .format(java.util.Calendar.getInstance().apply { add(java.util.Calendar.MONTH, 1) }.time)
+
     private fun buildCleanSearchQuery(rawQuery: String): String {
         var q = rawQuery.lowercase().trim()
         val devanagariMap = listOf(
             "इंडिया" to "India", "भारत" to "India", "नेक्स्ट" to "next", "अगला" to "next upcoming",
             "मैच" to "cricket match", "क्रिकेट" to "cricket", "किससे" to "vs schedule", "कब" to "when date",
             "नई" to "new latest", "नयी" to "new latest", "नया" to "new latest", "ताज़ा" to "latest today",
-            "मूवी" to "movies", "फिल्म" to "movies", "रिलीज़" to "release December 2026", "रिलीज" to "release December 2026",
+            "मूवी" to "movies", "फिल्म" to "movies", "रिलीज़" to "release ${currentMonthYear()}", "रिलीज" to "release ${currentMonthYear()}",
             "ख़बर" to "news", "खबर" to "news", "न्यूज़" to "news", "समाचार" to "news",
             "आज" to "today", "स्कोर" to "live score", "कीमत" to "price", "दाम" to "price",
             "सोना" to "gold", "सोने" to "gold", "मौसम" to "weather", "ट्रेंडिंग" to "trending"
@@ -1277,7 +1330,9 @@ class CatalogRepository {
         }
         val romanMap = listOf(
             "\\b(nai|nayi|naya|naye)\\b" to "new latest",
-            "\\b(release|relij|released|aayi|aaya|hui|huyi)\\b" to "release December 2026",
+            // Only real "release" words: "aaya", "aayi" and "hui" are everyday verbs and dragged a release
+            // date into unrelated questions. The month is today's (it was fixed to December 2026).
+            "\\b(release|relij|released)\\b" to "release ${currentMonthYear()}",
             "\\b(kisse|kiske|kiska)\\b" to "vs schedule",
             "\\b(taaza|taza|khabar|khabren)\\b" to "latest news",
             "\\b(aaj)\\b" to "today",
@@ -1443,7 +1498,7 @@ class CatalogRepository {
                 .replace(Regex("<[^>]+>"), " ")
             val clean = decodeHtmlText(stripped)
             if (clean.length < 150) continue
-            val focusIdx = listOf("december 2026", "january 2027", "schedule", "release", "match", "sri lanka", "india")
+            val focusIdx = listOf(currentMonthYear().lowercase(), nextMonthYear().lowercase(), "schedule", "release", "match", "sri lanka", "india")
                 .map { clean.indexOf(it, ignoreCase = true) }
                 .firstOrNull { it > 40 } ?: 120
             val start = (focusIdx - 120).coerceAtLeast(0)
@@ -1471,7 +1526,7 @@ class CatalogRepository {
 
         val newsDeferred = async(Dispatchers.IO) { if (howTo) emptyList() else fetchGoogleNewsRss(cleanQ, topHeadlines = isTrendingOverview) }
         val ddgDeferred = async(Dispatchers.IO) {
-            val qForDdg = if (isTrendingOverview) "latest India trending news December 2026" else cleanQ
+            val qForDdg = if (isTrendingOverview) "latest India trending news ${currentMonthYear()}" else cleanQ
             searchWebResults(if (howTo && !cleanQ.contains("recipe")) "$cleanQ recipe" else qForDdg)
         }
         val wikiDeferred = async(Dispatchers.IO) {
@@ -1523,7 +1578,12 @@ class CatalogRepository {
             .joinToString("; ") { "${it.id}=${it.title} (${it.platform.displayName}, ${it.tags.take(2).joinToString("/")})" }
         val nowStr = java.text.SimpleDateFormat("EEEE, d MMM yyyy, hh:mm a", java.util.Locale.ENGLISH).format(java.util.Date())
         val locNote = locationHint?.takeIf { it.isNotBlank() }?.let { " User's current TV city: $it." }.orEmpty()
-        val cachedWeatherNote = weatherCache.values.firstOrNull()?.second?.let { " Cached weather: $it" }.orEmpty()
+        // Only recent weather for the TV's own location: any cached answer used to be passed on as
+        // "now", even days old or for a city asked about earlier.
+        val cachedWeatherNote = weatherCache.entries
+            .filter { it.key.startsWith("_local|") && System.currentTimeMillis() - it.value.first < 60 * 60_000L }
+            .maxByOrNull { it.value.first }?.value?.second
+            ?.let { " Cached weather: $it" }.orEmpty()
 
         val searchQueryText = if (history.isNotEmpty() && isContextualFollowUp(userPrompt)) {
             val prevTopic = history.lastOrNull()?.first?.take(80).orEmpty()
@@ -1598,7 +1658,7 @@ class CatalogRepository {
         if (wantsWeb && !nativeBlocked) {
             val grounded = postGeminiPrompt(apiKey, systemText, contentsArr, temperature = 0.85, maxOutputTokens = if (howTo) 1100 else 420, useSearch = true)
             if (grounded != null && lastSearchStatus == "SEARCHED") {
-                val mentioned = if (asksWatch) allItems.filter { grounded.contains(it.title, ignoreCase = true) }.take(3) else emptyList()
+                val mentioned = if (asksWatch) allItems.filter { mentionsTitle(grounded, it.title, writtenText = true) }.take(3) else emptyList()
                 return@withContext grounded to mentioned
             }
             reply = grounded
@@ -1647,7 +1707,7 @@ class CatalogRepository {
         }
 
         val mentioned = if (asksWatch) {
-            allItems.filter { reply.contains(it.title, ignoreCase = true) }.take(3)
+            allItems.filter { mentionsTitle(reply, it.title, writtenText = true) }.take(3)
         } else {
             emptyList()
         }
@@ -1866,8 +1926,13 @@ class CatalogRepository {
                 put("parts", JSONArray().put(JSONObject().put("text", userText)))
             }
         )
-        // Background call: no one is waiting on screen, so allow a slower answer.
-        postGeminiPrompt(apiKey, systemText, contents, temperature, maxOutputTokens, readTimeoutMs = 25000, useSearch = useSearch)
+        // Background call: no one is waiting on screen, so allow a slower answer. It doesn't touch the
+        // search status the user sees. Google Search needs billed quota (free keys get 429): then ask
+        // again without it instead of returning nothing.
+        postGeminiPrompt(apiKey, systemText, contents, temperature, maxOutputTokens, readTimeoutMs = 25000,
+            useSearch = useSearch, reportStatus = false)
+            ?: if (useSearch) postGeminiPrompt(apiKey, systemText, contents, temperature, maxOutputTokens,
+                readTimeoutMs = 25000, useSearch = false, reportStatus = false) else null
     }
 
     /** Last search-grounding outcome, shown in the assistant's status line. */
@@ -1892,7 +1957,8 @@ class CatalogRepository {
         maxOutputTokens: Int,
         useThinking: Boolean = false,
         readTimeoutMs: Int? = null,
-        useSearch: Boolean = false
+        useSearch: Boolean = false,
+        reportStatus: Boolean = true
     ): String? {
         val modelList = if (useThinking) {
             listOf("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest")
@@ -1933,7 +1999,7 @@ class CatalogRepository {
                     if (useSearch) {
                         val gm = resp.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("groundingMetadata")
                         val queries = gm?.optJSONArray("webSearchQueries")?.length() ?: 0
-                        lastSearchStatus = if (queries > 0) "SEARCHED" else "NOT_NEEDED"
+                        if (reportStatus) lastSearchStatus = if (queries > 0) "SEARCHED" else "NOT_NEEDED"
                     }
                     val parts = resp.optJSONArray("candidates")
                         ?.optJSONObject(0)
@@ -1957,7 +2023,7 @@ class CatalogRepository {
                     val errText = (if (quotaIds.isNotBlank()) "quota=$quotaIds " else "") + errFull?.take(160)
                     Log.w("LiquidTV_Gemini", "Model $modelId returned HTTP $code: $errText")
                     if (useSearch) {
-                        lastSearchStatus = if (code == 429) "ERR quota/billing" else "ERR HTTP $code"
+                        if (reportStatus) lastSearchStatus = if (code == 429) "ERR quota/billing" else "ERR HTTP $code"
                         if (code == 429 || code == 403 || code == 400) {
                             // Search grounding requires billed quota; cache the block and let askGeminiRest use live Web+News search instead
                             // No cooldown (user's choice): Google Search is tried again on every question.
@@ -2026,8 +2092,12 @@ class CatalogRepository {
         if (cachedDeviceGeo == null || now - cachedGeoAtMs > 30 * 60_000L) {
             resolveDeviceLocationWithFallback(context)
         }
-        // Pre-fetch local weather in background so first voice weather query is instant
-        if (weatherCache.isEmpty()) {
+        // Pre-fetch local weather in background so first voice weather query is instant, and keep it
+        // fresh (it used to be fetched once and then never again).
+        val localWeatherFresh = weatherCache.entries.any {
+            it.key.startsWith("_local|") && System.currentTimeMillis() - it.value.first < 30 * 60_000L
+        }
+        if (!localWeatherFresh) {
             fetchLiveWeather(context, "aaj mausam kaisa hai")
         }
     }
@@ -2108,6 +2178,34 @@ class CatalogRepository {
         else -> if (hindi) "सुहावना" else "pleasant"
     }
 
+    private val weatherStopWords = setOf(
+        "aaj", "today", "todays", "abhi", "kal", "parso", "tomorrow", "tonight", "now", "right", "current", "currently",
+        "ka", "ki", "ke", "ko", "me", "mein", "mai", "main", "in", "at", "for", "of", "aur", "and",
+        "mausam", "mosam", "weather", "temperature", "temp", "forecast", "condition", "report", "update", "live", "local",
+        "kaisa", "kaisi", "kaise", "kya", "hai", "hain", "ho", "hoga", "hogi", "honge", "raha", "rahi", "rahe",
+        "rahega", "rahegi", "rahenge", "lagega", "lagegi", "padega", "padegi",
+        "barish", "baarish", "rain", "raining", "thandi", "thand", "garmi", "sardi", "dhoop", "badal", "hawa",
+        "tell", "batao", "bataiye", "bataye", "bata", "what", "whats", "how", "hows", "is", "the", "will", "be",
+        "going", "to", "it", "its", "like", "outside", "bahar", "here", "yahan", "yaha", "idhar", "mere", "mera", "meri",
+        "wahan", "waha", "vahan", "udhar", "there",
+        "pass", "paas", "near", "check", "karo", "kar", "do", "please", "chal", "chalega", "kitna", "kitni", "degree",
+        "आज", "कल", "अभी", "मौसम", "कैसा", "कैसी", "है", "होगा", "होगी", "रहेगा", "रहेगी", "का", "की", "के", "में",
+        "क्या", "बताओ", "यहाँ", "यहां", "बारिश", "ठंड", "गर्मी", "तापमान"
+    )
+
+    /**
+     * The place named in a weather question, or "" when it names none. Works on whole words, so
+     * "aaj mausam kaisa rahega" and "what's the weather like" leave nothing ("rahega" and "'s" used
+     * to be looked up as cities); "Delhi ka mausam" leaves "delhi".
+     */
+    fun weatherPlaceIn(query: String): String =
+        query.lowercase()
+            .replace(Regex("[’']s(?![\\p{L}])"), " ")
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() && it !in weatherStopWords }
+            .joinToString(" ")
+
     suspend fun fetchLiveWeather(context: Context, rawQuery: String? = null): String? = withContext(Dispatchers.IO) {
         val rawLower = rawQuery?.lowercase().orEmpty()
         val prefersHindi = rawQuery.orEmpty().any { it in '\u0900'..'\u097F' } ||
@@ -2115,10 +2213,7 @@ class CatalogRepository {
                 .matches(rawLower)
         val asksTomorrow = rawLower.contains("kal") || rawLower.contains("tomorrow")
 
-        val cleanCity = rawLower
-            .replace(Regex("\\b(aaj|today|abhi|kal|tomorrow|tonight|ka|ki|ke|me|mein|in|at|for|of|mausam|mosam|weather|temperature|temp|kaisa|kaisi|kaise|kya|hai|hain|hoga|hogi|raha|rahi|barish|rain|forecast|tell|batao|what|is|the|how|will|it|outside|bahar|here|yahan|idhar|mere|mera|pass|near|check|karo|condition|report|update|please|chal|chalega|thandi|garmi|sardi)\\b"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val cleanCity = weatherPlaceIn(rawLower)
 
         val cacheKey = "${cleanCity.ifBlank { "_local" }}|${if (prefersHindi) "hi" else "en"}|${if (asksTomorrow) "1" else "0"}"
         val nowMs = System.currentTimeMillis()
@@ -2144,7 +2239,11 @@ class CatalogRepository {
                 }
             } catch (_: Exception) {
             }
-        } else {
+        }
+        // No place named, or the leftover word is not a place: the TV's own location, never a lookup
+        // of a stray word (it used to geocode "rahega" or "'s" and answer for wherever that was).
+        if (lat == null || lon == null) {
+            place = ""
             resolveDeviceLocationWithFallback(context)?.let { (dLat, dLon, dPlace) ->
                 lat = dLat
                 lon = dLon
@@ -2201,7 +2300,7 @@ class CatalogRepository {
             }
         }
 
-        val locPath = if (cleanCity.length >= 2) URLEncoder.encode(cleanCity, "UTF-8") else ""
+        val locPath = if (place.length >= 2) URLEncoder.encode(place, "UTF-8") else ""
         val raw = fetchUrl("https://wttr.in/$locPath?format=j1") ?: return@withContext null
         try {
             val obj = JSONObject(raw)

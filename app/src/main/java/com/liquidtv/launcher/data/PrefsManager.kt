@@ -18,7 +18,9 @@ class PrefsManager(context: Context) {
 
     fun getPinnedPackages(): List<String> {
         val raw = prefs.getString(KEY_PINNED_APPS, null)
-        return if (raw.isNullOrBlank()) {
+        // Never saved → the starter set. Saved empty (the user un-pinned everything) → stays empty;
+        // a blank value used to bring all seven defaults back.
+        return if (raw == null) {
             listOf(
                 "com.netflix.ninja",
                 "in.startv.hotstar",
@@ -32,6 +34,9 @@ class PrefsManager(context: Context) {
             raw.split(",").filter { it.isNotBlank() }
         }
     }
+
+    /** True once the user changed the pins (even to none). */
+    fun hasSavedPins(): Boolean = prefs.contains(KEY_PINNED_APPS)
 
     fun togglePinnedPackage(pkg: String): Boolean {
         val list = getPinnedPackages().toMutableList()

@@ -98,20 +98,40 @@ class LiveChannelAdapter(
         return Holder(root, card, logo, initials, badge, ring, label)
     }
 
-    override fun onBindViewHolder(holder: Holder, position: Int) {
-        val ch = channels[position]
-        val ctx = holder.card.context
-        holder.label.text = ch.name
-        holder.card.contentDescription = ch.name
-        holder.initials.text = ch.name.split(' ').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }
+    /**
+     * Refreshes only the "Offline"/quality badges after a stream check: the same cards stay, so the
+     * remote's focus stays on the channel (a full refresh rebuilt every card and reloaded every logo).
+     */
+    fun refreshBadges() {
+        if (channels.isNotEmpty()) notifyItemRangeChanged(0, channels.size, PAYLOAD_BADGE)
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_BADGE }) {
+            bindBadge(holder, channels[position])
+        } else {
+            onBindViewHolder(holder, position)
+        }
+    }
+
+    private fun bindBadge(holder: Holder, ch: LiveChannel) {
         val badgeText = when {
-            ch.streamUrl in LiveTvRepository.deadUrls -> "Offline"
+            LiveTvRepository.isMarkedDead(ch.streamUrl) -> "Offline"
             ch.notAlwaysOn -> "Not 24/7"
             ch.quality.isNotBlank() -> ch.quality
             else -> ""
         }
         holder.badge.text = badgeText
         holder.badge.visibility = if (badgeText.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    override fun onBindViewHolder(holder: Holder, position: Int) {
+        val ch = channels[position]
+        val ctx = holder.card.context
+        holder.label.text = ch.name
+        holder.card.contentDescription = ch.name
+        holder.initials.text = ch.name.split(' ').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }
+        bindBadge(holder, ch)
 
         holder.logo.setImageDrawable(null)
         holder.initials.visibility = View.VISIBLE
@@ -153,6 +173,7 @@ class LiveChannelAdapter(
     ) : RecyclerView.ViewHolder(root)
 
     companion object {
+        private const val PAYLOAD_BADGE = "badge"
         const val CARD_W_DP = 166f
         const val CARD_H_DP = 84f
     }

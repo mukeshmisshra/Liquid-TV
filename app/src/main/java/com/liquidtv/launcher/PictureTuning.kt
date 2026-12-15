@@ -28,7 +28,8 @@ object PictureTuning {
     const val ENERGY = 11
     /**
      * Music = the TV's "User" slot (picture_mode 0). The TV has no free hardware mode, so LiquidTV
-     * turns User into a tuned Music mode. "Tuning: Original" on it leaves User's own values alone.
+     * turns User into a tuned Music mode. User's own values (TV menu, tvpicture recipes) are saved
+     * before the tuning overwrites them; "Tuning: Original" gives them back and leaves User alone.
      */
     const val MUSIC = 0
 
@@ -176,8 +177,56 @@ object PictureTuning {
 
     fun usesOriginal(c: Context, mode: Int) = prefs(c).getBoolean("orig_$mode", false)
 
-    fun setUsesOriginal(c: Context, mode: Int, original: Boolean) {
-        prefs(c).edit().putBoolean("orig_$mode", original).apply()
+    /**
+     * [restoreUserValues]: for Music, switching to Original also puts back the User values saved before
+     * the Music tuning overwrote them (on the next [applyFor]). tvpicture passes false: it writes its
+     * own recipe right after.
+     */
+    fun setUsesOriginal(c: Context, mode: Int, original: Boolean, restoreUserValues: Boolean = true) {
+        val e = prefs(c).edit().putBoolean("orig_$mode", original)
+        if (mode == MUSIC) e.putBoolean(K_USER_RESTORE_PENDING, original && restoreUserValues)
+        e.apply()
+    }
+
+    private const val K_USER_BACKUP = "user_mode_backup"
+    private const val K_USER_RESTORE_PENDING = "user_mode_restore_pending"
+
+    /** Per-mode picture keys the Music tuning writes into the User slot (TV-wide keys excluded). */
+    private val MUSIC_PICTURE_KEYS: Set<String> get() = TUNED[MUSIC].orEmpty().keys + CALIBRATED[MUSIC].orEmpty().keys
+
+    /**
+     * Before the Music tuning overwrites User values that are not LiquidTV's own (day or night), save
+     * them: they were the user's settings, and were lost without a copy.
+     */
+    private fun backupUserValues(c: Context) {
+        val cr = c.contentResolver
+        val live = MUSIC_PICTURE_KEYS.mapNotNull { k ->
+            val v = try { Settings.Global.getInt(cr, k, Int.MIN_VALUE) } catch (_: Exception) { Int.MIN_VALUE }
+            if (v == Int.MIN_VALUE) null else k to v
+        }.toMap()
+        val day = expected(c, MUSIC, night = false)
+        val night = expected(c, MUSIC, night = true)
+        if (live.none { (k, v) -> v != day[k] && v != night[k] }) return
+        prefs(c).edit().putString(K_USER_BACKUP, org.json.JSONObject(live as Map<*, *>).toString()).apply()
+        android.util.Log.i("LiquidTV_Picture", "Saved User mode values before the Music tuning: $live")
+    }
+
+    /** Once, after Music was switched to Original: put the saved User values back. */
+    private fun restoreUserValues(c: Context) {
+        val p = prefs(c)
+        if (!p.getBoolean(K_USER_RESTORE_PENDING, false)) return
+        p.edit().putBoolean(K_USER_RESTORE_PENDING, false).apply()
+        val saved = p.getString(K_USER_BACKUP, null) ?: return
+        try {
+            val o = org.json.JSONObject(saved)
+            val cr = c.contentResolver
+            for (k in MUSIC_PICTURE_KEYS) {
+                if (!o.has(k)) continue
+                val v = o.getInt(k)
+                if (Settings.Global.getInt(cr, k, Int.MIN_VALUE) != v) Settings.Global.putInt(cr, k, v)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     fun currentMode(c: Context): Int = try {
@@ -190,10 +239,9 @@ object PictureTuning {
     @Volatile var lastModeChangeMs = 0L
 
     /** The values [mode] should have right now (tuning + night rules), TV-wide keys included. */
-    private fun expected(c: Context, mode: Int): Map<String, Int> {
+    private fun expected(c: Context, mode: Int, night: Boolean = isNight()): Map<String, Int> {
         val original = usesOriginal(c, mode)
         val base = (if (original) ORIGINAL else TUNED)[mode]
-        val night = isNight()
         val out = linkedMapOf<String, Int>()
         if (base != null) {
             val tuned = if (original) base + FACTORY_CAL else base + (CALIBRATED[mode] ?: emptyMap())
@@ -236,6 +284,9 @@ object PictureTuning {
         // The picture mode may have changed again while we waited: never write into the wrong mode.
         if (currentMode(c) != mode) return
         val cr = c.contentResolver
+        if (mode == MUSIC) {
+            if (usesOriginal(c, MUSIC)) restoreUserValues(c) else backupUserValues(c)
+        }
         expected(c, mode).forEach { (k, v) ->
             try {
                 if (Settings.Global.getInt(cr, k, Int.MIN_VALUE) != v) Settings.Global.putInt(cr, k, v)

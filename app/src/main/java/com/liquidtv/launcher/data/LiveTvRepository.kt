@@ -90,14 +90,14 @@ object LiveTvRepository {
         val stale = forceRefresh || !indiaFile.exists() || !hindiFile.exists() || !sportsFile.exists() ||
             System.currentTimeMillis() - indiaFile.lastModified() > REFRESH_MS
         if (stale) coroutineScope {
-            val a = async { download(INDIA_URL)?.let { indiaFile.writeText(it) } }
-            val b = async { download(HINDI_URL)?.let { hindiFile.writeText(it) } }
-            val c = async { download(SPORTS_URL)?.let { sportsFile.writeText(it) } }
+            val a = async { refreshFile(INDIA_URL, indiaFile) }
+            val b = async { refreshFile(HINDI_URL, hindiFile) }
+            val c = async { refreshFile(SPORTS_URL, sportsFile) }
             a.await(); b.await(); c.await()
         }
-        val india = indiaFile.takeIf { it.exists() }?.readText()?.let { parse(it) }.orEmpty()
-        val hindi = hindiFile.takeIf { it.exists() }?.readText()?.let { parse(it) }.orEmpty()
-        val sports = sportsFile.takeIf { it.exists() }?.readText()?.let { parse(it) }.orEmpty()
+        val india = readList(indiaFile)
+        val hindi = readList(hindiFile)
+        val sports = readList(sportsFile)
         val hindiUrls = hindi.map { it.streamUrl }.toHashSet()
         val indiaUrls = india.map { it.streamUrl }.toHashSet()
         val knownUrls = indiaUrls + hindiUrls
@@ -110,6 +110,33 @@ object LiveTvRepository {
         channels = merged
         merged
     }
+
+    /**
+     * Downloads [url] into [file] through a temp file: a full disk or a cut-off write used to throw
+     * out of [load] (crashing the launcher) or leave half a list behind. On failure the old file stays.
+     */
+    private fun refreshFile(url: String, file: File) {
+        val text = download(url) ?: return
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        try {
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                file.writeText(text)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            Log.w(TAG, "Could not save ${file.name}: ${e.message}")
+        }
+    }
+
+    private fun readList(file: File): List<LiveChannel> =
+        try {
+            if (file.exists()) parse(file.readText()) else emptyList()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not read ${file.name}: ${e.message}")
+            emptyList()
+        }
 
     /**
      * Finds a channel in a spoken command, e.g. "aaj tak lagao" or "आज तक चलाओ" → Aaj Tak.
@@ -178,8 +205,20 @@ object LiveTvRepository {
 
     fun trimMemory() = logoCache.evictAll()
 
-    /** Streams found dead this session (the Live TV grid marks them "Offline"). */
-    val deadUrls: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+    /**
+     * Streams found dead recently, with when (the Live TV grid marks them "Offline"). Forgotten after
+     * [DEAD_TTL_MS]: a stream that was down for a minute, or every stream while Wi-Fi dropped, used to
+     * stay "Offline" and be skipped until the launcher restarted.
+     */
+    private val deadSince = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val DEAD_TTL_MS = 15 * 60_000L
+
+    fun isMarkedDead(url: String): Boolean {
+        val since = deadSince[url] ?: return false
+        if (System.currentTimeMillis() - since < DEAD_TTL_MS) return true
+        deadSince.remove(url, since)
+        return false
+    }
 
     /**
      * The channel itself, else another stream of the same channel (e.g. its HD feed), whichever
@@ -191,9 +230,13 @@ object LiveTvRepository {
         val others = channels.filter { it !== ch && it.streamUrl != ch.streamUrl && sameChannelKey(it.name) == key }
             .sortedByDescending { qualityRank(it.quality) }
         for (c in listOf(ch) + others) {
-            if (c.streamUrl in deadUrls) continue
-            if (isReachable(c.streamUrl)) return@withContext c
-            deadUrls.add(c.streamUrl)
+            // The channel the user picked is always checked again; known-dead alternatives are skipped.
+            if (c !== ch && isMarkedDead(c.streamUrl)) continue
+            if (isReachable(c.streamUrl)) {
+                deadSince.remove(c.streamUrl)
+                return@withContext c
+            }
+            deadSince[c.streamUrl] = System.currentTimeMillis()
             Log.i(TAG, "Offline: ${c.name} ${c.streamUrl}")
         }
         null

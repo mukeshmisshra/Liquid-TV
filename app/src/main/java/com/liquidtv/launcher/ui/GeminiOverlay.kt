@@ -54,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -331,6 +332,8 @@ class GeminiOverlay(
 
     private fun triggerFollowUpMic() {
         mainHandler.removeCallbacks(followUpWatchdog)
+        // Already listening (the user pressed the mic again): restarting would throw away what they say.
+        if (isListeningActive) return
         val micOk = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
@@ -499,7 +502,9 @@ class GeminiOverlay(
             textSize = 12.5f
             setTextColor(GeminiColors.ON_SURFACE_VARIANT)
             gravity = Gravity.CENTER
-            maxLines = 24
+            // No small line cap: the box below scrolls, and recipes/how-tos run past 24 lines
+            // (their last steps were cut off and could not be scrolled to).
+            maxLines = 400
             setLineSpacing(2f, 1.15f)
         }
         answerScroll = object : android.widget.ScrollView(context) {
@@ -657,7 +662,7 @@ class GeminiOverlay(
             clipToPadding = false
         }
         val samples = listOf(
-            "✦ Listen Again" to { startListening(true) },
+            "✦ Listen Again" to { listenAgainFromUser() },
             "🔥 Picks" to { handleCommand("best sci-fi thriller") },
             "🎙 Voice" to {
                 dismiss(stopTts = false)
@@ -753,8 +758,17 @@ class GeminiOverlay(
             handleCommand(text)
         } else {
             firstChip?.requestFocus()
-            startListening(true)
+            listenAgainFromUser()
         }
+    }
+
+    /**
+     * The user wants to talk again (Listen Again, an empty Ask, the mic key): drop the answer that is
+     * still being worked on, or it is spoken into the open mic and heard as the next question.
+     */
+    private fun listenAgainFromUser(hasMicPermission: Boolean = true) {
+        activeJob?.cancel()
+        startListening(hasMicPermission)
     }
 
     fun openAndListen(hasMicPermission: Boolean) {
@@ -776,7 +790,7 @@ class GeminiOverlay(
         scope.launch { catalog.prewarmNetworkAndLocation(context) }
         micRetryCount = 0
         followUpSilenceRetries = 0
-        startListening(hasMicPermission)
+        listenAgainFromUser(hasMicPermission)
     }
 
     fun openWithQuery(query: String) {
@@ -891,7 +905,7 @@ class GeminiOverlay(
                             val heardPartial = lastPartialSpeech
                             lastPartialSpeech = ""
                             if (error == SpeechRecognizer.ERROR_NO_MATCH && heardPartial.isNotBlank() && visibility == View.VISIBLE) {
-                                Log.i("LiquidTV_Voice", "No final match; using partial '$heardPartial'")
+                                logVoice("No final match; using partial '$heardPartial'", "No final match; using the partial (${heardPartial.length} chars)")
                                 handleCommand(heardPartial)
                                 return
                             }
@@ -923,7 +937,10 @@ class GeminiOverlay(
                             // Google's on-device recognizer sometimes ends with an empty final result
                             // even though partial results already held the words: use those.
                             val spoken = finalText?.takeIf { it.isNotBlank() } ?: lastPartialSpeech
-                            Log.i("LiquidTV_Voice", "Result final='${finalText.orEmpty()}' partial='$lastPartialSpeech'")
+                            logVoice(
+                                "Result final='${finalText.orEmpty()}' partial='$lastPartialSpeech'",
+                                "Result final=${finalText?.length ?: 0} chars, partial=${lastPartialSpeech.length} chars"
+                            )
                             lastPartialSpeech = ""
                             if (!spoken.isNullOrBlank()) {
                                 handleCommand(spoken)
@@ -995,6 +1012,9 @@ class GeminiOverlay(
         speechRecognizer = null
         val wasActive = srActive
         srActive = false
+        // A cancelled recognizer sends no more callbacks; without this the follow-up mic would think
+        // it is still listening and never open again.
+        isListeningActive = false
         try {
             if (wasActive) {
                 sr.cancel()
@@ -1026,6 +1046,65 @@ class GeminiOverlay(
         }
     }
 
+    /**
+     * What the user said stays out of the log (anyone with adb or a bug report could read it). For
+     * debugging, `adb shell setprop log.tag.LiquidTV_Voice DEBUG` logs the words again.
+     */
+    private fun logVoice(withWords: String, withoutWords: String) {
+        if (Log.isLoggable("LiquidTV_Voice", Log.DEBUG)) Log.d("LiquidTV_Voice", withWords)
+        else Log.i("LiquidTV_Voice", withoutWords)
+    }
+
+    private val wordRegexCache = HashMap<String, Regex>()
+
+    private fun wordRegex(w: String): Regex = wordRegexCache.getOrPut(w) {
+        Regex("(?<![\\p{L}\\p{M}\\p{N}])${Regex.escape(w)}(?![\\p{L}\\p{M}\\p{N}])")
+    }
+
+    /** True if one of [words] is in [q] as a whole word or phrase: "ram" is not in "drama", "on" is not in "song". */
+    private fun hasWord(q: String, vararg words: String): Boolean = words.any { wordRegex(it).containsMatchIn(q) }
+
+    private fun lastWordIndex(s: String, w: String): Int = wordRegex(w).findAll(s).lastOrNull()?.range?.first ?: -1
+
+    private val volComplaintDown = listOf(
+        "too loud", "very loud", "bahut tez", "zyada tez", "jyada tez", "zyada hai", "jyada hai", "tez hai", "loud hai",
+        "ज़्यादा है", "ज्यादा है", "तेज़ है", "तेज है"
+    )
+    private val volComplaintUp = listOf(
+        "too low", "too quiet", "too soft", "kam hai", "dhimi hai", "dhima hai", "dheemi hai", "कम है", "धीमी है"
+    )
+    private val volUpWords = listOf(
+        "up", "badha", "badhao", "badhaa", "badhado", "zyada", "jyada", "tez", "increase", "high", "higher", "loud",
+        "louder", "raise", "बढ़ा", "बढ़ाओ", "ज़्यादा", "ज्यादा", "तेज़", "तेज"
+    )
+    private val volDownWords = listOf(
+        "down", "kam", "slow", "dhima", "dhimi", "dheema", "dheemi", "decrease", "low", "lower", "reduce", "quieter",
+        "softer", "ghatao", "ghata", "कम", "धीमा", "धीमी", "घटाओ", "घटा"
+    )
+
+    /**
+     * +1 volume up, -1 down, 0 no direction. The last direction mentioned wins, and a complaint counts as its
+     * fix: "awaaz zyada hai, kam karo" and "volume too loud, lower it" are down, "volume kam hai, badha do" is up.
+     */
+    private fun volumeDirection(q: String): Int {
+        var s = " $q "
+        for (p in volComplaintDown) s = s.replace(p, " ↓ ")
+        for (p in volComplaintUp) s = s.replace(p, " ↑ ")
+        var bestAt = -1
+        var dir = 0
+        fun consider(at: Int, d: Int) {
+            if (at > bestAt) {
+                bestAt = at
+                dir = d
+            }
+        }
+        consider(s.lastIndexOf('↓'), -1)
+        consider(s.lastIndexOf('↑'), 1)
+        for (w in volUpWords) consider(lastWordIndex(s, w), 1)
+        for (w in volDownWords) consider(lastWordIndex(s, w), -1)
+        return dir
+    }
+
     fun handleCommand(rawText: String) {
         releaseRecognizer()
         val q = rawText.lowercase().trim()
@@ -1039,29 +1118,36 @@ class GeminiOverlay(
         activeJob?.cancel()
         orbView.setOrbState(GeminiSparkleView.State.THINKING)
 
-        // 1. Hardware Volume / Mute / Unmute
+        // 1. Hardware Volume / Mute / Unmute. Whole words only ("on" is not "song", "sound" is not
+        // "soundtrack"), and the last direction word wins: "awaaz zyada hai, kam karo" turns it down.
+        val volumeTalk = hasWord(q, "volume", "awaaz", "awaz", "aawaz", "sound", "audio", "आवाज़", "आवाज") &&
+            !hasWord(q, "how", "what", "which", "why", "kaise", "kaunsa", "kaunsi", "best")
+        val muteWord = hasWord(q, "mute", "म्यूट")
+        val unmuteWord = hasWord(q, "unmute", "अनम्यूट")
+        val volumeDir = if (volumeTalk && !muteWord && !unmuteWord) volumeDirection(q) else 0
         when {
-            (q.contains("volume") || q.contains("awaaz") || q.contains("awaz") || q.contains("sound")) &&
-                (q.contains("up") || q.contains("badha") || q.contains("zyada") || q.contains("tez") || q.contains("increase") || q.contains("high") || q.contains("loud")) -> {
+            volumeDir > 0 -> {
                 speakOut("Turning volume up")
                 dismiss(stopTts = false)
                 onNavigateAction("VOL_UP")
                 return
             }
-            (q.contains("volume") || q.contains("awaaz") || q.contains("awaz") || q.contains("sound")) &&
-                (q.contains("down") || q.contains("kam") || q.contains("slow") || q.contains("dhim") || q.contains("decrease") || q.contains("low")) -> {
+            volumeDir < 0 -> {
                 speakOut("Turning volume down")
                 dismiss(stopTts = false)
                 onNavigateAction("VOL_DOWN")
                 return
             }
-            q.contains("unmute") || ((q.contains("awaaz") || q.contains("sound") || q.contains("mute")) && (q.contains("chalu") || q.contains("on"))) -> {
+            unmuteWord || (volumeTalk && !muteWord && hasWord(q, "chalu", "on", "wapas", "चालू", "वापस")) -> {
                 dismiss(stopTts = false)
                 onNavigateAction("UNMUTE")
                 speakOut("Audio unmuted")
                 return
             }
-            q == "mute" || q.contains("mute tv") || q.contains("mute audio") || ((q.contains("awaaz") || q.contains("sound")) && (q.contains("band") || q.contains("off") || q.contains("quiet"))) -> {
+            // "mute the sound on TV" is mute (it used to unmute); "how to mute a chat" is a question.
+            (muteWord && (volumeTalk || hasWord(q, "tv", "टीवी") || q.split(Regex("\\s+")).size <= 3) &&
+                !hasWord(q, "how", "what", "why", "kaise", "someone", "chat", "group", "instagram", "whatsapp")) ||
+                (volumeTalk && hasWord(q, "band", "off", "quiet", "chup", "बंद")) -> {
                 dismiss(stopTts = true)
                 onNavigateAction("MUTE")
                 return
@@ -1095,8 +1181,14 @@ class GeminiOverlay(
                 q.contains("bacha") || q.contains("free")) &&
             !q.contains("fact") && !q.contains("planet") && !q.contains("baare") &&
             !q.contains("universe") && !q.contains("star") && !q.contains("galaxy")
-        if ((q.contains("storage") || q.contains("ram") || q.contains("memory") || asksTvSpace) &&
-            !q.contains("boost") && !q.contains("clean") && !q.contains("setting")) {
+        // RAM only as a word asked about ("ram kitni free hai"), never "drama", "Ramayan" or "Ram Setu
+        // chalao". Doing something ("free RAM karo", "storage kholo") goes on to boost / Settings.
+        val asksRam = hasWord(q, "ram", "रैम") && (q == "ram" || hasWord(q, "kitni", "kitna", "free", "khali",
+            "bachi", "bacha", "available", "left", "status", "usage", "used", "tv", "gb", "mb", "check", "how much"))
+        val wantsRamOrStorageAction = q.contains("boost") || q.contains("clean") || q.contains("setting") ||
+            q.contains("free ram") || q.contains("ram free") || q.contains("clear ram") || q.contains("ram khali kar") ||
+            hasWord(q, "kholo", "khol", "open", "show", "dikhao")
+        if ((hasWord(q, "storage", "memory", "स्टोरेज", "मेमोरी") || asksRam || asksTvSpace) && !wantsRamOrStorageAction) {
             val statusReply = onSystemStateQuery()
             recordConversationTurn(rawText, statusReply)
             playChime(ToneGenerator.TONE_PROP_ACK)
@@ -1136,8 +1228,9 @@ class GeminiOverlay(
             q.contains("barish") || q.contains("forecast") || q.contains("thandi") || q.contains("garmi") || q.contains("sardi")) {
             statusLabel.text = "CHECKING LIVE WEATHER..."
             activeJob = scope.launch {
-                val explicitCity = q.replace(Regex("""\b(aaj|today|abhi|kal|tomorrow|mausam|mosam|weather|temperature|barish|forecast|thandi|garmi|sardi|kaisa|kaisi|kya|hai|hoga|hogi|me|mein|in|ka|ki|ke|aur|batao)\b"""), " ")
-                    .replace(Regex("\\s+"), " ").trim()
+                // Same cleaning as the weather lookup: "mausam kaisa rahega" or "what's the weather"
+                // name no place, so they get the TV's own location.
+                val explicitCity = catalog.weatherPlaceIn(q)
                 val weatherQuery = if (explicitCity.length >= 2) {
                     lastWeatherCity = explicitCity
                     rawText
@@ -1179,7 +1272,9 @@ class GeminiOverlay(
                 statusLabel.text = "✦ JARVIS & FRIDAY COLLABORATING..."
                 activeJob = scope.launch {
                     val report = runner.invoke()
-                    if (visibility != View.VISIBLE) return@launch
+                    // Cancelled by a newer question: the agent swallowed the cancellation and returned
+                    // normally, so don't announce a run that was aborted over the new answer.
+                    if (!isActive || visibility != View.VISIBLE) return@launch
                     playChime(ToneGenerator.TONE_PROP_ACK)
                     orbView.setOrbState(GeminiSparkleView.State.STANDBY)
                     statusLabel.text = "✦ JARVIS & FRIDAY COMPLETE"
@@ -1201,6 +1296,16 @@ class GeminiOverlay(
             q.contains("chal raha") || q.contains("चल रहा") || q.contains("नई") || q.contains("नयी") ||
             q.contains("ताज़ा") || q.contains("लेटेस्ट") || q.contains("latest") || q.contains("batao") || q.contains("बताओ")
 
+        // Titles, songs and questions are not launcher commands: "Game of Thrones theme song",
+        // "sleep music", "Ocean's Eleven chalao", "what is a theme park?".
+        // Spoken questions never end in "?", so English question words count too ("what language do
+        // they speak in Brazil" opened Language settings).
+        val mediaOrQuestion = looksWebOrQuestion || hasWord(q, "song", "songs", "music", "gaana", "gana", "bhajan",
+            "movie", "film", "series", "episode", "trailer", "play", "chalao", "bajao", "about", "baare",
+            "what", "whats", "how", "which", "who", "whose", "when", "where", "why")
+        val sleepIsMedia = hasWord(q, "music", "song", "songs", "sounds", "story", "stories", "meditation", "podcast",
+            "video", "gaana", "gana", "bhajan", "lori", "movie", "film", "play", "bajao", "chalao")
+
         // 5. Theme, Sleep Timer, Clock, Launcher Tabs
         when {
             q.contains("next wallpaper") || q.contains("change wallpaper") || q.contains("wallpaper change") ||
@@ -1210,20 +1315,22 @@ class GeminiOverlay(
                 onNavigateAction("NEXT_WALLPAPER")
                 return
             }
-            q.contains("google ambient") || q.contains("google backdrop") || q.contains("ambient mode") ||
-                q.contains("screensaver") || q.contains("स्क्रीनसेवर") -> {
+            !mediaOrQuestion && (q.contains("google ambient") || q.contains("google backdrop") || q.contains("ambient mode") ||
+                q.contains("screensaver") || q.contains("स्क्रीनसेवर")) -> {
                 speakOut("Starting Google TV Ambient Wallpaper")
                 dismiss(stopTts = false)
                 onNavigateAction("GOOGLE_AMBIENT")
                 return
             }
-            q.contains("wallpaper") || q.contains("वॉलपेपर") -> {
+            !mediaOrQuestion && (q.contains("wallpaper") || q.contains("वॉलपेपर")) -> {
                 speakOut("Applying Google TV Wallpapers on your screen")
                 dismiss(stopTts = false)
                 onNavigateAction("THEME_GOOGLE")
                 return
             }
-            q.contains("midnight") || q.contains("ocean") -> {
+            // Only with "theme": "play Ocean's Eleven", "Midnight Mass" or "how deep is the ocean?"
+            // used to switch the theme and restart the launcher.
+            q.contains("midnight ocean") || ((hasWord(q, "midnight", "ocean")) && (q.contains("theme") || q.contains("थीम"))) -> {
                 speakOut("Switching to Midnight Ocean theme")
                 dismiss(stopTts = false)
                 onNavigateAction("THEME_OCEAN")
@@ -1247,7 +1354,7 @@ class GeminiOverlay(
                 onNavigateAction("THEME_LIGHT")
                 return
             }
-            q.contains("theme") -> {
+            q.contains("theme") && !mediaOrQuestion -> {
                 speakOut("Opening Theme options")
                 dismiss(stopTts = false)
                 onNavigateAction("THEME_CHOOSER")
@@ -1259,25 +1366,25 @@ class GeminiOverlay(
                 onNavigateAction("SLEEP_CANCEL")
                 return
             }
-            (q.contains("sleep") || q.contains("timer")) && q.contains("15") -> {
+            !sleepIsMedia && (q.contains("sleep") || q.contains("timer")) && q.contains("15") -> {
                 speakOut("Sleep timer set for 15 minutes")
                 dismiss(stopTts = false)
                 onNavigateAction("SLEEP_15")
                 return
             }
-            (q.contains("sleep") || q.contains("timer")) && q.contains("30") -> {
+            !sleepIsMedia && (q.contains("sleep") || q.contains("timer")) && q.contains("30") -> {
                 speakOut("Sleep timer set for 30 minutes")
                 dismiss(stopTts = false)
                 onNavigateAction("SLEEP_30")
                 return
             }
-            (q.contains("sleep") || q.contains("timer")) && q.contains("60") -> {
+            !sleepIsMedia && (q.contains("sleep") || q.contains("timer")) && q.contains("60") -> {
                 speakOut("Sleep timer set for 60 minutes")
                 dismiss(stopTts = false)
                 onNavigateAction("SLEEP_60")
                 return
             }
-            q.contains("sleep") || q.contains("timer") -> {
+            !sleepIsMedia && (q.contains("sleep") || q.contains("timer")) -> {
                 speakOut("Opening Clock and Sleep Timer")
                 dismiss(stopTts = false)
                 onNavigateAction("SLEEP_SHEET")
@@ -1328,7 +1435,9 @@ class GeminiOverlay(
                 onNavigateAction("FOR_YOU")
                 return
             }
-            q.contains("24p") || q.contains("cinema mode") || q.contains("smooth motion") || q.contains("picture mode") -> {
+            // "picture mode" opens the Picture Mode popup below; it used to land here and rewrite
+            // the TV's motion/noise/sharpness values instead.
+            q.contains("24p") || q.contains("cinema mode") || q.contains("smooth motion") -> {
                 speakOut("Switching TV motion mode")
                 dismiss(stopTts = false)
                 onNavigateAction("CINEMA")
@@ -1363,7 +1472,8 @@ class GeminiOverlay(
             }
             q.contains("voice picker") || q.contains("change voice") || q.contains("voice change") ||
                 q.contains("gemini voice") || q.contains("hindi voice") || q.contains("indian voice") ||
-                q.contains("female voice") || q.contains("awaz") || q.contains("aawaz") -> {
+                q.contains("female voice") ||
+                (hasWord(q, "awaz", "aawaz", "awaaz", "आवाज़", "आवाज") && hasWord(q, "badlo", "badal", "change", "dusri", "doosri")) -> {
                 speakOut("Opening Gemini Voice Picker")
                 dismiss(stopTts = false)
                 onNavigateAction("VOICE_PICKER")
@@ -1432,7 +1542,10 @@ class GeminiOverlay(
         }
 
         // 6. Deep Android TV System Settings Integration (Display, Sound, Wi-Fi, Bluetooth, Storage, Apps, Developer, About, etc.)
-        resolveSettingsAction(q)?.let { (actionKey, spokenName) ->
+        // Titles and questions only open Settings when they ask for it: "play The Social Network" or
+        // "what language do they speak in Brazil?" are not settings requests.
+        val wantsSettingsScreen = q.contains("setting") || hasWord(q, "kholo", "khol", "open", "options")
+        if (!mediaOrQuestion || wantsSettingsScreen) resolveSettingsAction(q)?.let { (actionKey, spokenName) ->
             speakOut("Opening $spokenName")
             dismiss(stopTts = false)
             onNavigateAction(actionKey)
@@ -2191,6 +2304,10 @@ class GeminiOverlay(
     }
 
     fun release() {
+        // Stop the orb's per-frame callback and any pending mic retry/watchdog, or they keep the
+        // destroyed activity alive (and a retry could open a recognizer that is never destroyed).
+        orbView.stopAnimation()
+        mainHandler.removeCallbacksAndMessages(null)
         releaseRecognizer()
         activeJob?.cancel()
         scope.cancel()
