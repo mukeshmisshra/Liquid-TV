@@ -23,10 +23,15 @@ data class LiveChannel(
     /** e.g. "720p", or "" when the playlist doesn't say. */
     val quality: String,
     /** The playlist marks it "[Not 24/7]": it may be off air at times. */
-    val notAlwaysOn: Boolean
+    val notAlwaysOn: Boolean,
+    /** From the worldwide sports list, not an Indian channel: shown under Sports only. */
+    val worldSports: Boolean = false
 )
 
-/** The Live TV tab's filters. Sports and All India show every Indian channel; the rest are Hindi only. */
+/**
+ * The Live TV tab's filters. Sports shows sports channels from every country; All India every
+ * Indian channel; the rest Hindi channels only.
+ */
 enum class LiveFilter(val label: String) {
     HINDI("Hindi"),
     NEWS("News"),
@@ -40,9 +45,9 @@ enum class LiveFilter(val label: String) {
 
     fun matches(c: LiveChannel): Boolean {
         val g = c.group.lowercase()
-        if (this == ALL_INDIA) return true
-        // Only a handful of Indian sports channels exist, so Sports isn't limited to Hindi.
         if (this == SPORTS) return "sports" in g
+        if (c.worldSports) return false
+        if (this == ALL_INDIA) return true
         if (!c.isHindi) return false
         return when (this) {
             HINDI -> true
@@ -66,6 +71,7 @@ object LiveTvRepository {
     private const val TAG = "LiquidTV_Live"
     private const val INDIA_URL = "https://iptv-org.github.io/iptv/countries/in.m3u"
     private const val HINDI_URL = "https://iptv-org.github.io/iptv/languages/hin.m3u"
+    private const val SPORTS_URL = "https://iptv-org.github.io/iptv/categories/sports.m3u"
     private const val REFRESH_MS = 24 * 60 * 60 * 1000L
 
     @Volatile var channels: List<LiveChannel> = emptyList()
@@ -80,21 +86,27 @@ object LiveTvRepository {
         val dir = File(context.filesDir, "livetv").apply { mkdirs() }
         val indiaFile = File(dir, "in.m3u")
         val hindiFile = File(dir, "hin.m3u")
-        val stale = forceRefresh || !indiaFile.exists() || !hindiFile.exists() ||
+        val sportsFile = File(dir, "sports.m3u")
+        val stale = forceRefresh || !indiaFile.exists() || !hindiFile.exists() || !sportsFile.exists() ||
             System.currentTimeMillis() - indiaFile.lastModified() > REFRESH_MS
         if (stale) coroutineScope {
             val a = async { download(INDIA_URL)?.let { indiaFile.writeText(it) } }
             val b = async { download(HINDI_URL)?.let { hindiFile.writeText(it) } }
-            a.await(); b.await()
+            val c = async { download(SPORTS_URL)?.let { sportsFile.writeText(it) } }
+            a.await(); b.await(); c.await()
         }
         val india = indiaFile.takeIf { it.exists() }?.readText()?.let { parse(it) }.orEmpty()
         val hindi = hindiFile.takeIf { it.exists() }?.readText()?.let { parse(it) }.orEmpty()
+        val sports = sportsFile.takeIf { it.exists() }?.readText()?.let { parse(it) }.orEmpty()
         val hindiUrls = hindi.map { it.streamUrl }.toHashSet()
         val indiaUrls = india.map { it.streamUrl }.toHashSet()
-        // India's list, with Hindi ones flagged, plus Hindi channels from elsewhere.
+        val knownUrls = indiaUrls + hindiUrls
+        // India's list, with Hindi ones flagged, plus Hindi channels from elsewhere, then the
+        // world's sports channels (Indian ones first, as they come first in the list).
         val merged = india.map { it.copy(isHindi = it.streamUrl in hindiUrls) } +
-            hindi.filter { it.streamUrl !in indiaUrls }.map { it.copy(isHindi = true) }
-        Log.i(TAG, "Loaded ${merged.size} channels (${merged.count { it.isHindi }} Hindi), refreshed=$stale")
+            hindi.filter { it.streamUrl !in indiaUrls }.map { it.copy(isHindi = true) } +
+            sports.filter { it.streamUrl !in knownUrls }.map { it.copy(worldSports = true, group = "Sports;" + it.group) }
+        Log.i(TAG, "Loaded ${merged.size} channels (${merged.count { it.isHindi }} Hindi, ${merged.count { it.worldSports }} world sports), refreshed=$stale")
         channels = merged
         merged
     }
