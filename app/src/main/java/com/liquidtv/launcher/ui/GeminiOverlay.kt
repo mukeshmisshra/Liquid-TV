@@ -1440,7 +1440,9 @@ class GeminiOverlay(
         }
 
         // 7. HDMI / Live TV Inputs
-        if (!looksWebOrQuestion && (q.contains("hdmi") || q.contains("input") || q.contains("live tv") || q == "tv" || q.contains("set top"))) {
+        if (!looksWebOrQuestion && !com.liquidtv.launcher.data.LiveTvRepository.isOpenLiveTabCommand(rawText) &&
+            (q.contains("hdmi") || q.contains("input") || q.contains("live tv") || q == "tv" || q.contains("set top"))
+        ) {
             speakOut("Opening TV Inputs")
             dismiss(stopTts = false)
             onNavigateAction("INPUTS")

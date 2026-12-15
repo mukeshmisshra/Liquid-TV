@@ -154,6 +154,7 @@ class MainActivity : android.app.Activity() {
     private lateinit var liveHintLabel: TextView
     private var liveLoadJob: Job? = null
     private var livePlayJob: Job? = null
+    private var liveLoading = false
 
     // Hero & Trending Spotlight widgets
     private lateinit var heroStage: SpotlightStage
@@ -1891,8 +1892,15 @@ class MainActivity : android.app.Activity() {
         if (liveLoadJob?.isActive == true) return
         liveStatusLabel.text = "Loading channels…"
         liveStatusLabel.visibility = View.VISIBLE
+        liveLoading = true
         liveLoadJob = scope.launch {
-            LiveTvRepository.load(this@MainActivity, forceRefresh)
+            try {
+                LiveTvRepository.load(this@MainActivity, forceRefresh)
+            } finally {
+                // Cleared before the grid refreshes: inside this job liveLoadJob is still
+                // active, which kept "Loading channels…" up for good when the load failed.
+                liveLoading = false
+            }
             selectLiveFilter(activeLiveFilter, animated = false)
         }
     }
@@ -1908,7 +1916,7 @@ class MainActivity : android.app.Activity() {
         if (::liveStatusLabel.isInitialized) {
             liveStatusLabel.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
             liveStatusLabel.text = when {
-                liveLoadJob?.isActive == true && all.isEmpty() -> "Loading channels…"
+                liveLoading && all.isEmpty() -> "Loading channels…"
                 all.isEmpty() -> "Couldn't load channels. Check the internet, then press OK on a filter to try again."
                 else -> "No channels here"
             }

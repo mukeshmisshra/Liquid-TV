@@ -125,7 +125,13 @@ object LiveTvRepository {
         val wanted = q.replace(Regex("\\s+"), " ").trim()
         if (wanted.length < 2) return null
         val list = channels
-        fun key(c: LiveChannel) = normalize(c.name).removeSuffix(" hd").trim()
+        // Filler words ("tv", "live"…) are taken out of the command, so take them out of channel
+        // names too: "India TV lagao" → "india", and India TV's key is also "india".
+        fun key(c: LiveChannel): String {
+            val n = normalize(c.name).removeSuffix(" hd").removeSuffix(" sd").trim()
+            val core = (" $n ").let { var t = it; for (w in FILLER_WORDS) t = t.replace(" $w ", " "); t }.trim()
+            return core.ifBlank { n }
+        }
         val exact = list.filter { key(it) == wanted || normalize(it.name) == wanted }
         val pool = exact.ifEmpty {
             // "aaj tak news hd" still finds Aaj Tak, but only when every other word is a generic
@@ -144,7 +150,7 @@ object LiveTvRepository {
     /** True when the command asks for the Live TV tab itself ("live channels", "free channels"). */
     fun isOpenLiveTabCommand(spoken: String): Boolean {
         val q = spoken.lowercase()
-        return listOf("live channel", "free channel", "iptv", "news channels", "live tv tab", "लाइव चैनल").any { it in q }
+        return listOf("live channel", "free channel", "iptv", "news channels", "live tv tab", "live tv section", "लाइव चैनल").any { it in q }
     }
 
     private val PLAY_WORDS = listOf(
@@ -152,7 +158,7 @@ object LiveTvRepository {
         "kholo", "khol", "on", "karo", "kar", "do", "dijiye", "please", "lga", "lgao"
     )
     private val GENERIC_WORDS = setOf("news", "hindi", "hd", "live", "india", "bharat", "ka", "ki", "ke", "wala", "wali", "abhi", "now")
-    private val FILLER_WORDS = listOf("channel", "tv", "live", "par", "pe", "wala", "wali", "ko", "zara", "jara", "the", "news channel")
+    private val FILLER_WORDS = listOf("channel", "tv", "live", "par", "pe", "wala", "wali", "ko", "zara", "jara", "the")
     private val DEVANAGARI_WORDS = listOf(
         "आज तक" to "aaj tak", "एबीपी" to "abp", "ज़ी" to "zee", "जी" to "zee", "इंडिया टीवी" to "india tv",
         "एनडीटीवी" to "ndtv", "रिपब्लिक" to "republic", "डीडी" to "dd", "न्यूज़" to "news", "न्यूज" to "news",
@@ -193,24 +199,44 @@ object LiveTvRepository {
         null
     }
 
-    private fun sameChannelKey(name: String) = normalize(name).removeSuffix(" hd").trim()
+    private fun sameChannelKey(name: String) = normalize(name).removeSuffix(" hd").removeSuffix(" sd").trim()
 
     private fun isReachable(url: String): Boolean {
+        // The launcher doesn't allow plain-http traffic (usesCleartextTraffic=false), so an http
+        // stream can't be fetched here; VLC can still play it. Check that its server answers.
+        if (url.startsWith("http://", ignoreCase = true)) return serverAnswers(url)
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4000
-                readTimeout = 4000
+                connectTimeout = PROBE_TIMEOUT_MS
+                readTimeout = PROBE_TIMEOUT_MS
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "VLC/3.0 LibVLC/3.0")
             }
             conn.responseCode !in DEAD_CODES
-        } catch (_: Exception) {
-            false
+        } catch (e: Exception) {
+            // Only "no such server" or "nothing answers" means dead. Other errors (a certificate
+            // or protocol problem) may still play in VLC, which has its own network code.
+            !isNoServer(e)
         } finally {
             conn?.disconnect()
         }
     }
+
+    /** True when something accepts a connection on the URL's host and port. */
+    private fun serverAnswers(url: String): Boolean = try {
+        val u = URL(url)
+        val port = if (u.port > 0) u.port else u.defaultPort
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress(u.host, port), PROBE_TIMEOUT_MS) }
+        true
+    } catch (e: Exception) {
+        !isNoServer(e)
+    }
+
+    private fun isNoServer(e: Exception) =
+        e is java.net.UnknownHostException || e is java.net.ConnectException || e is java.net.SocketTimeoutException
+
+    private const val PROBE_TIMEOUT_MS = 4000
 
     private val DEAD_CODES = setOf(404, 410, 500, 502, 503)
 
