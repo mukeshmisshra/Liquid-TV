@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Line icon (24x24, 2px stroke); tinted in code to match the text colour. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path android:pathData="M21.32,9.72 L21.32,14.28 L18.66,14.74 L18.64,14.77 L20.21,16.98 L16.98,20.21 L14.77,18.64 L14.74,18.66 L14.28,21.32 L9.72,21.32 L9.26,18.66 L9.23,18.64 L7.02,20.21 L3.79,16.98 L5.36,14.77 L5.34,14.74 L2.68,14.28 L2.68,9.72 L5.34,9.26 L5.36,9.23 L3.79,7.02 L7.02,3.79 L9.23,5.36 L9.26,5.34 L9.72,2.68 L14.28,2.68 L14.74,5.34 L14.77,5.36 L16.98,3.79 L20.21,7.02 L18.64,9.23 L18.66,9.26 Z" android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" />
+    <path android:pathData="M12,12 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" />
+</vector>

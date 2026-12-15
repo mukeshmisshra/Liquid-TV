@@ -715,7 +715,7 @@ class MainActivity : android.app.Activity() {
         // Wi-Fi and Settings sit at the far left, before Gemini (user's request).
         // The Wi-Fi icon shows the live connection (signal bars, Ethernet, or crossed out).
         wifiBtn = makeTopIconOnlyButton(R.drawable.ic_line_wifi_3, "Wi-Fi") { appRepo.openWifi() }
-        val settingsBtn = makeTopIconOnlyButton(R.drawable.ic_line_tune, "Settings") { appRepo.openSystemSettings() }
+        val settingsBtn = makeTopIconOnlyButton(R.drawable.ic_line_settings, "Settings") { appRepo.openSystemSettings() }
         leftCluster.addView(wifiBtn, iconButtonParams(6f))
         leftCluster.addView(settingsBtn, iconButtonParams(8f))
         refreshNetworkIcon()
@@ -861,33 +861,34 @@ class MainActivity : android.app.Activity() {
 
         clockText = makeTopIconButton("10:30 AM", LiquidTheme.ACCENT_GOLD) { showClockAndSleepSheet() }
 
-        // RAM Boost has its own button: OK plays the boost animation and frees memory.
+        // RAM Boost and Inputs (HDMI / TV) have their own small icon buttons, Inputs beside the clock.
         ramBoostBtn = makeTopIconOnlyButton(R.drawable.ic_line_zap, "Boost RAM") { boostRam() }
         rightCluster.addView(ramBoostBtn, iconButtonParams(6f))
         rightCluster.addView(statusChip, marginEndParams(6f))
-        rightCluster.addView(clockText)
+        rightCluster.addView(clockText, marginEndParams(6f))
+        val inputsBtn = makeTopIconOnlyButton(R.drawable.ic_line_input, "Inputs (HDMI / TV)") { appRepo.openInputs() }
+        rightCluster.addView(inputsBtn, iconButtonParams(0f))
         bar.addView(rightCluster, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL))
 
         return bar
     }
 
-    /** The Status chip's sheet: RAM, AdBlock, motion, Inputs and Theme in one place. */
+    /** The Status chip's sheet: AdBlock, motion, Theme and notes (Inputs and RAM Boost have their own buttons). */
     private fun showStatusSheet() {
         val blocked = lastAdBlockResult?.let { "  (${it.blockedCount}/${it.totalTested} blocked)" } ?: ""
-        val actions = listOf(
-            "RAM: ${ramPill.text} free  •  Boost" to { boostRam() },
-            "Ad blocking: ${AdBlockController.currentLabel(this)}$blocked" to { showAdBlockSheet() },
-            "Motion: ${cinemaBtn.text}  •  Switch 24p / Smooth" to { toggleCinemaMode() },
-            "Inputs (HDMI / TV)" to { appRepo.openInputs() },
-            "Theme: ${LiquidTheme.preset.label}  •  Change" to { showThemeChooser() },
-            "Jarvis & Friday notes" to { showAgentNotebookSheet() },
-            "Close" to {}
+        val rows = listOf(
+            Triple(R.drawable.ic_line_shield, "Ad blocking: ${AdBlockController.currentLabel(this)}$blocked") { showAdBlockSheet() },
+            Triple(R.drawable.ic_line_movie, "Motion: ${cinemaBtn.text}  •  Switch 24p / Smooth") { toggleCinemaMode() },
+            Triple(R.drawable.ic_line_palette, "Theme: ${LiquidTheme.preset.label}  •  Change") { showThemeChooser() },
+            Triple(R.drawable.ic_line_notes, "Jarvis & Friday notes") { showAgentNotebookSheet() },
+            Triple(R.drawable.ic_line_close, "Close") {}
         )
         showGlassActionSheet(
             heading = "TV Status",
             accent = LiquidTheme.ACCENT_GREEN,
             returnFocus = statusChip,
-            actions = actions
+            actions = rows.map { (_, label, fn) -> label to fn },
+            icons = rows.map { it.first }
         )
     }
 
@@ -2287,7 +2288,8 @@ class MainActivity : android.app.Activity() {
         accent: Int,
         returnFocus: View? = null,
         initialFocusIdx: Int = 0,
-        actions: List<Pair<String, () -> Unit>>
+        actions: List<Pair<String, () -> Unit>>,
+        icons: List<Int?>? = null
     ) {
         overlayReturnFocus = returnFocus ?: currentFocus ?: tabButtons[activeTab]
         appActionOverlay.removeAllViews()
@@ -2330,12 +2332,23 @@ class MainActivity : android.app.Activity() {
             }
             panel.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 420f)))
         }
-        for ((label, fn) in actions) {
+        for ((i, action) in actions.withIndex()) {
+            val (label, fn) = action
             val btn = makeHeroButton(label, false, scaleTarget = 1.07f) {
                 hideActionOverlay()
                 fn()
             }.apply {
                 id = View.generateViewId()
+            }
+            icons?.getOrNull(i)?.let { iconRes ->
+                setLineIcon(btn, iconRes, 18f)
+                btn.compoundDrawablePadding = LiquidTheme.dp(this, 10f)
+                // The button changes its text colour on focus; keep the icon the same colour.
+                val baseFocus = btn.onFocusChangeListener
+                btn.setOnFocusChangeListener { v, f ->
+                    baseFocus?.onFocusChange(v, f)
+                    btn.compoundDrawablesRelative[0]?.setTint(btn.currentTextColor)
+                }
             }
             buttons.add(btn)
             buttonHost.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
