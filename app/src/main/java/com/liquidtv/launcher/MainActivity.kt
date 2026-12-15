@@ -758,11 +758,12 @@ class MainActivity : android.app.Activity() {
             gravity = Gravity.CENTER_VERTICAL
             isFocusable = true
             isClickable = true
+            // Same glass as the tab capsule, so Gemini reads as part of the same top bar.
             background = LiquidTheme.focusStateBackground(
-                com.liquidtv.launcher.ui.GeminiColors.rounded(context, com.liquidtv.launcher.ui.GeminiColors.SURFACE_HIGH, 22f, com.liquidtv.launcher.ui.GeminiColors.OUTLINE, 1f),
-                com.liquidtv.launcher.ui.GeminiColors.rounded(context, com.liquidtv.launcher.ui.GeminiColors.CHIP, 22f, LiquidTheme.FOCUS_PRIMARY, 2f)
+                LiquidTheme.glassDrawable(context, 22f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0x8C else 0xB4),
+                LiquidTheme.glassDrawable(context, 22f, true, LiquidTheme.FOCUS_PRIMARY)
             )
-            setPadding(LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 5f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 5f))
+            setPadding(LiquidTheme.dp(context, 9f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 15f), LiquidTheme.dp(context, 6f))
             setOnFocusChangeListener { v, f ->
                 LiquidTheme.applyFocusSpring(v, f, 1.13f, 2f)
                 if (f) geminiMiniOrb.startAnimation() else geminiMiniOrb.stopAnimation()
@@ -770,17 +771,18 @@ class MainActivity : android.app.Activity() {
             setOnClickListener { openGemini() }
         }
         geminiMiniOrb = GeminiSparkleView(this)
-        val miniSize = LiquidTheme.dp(this, 26f)
+        val miniSize = LiquidTheme.dp(this, 22f)
         geminiPill.addView(geminiMiniOrb, LinearLayout.LayoutParams(miniSize, miniSize))
         val geminiLabel = TextView(this).apply {
-            text = "GEMINI"
-            textSize = 12.5f
-            letterSpacing = 0.08f
-            setTextColor(com.liquidtv.launcher.ui.GeminiColors.ON_SURFACE)
+            // Written like the tabs ("For You", "Trending"): title case, same size and weight.
+            text = "Gemini"
+            textSize = 14f
+            maxLines = 1
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
         geminiPill.addView(geminiLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginStart = LiquidTheme.dp(this@MainActivity, 5f)
+            marginStart = LiquidTheme.dp(this@MainActivity, 6f)
         })
         leftCluster.addView(geminiPill)
         bar.addView(leftCluster, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START or Gravity.CENTER_VERTICAL))
