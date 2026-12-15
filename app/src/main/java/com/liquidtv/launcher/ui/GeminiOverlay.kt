@@ -301,11 +301,21 @@ class GeminiOverlay(
     // Separate handler so mainHandler.removeCallbacksAndMessages(null) never cancels the idle shutdown.
     private val ttsHandler = Handler(Looper.getMainLooper())
     private val ttsIdleShutdown = Runnable { shutdownTtsIfIdle() }
-    private val followUpWatchdog = Runnable {
-        if (visibility == View.VISIBLE && allowFollowUpMic && !apiKeyMode && !isListeningActive) {
-            triggerFollowUpMic()
+    /**
+     * Safety net in case TTS never reports onDone. It used to open the follow-up mic after at
+     * most ~18 s even while a long answer (a recipe) was still being read: the mic stopped the
+     * speech and then heard the TV's own voice as a new question. Now it waits for speech to end.
+     */
+    private val followUpWatchdog: Runnable = object : Runnable {
+        override fun run() {
+            if (visibility != View.VISIBLE || !allowFollowUpMic || apiKeyMode || isListeningActive) return
+            if (isTtsBusy()) mainHandler.postDelayed(this, TTS_BUSY_RECHECK_MS) else triggerFollowUpMic()
         }
     }
+
+    /** Gemini is still speaking, or about to (engine starting with a queued answer). */
+    private fun isTtsBusy(): Boolean =
+        pendingSpeech != null || (try { tts?.isSpeaking == true } catch (_: Exception) { false })
     private val toneGen: ToneGenerator? = try {
         ToneGenerator(AudioManager.STREAM_MUSIC, 42)
     } catch (_: Exception) {
@@ -326,6 +336,11 @@ class GeminiOverlay(
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         val userActivelyTyping = queryInput.hasFocus() && queryInput.text?.isNotBlank() == true
+        // Never open the follow-up mic over the answer: starting the mic stops the speech.
+        if (visibility == View.VISIBLE && allowFollowUpMic && isTtsBusy()) {
+            mainHandler.postDelayed(followUpWatchdog, TTS_BUSY_RECHECK_MS)
+            return
+        }
         if (visibility == View.VISIBLE && allowFollowUpMic && !apiKeyMode && !userActivelyTyping && micOk) {
             if (queryInput.hasFocus()) firstChip?.requestFocus()
             startListening(hasMicPermission = true, keepAnswerVisible = true)
@@ -873,6 +888,13 @@ class GeminiOverlay(
                                 }, 420L)
                                 return
                             }
+                            val heardPartial = lastPartialSpeech
+                            lastPartialSpeech = ""
+                            if (error == SpeechRecognizer.ERROR_NO_MATCH && heardPartial.isNotBlank() && visibility == View.VISIBLE) {
+                                Log.i("LiquidTV_Voice", "No final match; using partial '$heardPartial'")
+                                handleCommand(heardPartial)
+                                return
+                            }
                             val noSpeech = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                             if (noSpeech && followUpSilenceRetries < 1 && visibility == View.VISIBLE &&
                                 !(queryInput.hasFocus() && queryInput.text?.isNotBlank() == true)
@@ -897,7 +919,12 @@ class GeminiOverlay(
                             srActive = false
                             isListeningActive = false
                             followUpSilenceRetries = 0
-                            val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                            val finalText = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                            // Google's on-device recognizer sometimes ends with an empty final result
+                            // even though partial results already held the words: use those.
+                            val spoken = finalText?.takeIf { it.isNotBlank() } ?: lastPartialSpeech
+                            Log.i("LiquidTV_Voice", "Result final='${finalText.orEmpty()}' partial='$lastPartialSpeech'")
+                            lastPartialSpeech = ""
                             if (!spoken.isNullOrBlank()) {
                                 handleCommand(spoken)
                             } else {
@@ -909,6 +936,7 @@ class GeminiOverlay(
                         override fun onPartialResults(partialResults: Bundle?) {
                             val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                             if (!partial.isNullOrBlank()) {
+                                lastPartialSpeech = partial
                                 transcriptLabel.text = "\"$partial\""
                             }
                         }
@@ -932,6 +960,7 @@ class GeminiOverlay(
                 }
                 orbView.setOrbState(GeminiSparkleView.State.LISTENING)
                 statusLabel.text = if (keepAnswerVisible) "🎙 STARTING FOLLOW-UP MIC..." else "🎙 ACTIVATING MIC..."
+                lastPartialSpeech = ""
                 speechRecognizer?.startListening(intent)
                 srActive = true
             } catch (_: Exception) {
@@ -951,6 +980,8 @@ class GeminiOverlay(
 
     /** True from startListening until the recognizer reports a result or an error. */
     private var srActive = false
+    /** Latest partial transcript of the current listen, used if the final result comes back empty. */
+    private var lastPartialSpeech = ""
     private val recognizerReleaseHandler = Handler(Looper.getMainLooper())
 
     /**
@@ -2448,5 +2479,6 @@ class GeminiOverlay(
     private companion object {
         const val SHORT_ANSWER_DP = 138f
         const val LONG_ANSWER_DP = 236f
+        const val TTS_BUSY_RECHECK_MS = 1200L
     }
 }
