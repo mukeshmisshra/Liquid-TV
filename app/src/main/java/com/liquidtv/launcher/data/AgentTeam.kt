@@ -52,6 +52,47 @@ object AgentTeam {
 
     data class Job(val job: String, val from: String, val why: String)
 
+    /** One name per problem/job, in English for tags and Hindi for speech. */
+    val GLOSSARY = linkedMapOf(
+        "PICTURE_DRIFT" to "पिक्चर मोड की ट्यूनिंग बदल गई (पिक्चर वैल्यू, और उसी मोड की Dolby Atmos जैसी sound वैल्यू भी)",
+        "PICTURE_DRIFT_REPEATING" to "पिक्चर मोड की ट्यूनिंग बार-बार बदल रही है",
+        "REMOTE_SERVICE_DEAD" to "रिमोट का mic और picture बटन वाली सर्विस बंद पड़ी है",
+        "REMOTE_SERVICE_OFF" to "रिमोट वाली सर्विस settings में बंद है",
+        "MEDIA_WATCH_UNBOUND" to "क्या चल रहा है ये देखने वाली सर्विस जुड़ी नहीं है",
+        "MEDIA_WATCH_OFF" to "क्या चल रहा है ये देखने वाली सर्विस बंद है",
+        "LOW_STORAGE" to "स्टोरेज कम है",
+        "LOW_RAM" to "RAM कम है",
+        "WIFI_NO_INTERNET" to "Wi-Fi जुड़ा है पर इंटरनेट नहीं चल रहा",
+        "APP_CRASH" to "LiquidTV ऐप crash हुआ",
+        "VOICE_ERRORS" to "mic से आवाज़ पहचानने में गड़बड़ी",
+        "SWEEP_STALE_CACHE" to "पुरानी cache फ़ाइलें साफ़ करना",
+        "TRIM_RAM_SOFT" to "RAM खाली करना",
+        "KEEP_WIFI_AWAKE" to "Wi-Fi को चालू और जुड़ा रखना",
+        "REAPPLY_PICTURE_TUNING" to "पिक्चर मोड की ट्यूनिंग वापस लगाना",
+        "REVIVE_REMOTE_SERVICE" to "रिमोट वाली सर्विस दोबारा चालू करना",
+        "REBIND_MEDIA_WATCH" to "देखने वाली सर्विस दोबारा जोड़ना"
+    )
+
+    /** Tells [requester] what came of a job it handed over (kept: last 5). */
+    fun recordJobResult(context: Context, requester: String, job: String, result: String) = synchronized(lock) {
+        val root = load(context)
+        val arr = root.optJSONArray("results_$requester") ?: JSONArray()
+        arr.put(JSONObject().put("job", job).put("result", result.take(140)).put("at", System.currentTimeMillis()))
+        while (arr.length() > 5) arr.remove(0)
+        root.put("results_$requester", arr)
+        save(context, root)
+    }
+
+    /** Called once the agent's Gemini reply arrived: its messages were read, so the inbox is emptied. */
+    fun markInboxRead(context: Context, agent: String) = synchronized(lock) {
+        val root = load(context)
+        if (root.has("inbox_$agent") || root.has("results_$agent")) {
+            root.remove("inbox_$agent")
+            root.remove("results_$agent")
+            save(context, root)
+        }
+    }
+
     /** Takes (and clears) the jobs waiting for this agent; jobs older than 2 hours are dropped. */
     fun takeJobs(context: Context, agent: String): List<Job> = synchronized(lock) {
         val root = load(context)
@@ -104,7 +145,10 @@ object AgentTeam {
         Regex("""\[TELL_(JARVIS|FRIDAY):\s*([^\]]+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
             val to = m.groupValues[1].lowercase().replaceFirstChar { it.uppercase() }
             if (to == author) return@forEach
-            root.put("inbox_$to", JSONObject().put("from", author).put("text", m.groupValues[2].trim().take(200)).put("at", System.currentTimeMillis()))
+            val box = root.optJSONArray("inbox_$to") ?: JSONArray()
+            box.put(JSONObject().put("from", author).put("text", m.groupValues[2].trim().take(200)).put("at", System.currentTimeMillis()))
+            while (box.length() > 4) box.remove(0)
+            root.put("inbox_$to", box)
             changed = true
         }
         if (changed) save(context, root)
@@ -125,7 +169,7 @@ object AgentTeam {
         false
     }
 
-    /** Team context for this agent's Gemini prompt; reading it also empties its inbox. */
+    /** Team context for this agent's Gemini prompt. The inbox stays until [markInboxRead]. */
     fun promptFor(context: Context, agent: String): String = synchronized(lock) {
         val root = load(context)
         val partner = partnerOf(agent)
@@ -145,11 +189,24 @@ object AgentTeam {
         } else {
             sb.append("- $partner has not run yet.\n")
         }
-        root.optJSONObject("inbox_$agent")?.let { msg ->
-            sb.append("- Message from ${msg.optString("from")} to you: \"${msg.optString("text")}\" — act on it if it makes sense and reply.\n")
-            root.remove("inbox_$agent")
-            save(context, root)
+        val box = root.optJSONArray("inbox_$agent")
+        if (box != null) for (i in 0 until box.length()) {
+            val msg = box.optJSONObject(i) ?: continue
+            val mins = (now - msg.optLong("at")) / 60_000L
+            sb.append("- Message from ${msg.optString("from")} ($mins min ago): \"${msg.optString("text")}\" — act on it if it makes sense, and answer with [TELL_${partner.uppercase()}: ...] saying what you did or why not.\n")
         }
+        // Results of the jobs this agent handed over, so it knows whether its ask worked.
+        val results = root.optJSONArray("results_$agent")
+        if (results != null && results.length() > 0) {
+            sb.append("- Results of jobs you asked $partner for:\n")
+            for (i in 0 until results.length()) {
+                val r = results.optJSONObject(i) ?: continue
+                sb.append("  - ${r.optString("job")}: ${r.optString("result")} (${(now - r.optLong("at")) / 60_000L} min ago)\n")
+            }
+        }
+        // Shared words, so both say the same thing for the same problem.
+        sb.append("- SHARED WORDS (use these exact Hindi names when speaking; never call one thing by another's name): ")
+        sb.append(GLOSSARY.entries.joinToString("; ") { "${it.key} = ${it.value}" }).append(".\n")
         sb.append("- To tell $partner something for their next turn, add [TELL_${partner.uppercase()}: short message].\n")
         // Real delegation: the partner's safe jobs, which the app runs for them in this cycle.
         if (agent == "Jarvis") {

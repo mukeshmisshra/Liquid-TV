@@ -275,6 +275,7 @@ object TvGuardianAgent {
                     reflection = reflection
                 )
                 if (!rawPlan.isNullOrBlank()) {
+                    AgentTeam.markInboxRead(context, "Jarvis")
                     val afterNotes = AgentNotebook.applyAiDirectives(
                         context,
                         rawPlan,
@@ -319,10 +320,17 @@ object TvGuardianAgent {
             val handedOver = AgentTeam.takeJobs(context, "Jarvis").map { it.job }.filter { it in AgentTeam.JARVIS_JOBS }.toSet()
             var teamLine = ""
             if (handedOver.isNotEmpty()) {
-                val helped = mutableListOf<String>()
-                executeActions(context, handedOver, diag, catalog, artworkLoader, appRepo, prefs, apps, helped)
-                // executeActions always reports free RAM; keep only what the jobs actually did.
-                val did = helped.filterNot { it.endsWith("MB RAM free") }
+                val did = mutableListOf<String>()
+                // One job at a time, so Friday hears exactly what came of each of her asks.
+                for (job in handedOver) {
+                    val helped = mutableListOf<String>()
+                    executeActions(context, setOf(job), diag, catalog, artworkLoader, appRepo, prefs, apps, helped)
+                    // executeActions always reports free RAM; keep only what the job actually did.
+                    val lines = helped.filterNot { it.endsWith("MB RAM free") }
+                    AgentTeam.recordJobResult(context, "Friday", job,
+                        if (lines.isEmpty()) "Jarvis ran it, nothing needed changing" else "done: ${lines.joinToString(", ")}")
+                    did += lines
+                }
                 if (did.isNotEmpty()) {
                     teamLine = "Friday के कहने पर Jarvis ने: ${did.joinToString(", ")}।"
                     AgentTeam.recordTurn(context, "Jarvis", did.map { "$it (Friday asked)" }, teamLine)

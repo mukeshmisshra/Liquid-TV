@@ -130,8 +130,14 @@ object AgentNotebook {
         saveRawJson(context, w1, w2, obj.optString("handoffNote"), parseList(obj.optJSONArray("done")), parseList(obj.optJSONArray("todo")))
     }
 
-    fun setHandoffNote(context: Context, note: String) = synchronized(lock) {
-        val clean = note.trim()
+    fun setHandoffNote(context: Context, note: String, author: String = "") = synchronized(lock) {
+        // Facts only: drop a greeting/thanks opener ("Hey Friday! ...") and label who wrote it,
+        // so Jarvis's note and Friday's reply don't read as one voice.
+        val body = note.trim()
+            .replace(Regex("""^(?:hey|hi|hello|dear)\s+(?:friday|jarvis)\s*[,!.:-]*\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*(?:thanks|thank you)[^.!]*[.!]?\s*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val clean = if (author.isBlank() || body.startsWith("[")) body else "[$author → ${if (author == "Jarvis") "Friday" else "Jarvis"}] $body"
         if (clean.isBlank()) return
         val obj = loadRawJson(context)
         saveRawJson(
@@ -204,7 +210,7 @@ object AgentNotebook {
             setWorkingOn(context, m.groupValues[1], agentIndex)
         }
         Regex("""\[NOTE_HANDOFF:\s*((?:[^\[\]]|\[[^\[\]]*\])+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
-            setHandoffNote(context, m.groupValues[1])
+            setHandoffNote(context, m.groupValues[1], authorLabel)
         }
         Regex("""\[NOTE_WEB_INTEL:\s*((?:[^\[\]]|\[[^\[\]]*\])+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
             setWebIntel(context, m.groupValues[1], authorLabel)

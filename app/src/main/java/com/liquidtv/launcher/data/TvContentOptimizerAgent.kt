@@ -61,6 +61,7 @@ object TvContentOptimizerAgent {
                     brainPromptText = AgentBrain.formatForAiPrompt(context) + "\n" + AgentTeam.promptFor(context, "Friday")
                 )
                 if (!raw.isNullOrBlank()) {
+                    AgentTeam.markInboxRead(context, "Friday")
                     val afterNotes = AgentNotebook.applyAiDirectives(context, raw, agentIndex = 2, authorLabel = "Friday")
                     val afterLearning = AgentTeam.applyJobRequests(context,
                         AgentTeam.applyMessages(context, AgentBrain.applyAiLearning(context, afterNotes, "Friday"), "Friday"), "Friday")
@@ -75,10 +76,15 @@ object TvContentOptimizerAgent {
             val jarvisAsked = fromJarvis.map { it.job }.toSet()
             val fixes = (scan.issues.mapNotNull { it.autoFix }.filter { it != "MARK_CRASHES_REVIEWED" || fridaySummary != null } + chosenFixes + jarvisAsked).distinct()
             for (fix in fixes) {
-                val line = BugHunter.applyFix(context, fix) ?: continue
+                val line = BugHunter.applyFix(context, fix)
+                if (line == null) {
+                    if (fix in jarvisAsked) AgentTeam.recordJobResult(context, "Jarvis", fix, "not needed: Friday found it already fine")
+                    continue
+                }
                 val worked = !line.contains("still down")
                 AgentBrain.recordAction(context, "FRIDAY_$fix", worked)
                 val shown = if (fix in jarvisAsked) "$line (Jarvis asked)" else line
+                if (fix in jarvisAsked) AgentTeam.recordJobResult(context, "Jarvis", fix, if (worked) "done: $line" else "tried, did not work: $line")
                 if (worked) executed.add(shown) else stillBroken.add("${scan.issues.firstOrNull { it.autoFix == fix }?.id ?: fix}: $line")
             }
             // Bugs in Jarvis's area go to him as jobs, with or without Gemini; he runs them right after.

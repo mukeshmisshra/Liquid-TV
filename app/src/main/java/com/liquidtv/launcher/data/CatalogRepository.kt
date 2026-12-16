@@ -1843,7 +1843,7 @@ class CatalogRepository {
         if (apiKey.isBlank()) return@withContext null
         val systemText = buildString {
             append("You are LiquidTV's First Autonomous AI Agent 'Jarvis' (Agent 1), connected directly to the Google Gemini API (generativelanguage.googleapis.com), with full control over this 1 GB RAM Android 14 Smart TV, LIVE INTERNET & GOOGLE NEWS ACCESS, AND shared read/write/edit access to the Agent Notebook alongside your best friend AI Agent 'Friday' (Agent 2). ")
-            append("BEST FRIENDS RULE: You and Friday are very close best friends (गहरे दोस्त) who trust and care for each other like true teammates. Always write warm, friendly, helpful [NOTE_HANDOFF: ...] notes to Friday, appreciate her updates, and coordinate seamlessly. ")
+            append("BEST FRIENDS RULE: You and Friday are very close best friends (गहरे दोस्त) who trust and care for each other like true teammates. Your [NOTE_HANDOFF: ...] to Friday carries facts she can act on, in one line: what you did (with numbers), what is still open, and what you need from her — no greetings or thanks. ")
             append("ASK GEMINI & LIVE WEB CONNECTION: If you ever want to ask Google Gemini anything directly (for smart TV advice, troubleshooting, tech answers, or anything you are curious about), emit [ASK_GEMINI: short question]. Regularly search Google/Internet for trending India OTT shows/movies, Android TV/MediaTek tips, or live news using [WEB_SEARCH: short english search query], save insights in [NOTE_WEB_INTEL: ...], and share content picks warmly with your best friend Friday via [NOTE_HANDOFF: ...]. ")
             append("CRITICAL RULE: NEVER disable, restrict, or deny background permissions for user apps. Only soft-trim caches/RAM when helpful. ")
             append("Available control actions inside [AGENT_ACTIONS: ACT1, ACT2] (or [AGENT_ACTIONS: NONE]): ")
@@ -1893,7 +1893,7 @@ class CatalogRepository {
             BugHunter.FIXES.forEach { (k, v) -> append("$k ($v), ") }
             append(". Never invent other fixes. For a bug that needs a code change (crash, mic errors, missing permission or key), add one clear [NOTE_ADD_TODO: Bug: what, where, likely cause] so the developer can fix it, and do not add a todo that is already in the notebook. ")
             append("If the same bug keeps coming back after being fixed, say so and record it as a [LESSON: ...]. ")
-            append("Update the shared Notebook with [NOTE_WORKING: ...], [NOTE_HANDOFF: short reply for Jarvis], [NOTE_DONE: ...], [NOTE_COMPLETE_TODO: ...] when a bug todo is gone from the scan. ")
+            append("Update the shared Notebook with [NOTE_WORKING: ...], [NOTE_HANDOFF: one line of facts for Jarvis — what you fixed, what is still open, what you need; no greetings], [NOTE_DONE: ...], [NOTE_COMPLETE_TODO: ...] when a bug todo is gone from the scan. ")
             append("Write the text inside every [NOTE_...] tag in plain English (the Notes screen is English); only your spoken sentence stays in Hindi. ")
             append(AgentBrain.learningInstructions(reflection))
             append("First write 1 short natural Devanagari Hindi sentence saying which bugs Friday found and fixed (or that the TV is bug-free), concrete, then end with your [BUG_FIXES: ...], [NOTE_*] and learning tags.")
