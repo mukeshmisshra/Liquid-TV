@@ -25,10 +25,12 @@ class ArtworkLoader(context: Context) {
 
     suspend fun loadArtwork(item: MediaItem, widthPx: Int = 360, heightPx: Int = 220): Bitmap? =
         withContext(Dispatchers.IO) {
-            val cacheKey = "${item.id}_${widthPx}x${heightPx}"
+            // Version key includes year/season/posterUrl so updating a show to a newer season or sequel replaces stale posters.
+            val ver = "${item.year}_${item.runtimeOrSeasons}_${item.posterUrl.orEmpty()}".hashCode().toUInt().toString(16)
+            val cacheKey = "${item.id}_${ver}_${widthPx}x${heightPx}"
             memoryCache.get(cacheKey)?.let { return@withContext it }
 
-            val diskFile = File(cacheDir, "${item.id}.jpg")
+            val diskFile = File(cacheDir, "${item.id}_$ver.jpg")
             if (diskFile.exists() && diskFile.length() > 1024) {
                 decodeSampledFile(diskFile.absolutePath, widthPx, heightPx)?.let { bmp ->
                     memoryCache.put(cacheKey, bmp)
@@ -39,6 +41,12 @@ class ArtworkLoader(context: Context) {
             val urlStr = item.posterUrl?.takeIf { it.isNotBlank() } ?: fetchArtworkUrl(item) ?: return@withContext null
             val bytes = downloadBytes(urlStr) ?: return@withContext null
             try {
+                // Clean up older cached posters for this id (without touching _bg backdrop files).
+                cacheDir.listFiles()?.forEach { f ->
+                    if (f.name.startsWith("${item.id}") && !f.name.endsWith("_bg.jpg") && !f.name.endsWith("_bg.miss") && f.name != diskFile.name) {
+                        f.delete()
+                    }
+                }
                 diskFile.writeBytes(bytes)
             } catch (_: Exception) {
             }

@@ -110,8 +110,7 @@ object BugHunter {
         when {
             RemoteButtonService.isBound() -> ok.add("remote service")
             a11yListed -> issues.add(Issue("REMOTE_SERVICE_DEAD", "remote-button service is enabled but not running (crashed or killed)", "REVIVE_REMOTE_SERVICE"))
-            // Switched off on purpose (by the user or the TV): not ours to turn back on.
-            else -> issues.add(Issue("REMOTE_SERVICE_OFF", "remote-button service is switched off in accessibility settings", null))
+            else -> issues.add(Issue("REMOTE_SERVICE_OFF", "remote-button service is switched off in accessibility settings", "REVIVE_REMOTE_SERVICE"))
         }
 
         // 2. Media listener for Auto picture mode.
@@ -253,7 +252,8 @@ object BugHunter {
             when (fix) {
                 "REVIVE_REMOTE_SERVICE" -> {
                     if (RemoteButtonService.isBound()) return null
-                    if (!flipRemoteService(context)) return null
+                    if (!flipRemoteService(context) && !RemoteButtonService.ensureEnabled(context)) return null
+                    RemoteButtonService.ensureEnabled(context)
                     delay(3000)
                     if (RemoteButtonService.isBound()) "Remote service restarted" else "Remote service restart tried (still down)"
                 }

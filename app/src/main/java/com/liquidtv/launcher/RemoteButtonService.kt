@@ -75,6 +75,10 @@ class RemoteButtonService : AccessibilityService() {
     }
 
     fun showPictureModeOverlay() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { showPictureModeOverlay() }
+            return
+        }
         val p = pictureModePopup ?: PictureModePopup(this).also { pictureModePopup = it }
         p.show()
     }
@@ -92,6 +96,9 @@ class RemoteButtonService : AccessibilityService() {
         } catch (_: Exception) {
         }
         MediaWatchService.ensureEnabled(this)
+        rootInActiveWindow?.packageName?.toString()?.let { activePkg ->
+            AutoPictureMode.onForegroundApp(this, activePkg, null)
+        }
         pictureHandler.removeCallbacks(nightCheck)
         pictureHandler.postDelayed(nightCheck, 5_000L)
         // Test hook: `adb shell am broadcast -a com.liquidtv.launcher.SHOW_PICTURE_MODE` (needs DUMP,
@@ -194,8 +201,11 @@ class RemoteButtonService : AccessibilityService() {
             code != KeyEvent.KEYCODE_MENU && code != KeyEvent.KEYCODE_SETTINGS &&
             openPopup.handleKey(event)
         ) return true
-        // ☰ (menu) button on the remote: open / close the Picture Mode popup in any app.
-        if (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_SETTINGS) {
+        // ☰ (menu / quick-settings / options) button on the remote: open / close the Picture Mode popup in any app.
+        if (code == KeyEvent.KEYCODE_MENU || code == KeyEvent.KEYCODE_SETTINGS ||
+            code == KeyEvent.KEYCODE_TV_CONTENTS_MENU || code == KeyEvent.KEYCODE_TV_MEDIA_CONTEXT_MENU ||
+            code == KeyEvent.KEYCODE_MEDIA_TOP_MENU
+        ) {
             if (event.action == KeyEvent.ACTION_UP && event.repeatCount == 0) {
                 val popup = pictureModePopup
                 if (popup != null && popup.isShowing) popup.hide() else showPictureModeOverlay()
@@ -377,6 +387,26 @@ class RemoteButtonService : AccessibilityService() {
         private var pendingPowerDeadline: Long = 0L
 
         fun isBound(): Boolean = activeInstance?.get() != null
+
+        /** Re-enables the accessibility service when Android TV clears it after an update/reboot (uses WRITE_SECURE_SETTINGS). */
+        fun ensureEnabled(context: android.content.Context): Boolean {
+            if (isBound()) return true
+            return try {
+                val cr = context.contentResolver
+                val key = android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                val me = android.content.ComponentName(context, RemoteButtonService::class.java).flattenToString()
+                val cur = android.provider.Settings.Secure.getString(cr, key).orEmpty()
+                val parts = cur.split(':').filter { it.isNotBlank() }
+                if (!parts.contains(me) && !parts.contains("${context.packageName}/.RemoteButtonService")) {
+                    val next = (parts + me).distinct().joinToString(":")
+                    android.provider.Settings.Secure.putString(cr, key, next)
+                }
+                android.provider.Settings.Secure.putInt(cr, android.provider.Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         /**
          * Puts the TV to sleep (standby, like the remote's power key), not a full shutdown. False when

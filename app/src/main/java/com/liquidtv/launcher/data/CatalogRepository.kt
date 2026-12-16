@@ -659,6 +659,8 @@ class CatalogRepository {
     )
 
     private var liveItems: List<MediaItem> = emptyList()
+    @Volatile private var platformLiveItems: List<MediaItem> = emptyList()
+    @Volatile private var platformLiveRanks: Map<Platform, List<String>> = emptyMap()
 
     @Volatile
     var liveTrendingSummary: String = ""
@@ -718,8 +720,191 @@ class CatalogRepository {
             .take(10)
     }
 
+    @Volatile private var appCtx: Context? = null
+
+    fun bindContext(context: Context) {
+        if (appCtx == null) appCtx = context.applicationContext
+    }
+
     val allItems: List<MediaItem>
-        get() = if (liveItems.isEmpty()) curatedItems else (curatedItems + liveItems).distinctBy { it.id }
+        get() {
+            val combined = (curatedItems + platformLiveItems + liveItems).distinctBy { it.id }
+            return appCtx?.let { LatestRelease.fresh(it, combined) } ?: combined
+        }
+
+    /**
+     * Fetches real-time currently trending shows & movies in India per platform (Netflix, Prime Video,
+     * JioHotstar) from JustWatch India so each platform tab reflects what is actually trending there.
+     */
+    suspend fun refreshPlatformTrending(context: Context, force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        val cacheFile = File(context.cacheDir, "discover_platform_cache_v1.json")
+        if (platformLiveItems.isEmpty() && cacheFile.exists() && cacheFile.length() > 80) {
+            try {
+                val root = JSONObject(cacheFile.readText())
+                val arr = root.optJSONArray("items")
+                if (arr != null) {
+                    val cached = parseCachedItems(arr)
+                    if (cached.isNotEmpty()) {
+                        platformLiveItems = cached
+                        rebuildPlatformRanks(cached)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val stale = !cacheFile.exists() || System.currentTimeMillis() - cacheFile.lastModified() > 4 * 3600_000L
+        if (!force && !stale && platformLiveItems.isNotEmpty()) return@withContext false
+
+        val freshAll = ArrayList<MediaItem>()
+        val targets = listOf(
+            Platform.NETFLIX to listOf("nfx"),
+            Platform.PRIME to listOf("prv"),
+            Platform.HOTSTAR to listOf("jhs", "dnp", "hsr")
+        )
+        for ((platform, pkgCodes) in targets) {
+            val raw = fetchJustWatchIndiaJson(pkgCodes, limit = 12) ?: continue
+            freshAll.addAll(parseJustWatchPlatformTrending(raw, platform))
+        }
+        if (freshAll.isEmpty()) return@withContext false
+
+        platformLiveItems = freshAll
+        rebuildPlatformRanks(freshAll)
+        try {
+            cacheFile.writeText(JSONObject().apply {
+                put("at", System.currentTimeMillis())
+                put("items", serializeCachedItems(freshAll))
+            }.toString())
+        } catch (_: Exception) {
+        }
+        Log.i("LiquidTV_Catalog", "Platform trending synced: ${freshAll.size} live India titles across Netflix/Prime/JioHotstar")
+        true
+    }
+
+    private fun rebuildPlatformRanks(items: List<MediaItem>) {
+        platformLiveRanks = items.groupBy { it.platform }
+            .mapValues { (_, list) -> list.map { it.title.lowercase() } }
+    }
+
+    fun parseJustWatchPlatformTrending(rawJson: String, platform: Platform): List<MediaItem> {
+        return try {
+            val edges = JSONObject(rawJson)
+                .optJSONObject("data")
+                ?.optJSONObject("popularTitles")
+                ?.optJSONArray("edges") ?: return emptyList()
+            val out = ArrayList<MediaItem>()
+            val platSlug = platform.name.lowercase()
+            val accent = platform.badgeColor
+            for (i in 0 until edges.length()) {
+                val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
+                val content = node.optJSONObject("content") ?: continue
+                val title = content.optString("title").trim()
+                if (title.isBlank()) continue
+                val nodeId = node.optString("id").ifBlank { title.lowercase().replace(Regex("[^a-z0-9]+"), "_") }
+                val isMovie = node.optString("objectType").equals("MOVIE", ignoreCase = true)
+                val year = content.optInt("originalReleaseYear", 2025).takeIf { it > 1950 } ?: 2025
+                val imdb = content.optJSONObject("scoring")?.optDouble("imdbScore", 0.0) ?: 0.0
+                val rating = if (imdb > 0.0) String.format(java.util.Locale.US, "%.1f", imdb) else "8.2"
+                val desc = content.optString("shortDescription").trim()
+                    .ifBlank { "Currently trending on ${platform.displayName} India." }
+                val posterPath = content.optString("posterUrl").trim()
+                val posterUrl = if (posterPath.startsWith("/")) {
+                    "https://images.justwatch.com" + posterPath.replace("{profile}", "s332").replace("{format}", "jpg")
+                } else null
+                val genresArr = content.optJSONArray("genres")
+                val tags = if (genresArr != null) {
+                    (0 until genresArr.length()).mapNotNull { mapJustWatchGenre(genresArr.optJSONObject(it)?.optString("shortName").orEmpty()) }.take(3)
+                } else emptyList()
+                val bucket = when {
+                    tags.any { it.equals("Sci-Fi", true) } -> GenreBucket.SCIFI_MYSTERY
+                    tags.any { it.equals("Mystery", true) || it.equals("Thriller", true) || it.equals("Crime", true) } -> GenreBucket.THRILLER
+                    else -> GenreBucket.ACTION_HERO
+                }
+                out.add(
+                    MediaItem(
+                        id = "live_jw_${platSlug}_$nodeId",
+                        title = title,
+                        year = year,
+                        rating = rating,
+                        runtimeOrSeasons = if (isMovie) "Trending Movie" else "Trending Series",
+                        primaryBucket = bucket,
+                        tags = tags.ifEmpty { listOf(if (isMovie) "Movie" else "Series", platform.displayName) },
+                        platform = platform,
+                        directUri = null,
+                        synopsis = desc,
+                        accentColor = accent,
+                        secondaryColor = 0xFF0F172A.toInt(),
+                        isMovie = isMovie,
+                        isTrending = true,
+                        posterUrl = posterUrl
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun mapJustWatchGenre(code: String): String? = when (code.lowercase()) {
+        "act" -> "Action"
+        "scf" -> "Sci-Fi"
+        "trl" -> "Thriller"
+        "mys" -> "Mystery"
+        "drm" -> "Drama"
+        "crm" -> "Crime"
+        "cmy" -> "Comedy"
+        "fnt" -> "Fantasy"
+        "hrr" -> "Horror"
+        else -> null
+    }
+
+    private fun fetchJustWatchIndiaJson(packageCodes: List<String>, limit: Int): String? {
+        val gql = """
+            query GetPopularTitles(${'$'}country: Country!, ${'$'}filter: TitleFilter, ${'$'}first: Int!) {
+              popularTitles(country: ${'$'}country, filter: ${'$'}filter, first: ${'$'}first) {
+                edges {
+                  node {
+                    id
+                    objectType
+                    content(country: ${'$'}country, language: "en") {
+                      title
+                      originalReleaseYear
+                      posterUrl
+                      shortDescription
+                      genres { shortName }
+                      scoring { imdbScore }
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val body = JSONObject().apply {
+            put("query", gql)
+            put("variables", JSONObject().apply {
+                put("country", "IN")
+                put("first", limit)
+                put("filter", JSONObject().put("packages", JSONArray(packageCodes)))
+            })
+        }.toString().toByteArray(Charsets.UTF_8)
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("https://apis.justwatch.com/graphql").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 6000
+                readTimeout = 6000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            conn.outputStream.use { it.write(body) }
+            if (conn.responseCode == 200) conn.inputStream.bufferedReader().use { it.readText() } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
     suspend fun prewarmTrailerIds(items: List<MediaItem> = allItems.take(16)) = withContext(Dispatchers.IO) {
         for (item in items) {
@@ -1205,9 +1390,34 @@ class CatalogRepository {
     }
 
     fun getTrendingByPlatform(platform: Platform): List<MediaItem> {
-        return allItems
-            .filter { it.platform == platform }
-            .sortedWith(compareByDescending<MediaItem> { isTrendingItem(it) }.thenByDescending { computeMatchPercent(it) })
+        val jwPrefix = "live_jw_${platform.name.lowercase()}_"
+        val items = allItems
+        // Only real platform-verified titles (never round-robin live_tv_/live_top_/live_mv_ random feeds).
+        val realCandidates = items.filter {
+            it.platform == platform &&
+                (it.id.startsWith(jwPrefix) || !it.id.startsWith("live_") || it.id.startsWith("live_ai_"))
+        }
+        val rankedTitles = platformLiveRanks[platform].orEmpty()
+        if (rankedTitles.isEmpty()) {
+            return realCandidates.sortedWith(
+                compareByDescending<MediaItem> { isTrendingItem(it) }.thenByDescending { computeMatchPercent(it) }
+            )
+        }
+        // Prefer curated entries when title matches (keeps trailers/watch metadata), ordered by live JustWatch IN rank!
+        val byTitle = linkedMapOf<String, MediaItem>()
+        for (item in realCandidates) {
+            val key = item.title.lowercase()
+            val prev = byTitle[key]
+            if (prev == null || (prev.id.startsWith(jwPrefix) && !item.id.startsWith(jwPrefix))) {
+                byTitle[key] = item
+            }
+        }
+        return byTitle.values.sortedWith(
+            compareBy<MediaItem> {
+                val idx = rankedTitles.indexOf(it.title.lowercase())
+                if (idx >= 0) idx else Int.MAX_VALUE
+            }.thenByDescending { isTrendingItem(it) }.thenByDescending { computeMatchPercent(it) }
+        )
     }
 
     private val titleRegexCache = ConcurrentHashMap<String, Regex>()

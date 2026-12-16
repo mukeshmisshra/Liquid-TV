@@ -59,7 +59,7 @@ object AutoPictureMode {
      */
     private val SPORT_REGEX = Regex(
         "(?<![\\p{L}\\p{M}\\p{N}])(?:" + SPORT_WORDS.joinToString("|") { Regex.escape(it) } + ")(?![\\p{L}\\p{M}\\p{N}])" +
-            "|(?<=[\\p{L}\\p{N}] )vs?\\.?(?= +[\\p{L}\\p{N}])"
+            "|\\b[a-z]{2,4} vs?\\.? [a-z]{2,4}\\b"
     )
     /** Music-video titles on YouTube ("Song ft. X", "Official Video", "Lyrical", "Video Song"…). */
     private val MUSIC_WORDS = listOf(
@@ -67,9 +67,12 @@ object AutoPictureMode {
         "video song", "full song", "audio song", " song ", "songs", "remix", "unplugged", "jukebox",
         "official mv", " mv ", "गाना", "गीत"
     )
-    private val MOVIE_WORDS = listOf("trailer", "movie", "film", "episode", "season", "full movie", "web series", "teaser")
+    private val MOVIE_WORDS = listOf(
+        "trailer", "teaser", "movie", "film", "episode", "season", "full movie", "web series",
+        "scene", "imax", "dolby", "fight", "clips", "4k", "hdr"
+    )
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
     private var foregroundPkg: String? = null
     private var mediaPkg: String? = null
     private var mediaTitle: String? = null
@@ -177,23 +180,27 @@ object AutoPictureMode {
         if (key == lastDecisionKey) return
         lastDecisionKey = key
         val current = PictureTuning.currentMode(c)
-        if (decision == current) return
+        val target = PictureTuning.hardwareModeForCurrent(current, decision)
+        if (target == current || PictureTuning.baseMode(current) == decision) return
         try {
-            Settings.Global.putInt(c.contentResolver, "picture_mode", decision)
+            Settings.Global.putInt(c.contentResolver, "picture_mode", target)
             // RemoteButtonService's picture_mode observer applies the tuning for the new mode.
         } catch (_: Exception) {
         }
     }
 
+    fun isMovieTitle(app: String, title: String?): Boolean =
+        app in YOUTUBE_APPS && title != null && MOVIE_WORDS.any { title.contains(it) }
+
     fun decide(c: Context, app: String, title: String?): Int {
         val p = prefs(c)
         if (isSport(title)) return p.getInt("pick_sport", PictureTuning.SPORT)
         if (isMusicVideo(app, title)) return p.getInt("pick_music", PictureTuning.MUSIC)
+        if (isMovieTitle(app, title)) return PictureTuning.MOVIE
         if (p.contains("pick_$app")) return p.getInt("pick_$app", PictureTuning.STANDARD)
         if (app in GAME_APPS || isGame(c, app)) return PictureTuning.GAME
         if (app in MUSIC_APPS) return PictureTuning.MUSIC
         if (app in MOVIE_APPS) return PictureTuning.MOVIE
-        if (app in YOUTUBE_APPS && title != null && MOVIE_WORDS.any { title.contains(it) }) return PictureTuning.MOVIE
         return homeDefault(c)
     }
 
@@ -201,8 +208,8 @@ object AutoPictureMode {
         val p = prefs(c)
         if (!p.contains("pick_$HOME")) {
             // First run: keep whatever the user had (Vivid on this TV) as the everyday default.
-            val cur = PictureTuning.currentMode(c)
-            p.edit().putInt("pick_$HOME", if (cur >= 0) cur else PictureTuning.STANDARD).apply()
+            val cur = PictureTuning.baseMode(PictureTuning.currentMode(c))
+            p.edit().putInt("pick_$HOME", if (PictureTuning.isManaged(cur)) cur else PictureTuning.STANDARD).apply()
         }
         return p.getInt("pick_$HOME", PictureTuning.STANDARD)
     }

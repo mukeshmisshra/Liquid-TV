@@ -33,6 +33,48 @@ object PictureTuning {
      */
     const val MUSIC = 0
 
+    // Hardware slots for HDR10 (14..20), HDR10+ (21..27) and HLG (28..34), in TvSettingsPlus order:
+    // [0]=User/Music, [1]=Standard, [2]=Vivid, [3]=Sport, [4]=Movie, [5]=Game, [6]=Energy Saving
+    private val SLOT_ORDER = listOf(MUSIC, STANDARD, VIVID, SPORT, MOVIE, GAME, ENERGY)
+    private val HDR10_RANGE = 14..20
+    private val HDR10PLUS_RANGE = 21..27
+    private val HLG_RANGE = 28..34
+    private val DOVI_MODES = setOf(5, 6, 13) // 5=DV Bright, 6=DV Dark, 13=DV Vivid
+
+    fun isHdrMode(mode: Int): Boolean = mode in 14..34
+    fun isDolbyVisionMode(mode: Int): Boolean = mode in DOVI_MODES
+
+    /** Maps any SDR, HDR10, HDR10+, or HLG hardware slot to its canonical base mode (MOVIE, MUSIC, ...). */
+    fun baseMode(mode: Int): Int = when (mode) {
+        in HDR10_RANGE -> SLOT_ORDER[mode - 14]
+        in HDR10PLUS_RANGE -> SLOT_ORDER[mode - 21]
+        in HLG_RANGE -> SLOT_ORDER[mode - 28]
+        6 -> MOVIE
+        13 -> VIVID
+        5 -> STANDARD
+        else -> mode
+    }
+
+    /** Resolves [logicalMode] (SDR constant) to the matching hardware slot for the TV's current signal (SDR vs HDR/HLG/DV). */
+    fun hardwareModeFor(c: Context, logicalMode: Int): Int = hardwareModeForCurrent(currentMode(c), logicalMode)
+
+    fun hardwareModeForCurrent(cur: Int, logicalMode: Int): Int {
+        val base = baseMode(logicalMode)
+        val idx = SLOT_ORDER.indexOf(base)
+        if (idx < 0) return base
+        return when (cur) {
+            in HDR10_RANGE -> 14 + idx
+            in HDR10PLUS_RANGE -> 21 + idx
+            in HLG_RANGE -> 28 + idx
+            in DOVI_MODES -> when (base) {
+                MOVIE, ENERGY -> 6
+                VIVID, SPORT -> 13
+                else -> 5
+            }
+            else -> base
+        }
+    }
+
     private const val K_BACKLIGHT = "picture_backlight"
     private const val K_CONTRAST = "picture_contrast"
     private const val K_SATURATION = "picture_saturation"
@@ -46,6 +88,8 @@ object PictureTuning {
     private const val K_DNR = "tv_picture_advance_video_dnr"               // 0 Off .. 3 High
     private const val K_MPEG_NR = "tv_picture_advance_video_mpeg_nr"       // 0 Off .. 3 High (block noise)
     private const val K_ADAPTIVE_LUMA = "tv_picture_video_adaptive_luma_control" // 0 Off .. 3 High
+    private const val K_FLESH_TONE = "tv_picture_video_flesh_tone"             // TV-wide: 0 Off, 1 Low .. 4
+    private const val K_DE_CONTOUR = "tv_picture_video_de_counter"             // TV-wide: 0 Off, 1 Low .. 4
     private const val K_AISR = "tv_picture_video_aisr"             // TV-wide
     private const val K_LOW_BLUE = "tv_picture_video_low_bluelight" // TV-wide, 0 Off .. 3 High
 
@@ -70,12 +114,12 @@ object PictureTuning {
         )
 
     private val SOUND: Map<Int, Map<String, Int>> = mapOf(
-        sound(MOVIE, 2, 1, 1, 0),
-        sound(STANDARD, 8, 1, 1, 1),
-        sound(VIVID, 2, 1, 1, 0),      // Vivid sounds like Movie (user's choice)
-        sound(SPORT, 9, 2, 1, 1),
-        sound(GAME, 4, 0, 1, 0),
-        sound(ENERGY, 5, 2, 0, 1),
+        sound(MOVIE, 2, 1, 1, 0, bass = 55),
+        sound(STANDARD, 8, 1, 1, 1, bass = 50),
+        sound(VIVID, 2, 1, 1, 0, bass = 55),      // Vivid sounds like Movie (user's choice)
+        sound(SPORT, 9, 2, 1, 1, bass = 52),
+        sound(GAME, 4, 0, 1, 0, bass = 55),
+        sound(ENERGY, 5, 2, 0, 1, bass = 48),
         // Music: Dolby Music, wide stage, full dynamics, no dialogue lift, extra bass.
         sound(MUSIC, 3, 0, 1, 0, bass = 65)
     )
@@ -107,14 +151,13 @@ object PictureTuning {
     private val TUNED: Map<Int, Map<String, Int>> = mapOf(
         //                bl  con sat shp tmp gam mjc lc  bs gm dnr mpg luma
         MOVIE to profile(100, 50, 50, 0, 3, 1, 1, 1, 0, 0, 0, 1, 0),
-        SPORT to profile(100, 60, 55, 6, 2, 2, 2, 2, 0, 0, 1, 1, 2),
-        VIVID to profile(100, 70, 55, 6, 1, 2, 2, 2, 0, 0, 1, 1, 2),
-        STANDARD to profile(100, 50, 50, 5, 2, 2, 1, 2, 0, 0, 1, 1, 1),
+        SPORT to profile(100, 58, 55, 5, 2, 2, 2, 2, 0, 0, 1, 1, 2),
+        VIVID to profile(100, 62, 54, 4, 1, 2, 2, 2, 0, 0, 1, 1, 2),
+        STANDARD to profile(100, 50, 50, 3, 2, 2, 1, 2, 0, 0, 1, 1, 1),
         GAME to profile(100, 50, 55, 3, 2, 2, 0, 1, 0, 1, 0, 0, 1),
-        ENERGY to profile(60, 50, 50, 5, 3, 2, 1, 1, 0, 0, 1, 1, 1),
-        // Music videos: neutral white, richer colour for stage lights, punchy but not clipped,
-        // light sharpening, low motion smoothing (most clips are 24/30 fps).
-        MUSIC to profile(100, 55, 58, 4, 2, 2, 1, 2, 0, 0, 1, 1, 1)
+        ENERGY to profile(60, 50, 50, 3, 3, 2, 1, 1, 0, 0, 1, 1, 1),
+        // Music videos: neutral white, richer stage lighting without clipping faces, clean smoothness.
+        MUSIC to profile(100, 55, 56, 3, 2, 2, 1, 2, 0, 0, 1, 1, 1)
     )
 
     /*
@@ -129,15 +172,15 @@ object PictureTuning {
     private const val K_GAIN_G = "tv_picture_color_tune_gain_green"
     private const val K_GAIN_B = "tv_picture_color_tune_gain_blue"
     private val NEUTRAL_WB = mapOf(K_GAIN_R to 47, K_GAIN_G to 48, K_GAIN_B to 53)
+    private val VIVID_SKIN_WB = mapOf(K_GAIN_R to 49, K_GAIN_G to 49, K_GAIN_B to 51)
     private val FACTORY_CAL = mapOf(K_BRIGHTNESS to 50, K_GAIN_R to 50, K_GAIN_G to 50, K_GAIN_B to 50)
     private val CALIBRATED: Map<Int, Map<String, Int>> = mapOf(
-        // Movie, checked on its own in a dim room: backlight 80 (at 100 the LCD glow turned black
-        // grey), brightness 41 (darkest bar faint), contrast 48 (fewer tinted near-white bars than
-        // at 55, all 7 still distinct), and a lighter warm-white correction than Standard.
-        MOVIE to mapOf(K_BACKLIGHT to 80, K_BRIGHTNESS to 41, K_CONTRAST to 48,
+        // Movie: daytime backlight 90 / brightness 44 / contrast 52 keeps shadows visible in daylight
+        // while keeping warm film balance; Night rule still dims backlight cleanly to 75 at 22:00+.
+        MOVIE to mapOf(K_BACKLIGHT to 90, K_BRIGHTNESS to 44, K_CONTRAST to 52,
             K_GAIN_R to 48, K_GAIN_G to 49, K_GAIN_B to 52),
         STANDARD to mapOf(K_BRIGHTNESS to 43, K_CONTRAST to 55) + NEUTRAL_WB,
-        VIVID to mapOf(K_BRIGHTNESS to 43),
+        VIVID to mapOf(K_BRIGHTNESS to 43) + VIVID_SKIN_WB,
         SPORT to mapOf(K_BRIGHTNESS to 43) + NEUTRAL_WB,
         GAME to mapOf(K_BRIGHTNESS to 43, K_CONTRAST to 55) + NEUTRAL_WB,
         ENERGY to mapOf(K_BRIGHTNESS to 43),
@@ -155,12 +198,12 @@ object PictureTuning {
 
     private fun aisrFor(mode: Int, original: Boolean) = when {
         original -> 3
-        mode == MOVIE -> 1
         mode == GAME -> 0
-        else -> 3
+        else -> 2
     }
 
     private const val NIGHT_BACKLIGHT = 75
+    private const val NIGHT_HDR_BACKLIGHT = 85
 
     /** Test hook only (adb broadcast): null = follow the clock. */
     @Volatile var forceNight: Boolean? = null
@@ -171,11 +214,11 @@ object PictureTuning {
         return h >= 22 || h < 6
     }
 
-    fun isManaged(mode: Int) = TUNED.containsKey(mode)
+    fun isManaged(mode: Int): Boolean = TUNED.containsKey(baseMode(mode)) || isDolbyVisionMode(mode)
 
     private fun prefs(c: Context) = c.getSharedPreferences("picture_tuning", Context.MODE_PRIVATE)
 
-    fun usesOriginal(c: Context, mode: Int) = prefs(c).getBoolean("orig_$mode", false)
+    fun usesOriginal(c: Context, mode: Int) = prefs(c).getBoolean("orig_${baseMode(mode)}", false)
 
     /**
      * [restoreUserValues]: for Music, switching to Original also puts back the User values saved before
@@ -183,8 +226,9 @@ object PictureTuning {
      * own recipe right after.
      */
     fun setUsesOriginal(c: Context, mode: Int, original: Boolean, restoreUserValues: Boolean = true) {
-        val e = prefs(c).edit().putBoolean("orig_$mode", original)
-        if (mode == MUSIC) e.putBoolean(K_USER_RESTORE_PENDING, original && restoreUserValues)
+        val base = baseMode(mode)
+        val e = prefs(c).edit().putBoolean("orig_$base", original)
+        if (base == MUSIC) e.putBoolean(K_USER_RESTORE_PENDING, original && restoreUserValues)
         e.apply()
     }
 
@@ -268,14 +312,15 @@ object PictureTuning {
      */
     fun adoptOwnerValues(c: Context, mode: Int): List<String> {
         if (currentMode(c) != mode) return emptyList()
+        val baseKey = baseMode(mode)
         val cr = c.contentResolver
         val want = expected(c, mode, night = false)
         val night = isNight()
-        val stored = ownerOverrides(c, mode)
+        val stored = ownerOverrides(c, baseKey)
         val current = stored.toMutableMap()
         val lines = mutableListOf<String>()
-        val tunable = (TUNED[mode].orEmpty().keys + CALIBRATED[mode].orEmpty().keys + FACTORY_CAL.keys +
-            ORIGINAL[mode].orEmpty().keys + SOUND[mode].orEmpty().keys)
+        val tunable = (TUNED[baseKey].orEmpty().keys + CALIBRATED[baseKey].orEmpty().keys + FACTORY_CAL.keys +
+            ORIGINAL[baseKey].orEmpty().keys + SOUND[baseKey].orEmpty().keys)
         val expectedNow = expected(c, mode).filterKeys { it in tunable }
         val live = expectedNow.keys.associateWith { k ->
             try { Settings.Global.getInt(cr, k, Int.MIN_VALUE) } catch (_: Exception) { Int.MIN_VALUE }
@@ -288,7 +333,7 @@ object PictureTuning {
         }
         lastCleanScanMs = System.currentTimeMillis()
         if (lines.isNotEmpty()) c.getSharedPreferences(OWNER_PREFS, Context.MODE_PRIVATE).edit()
-            .putString("m$mode", org.json.JSONObject(current as Map<*, *>).toString()).apply()
+            .putString("m$baseKey", org.json.JSONObject(current as Map<*, *>).toString()).apply()
         return lines
     }
 
@@ -297,35 +342,66 @@ object PictureTuning {
 
     /** The values [mode] should have right now (tuning + night rules), TV-wide keys included. */
     private fun expected(c: Context, mode: Int, night: Boolean = isNight()): Map<String, Int> {
-        val original = usesOriginal(c, mode)
-        val base = (if (original) ORIGINAL else TUNED)[mode]
+        val baseKey = baseMode(mode)
+        val hdr = isHdrMode(mode)
+        val original = usesOriginal(c, baseKey)
+        val base = (if (original) ORIGINAL else TUNED)[baseKey]
         val out = linkedMapOf<String, Int>()
         // The owner's own values first, so the night rules below still apply on top of them.
-        val owner = ownerOverrides(c, mode)
-        if (base != null) {
-            val tuned = merge(if (original) base + FACTORY_CAL else base + (CALIBRATED[mode] ?: emptyMap()), owner)
+        val owner = ownerOverrides(c, baseKey)
+        if (base != null && !isDolbyVisionMode(mode)) {
+            val baseCal = when {
+                original -> FACTORY_CAL
+                hdr -> (CALIBRATED[baseKey] ?: emptyMap()).toMutableMap().apply {
+                    // HDR EOTF needs full backlight, neutral black floor (49) and local contrast so highlights pop without crushed shadows.
+                    put(K_BACKLIGHT, if (baseKey == ENERGY) 75 else 100)
+                    put(K_BRIGHTNESS, 49)
+                    if (baseKey == MOVIE) put(K_LOCAL_CONTRAST, 2)
+                }
+                else -> CALIBRATED[baseKey] ?: emptyMap()
+            }
+            val tuned = merge(base + baseCal, owner)
             tuned.forEach { (k, v) ->
                 out[k] = when {
-                    k == K_BACKLIGHT && night && mode != ENERGY -> minOf(v, NIGHT_BACKLIGHT)
+                    k == K_BACKLIGHT && night && baseKey != ENERGY ->
+                        minOf(v, if (hdr) NIGHT_HDR_BACKLIGHT else NIGHT_BACKLIGHT)
                     // Warm white at night (less blue, easier on the eyes); Game keeps its colours.
-                    k == K_TEMP && night && mode != GAME -> 3
+                    k == K_TEMP && night && baseKey != GAME -> 3
                     else -> v
                 }
             }
-            out[K_AISR] = aisrFor(mode, original)
+            out[K_AISR] = if (hdr && !original && baseKey == MOVIE) 2 else aisrFor(baseKey, original)
+            val naturalSkin = if (original || baseKey == GAME) 0 else 1
+            out[K_FLESH_TONE] = naturalSkin
+            out[K_DE_CONTOUR] = naturalSkin
         }
-        SOUND[mode]?.let { merge(it, owner) }?.forEach { (k, v) ->
+        SOUND[baseKey]?.let { merge(it, owner) }?.forEach { (k, v) ->
             out[k] = when {
-                // Night: even out loud scenes and keep dialogue clear (not while gaming).
-                k == K_LEVELER && night && mode != GAME -> 1
-                k == K_DIALOG && night && mode != GAME -> maxOf(v, 2)
+                // Night: even out loud jumps on video modes, and lift dialogue (not Music/Game, so songs stay full-range).
+                k == K_LEVELER && night && baseKey != GAME && baseKey != MUSIC -> 1
+                k == K_DIALOG && night && baseKey != GAME && baseKey != MUSIC -> maxOf(v, 2)
                 else -> v
             }
         }
         // Night eye-comfort in every mode (also User) except Game (no extra colour processing
         // while playing); off again in the daytime.
-        out[K_LOW_BLUE] = if (night && mode != GAME) 1 else 0
+        out[K_LOW_BLUE] = if (night && baseKey != GAME) 1 else 0
         return out
+    }
+
+    /** Short sound/voice summary for UI display (matches the TV-wide Dolby values written for [mode]). */
+    fun soundLabel(mode: Int, night: Boolean = isNight()): String {
+        val m = baseMode(mode)
+        val base = when (m) {
+            MOVIE, VIVID -> "Dolby Movie · Voice Low · Atmos"
+            MUSIC -> "Dolby Music · Bass 65 · Atmos"
+            SPORT -> "Dolby Stadium · Voice Med · Atmos"
+            GAME -> "Dolby Game · Zero-Delay · Atmos"
+            ENERGY -> "Dolby News · Voice Focus · Atmos"
+            STANDARD -> "Dolby Standard · Voice Low · Atmos"
+            else -> "Dolby Audio"
+        }
+        return if (night && m != GAME && m != MUSIC) "$base · Night Voice+" else base
     }
 
     /** Keys whose live value differs from what [mode] should have, as "key now->want". */
@@ -343,7 +419,8 @@ object PictureTuning {
         // The picture mode may have changed again while we waited: never write into the wrong mode.
         if (currentMode(c) != mode) return
         val cr = c.contentResolver
-        if (mode == MUSIC) {
+        val base = baseMode(mode)
+        if (base == MUSIC && !isHdrMode(mode)) {
             if (usesOriginal(c, MUSIC)) restoreUserValues(c) else backupUserValues(c)
         }
         expected(c, mode).forEach { (k, v) ->

@@ -28,12 +28,18 @@ object DailyPicks {
     /** Reason shown in the hero when a picked item is focused. */
     fun reasonFor(itemId: String): String? = reasons[itemId]
 
+    fun invalidateCache() {
+        memCached = null
+    }
+
     fun cached(context: Context, catalog: CatalogRepository): List<Pick> {
         val list = memCached ?: run {
             val root = load(context) ?: return emptyList()
             parse(root, catalog).also { memCached = it }
         }
-        return list.filterNot { TasteProfile.isWatched(it.item.id) }.also { publish(it) }
+        return list.filterNot { TasteProfile.isWatched(it.item.id) }
+            .map { Pick(LatestRelease.fresh(context, it.item), it.why) }
+            .also { publish(it) }
     }
 
     suspend fun refreshIfNeeded(context: Context, catalog: CatalogRepository, prefs: PrefsManager, force: Boolean = false): List<Pick> {

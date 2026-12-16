@@ -28,6 +28,8 @@ class BootAgentReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             try {
+                RemoteButtonService.ensureEnabled(appCtx)
+                MediaWatchService.ensureEnabled(appCtx)
                 WifiAutoReconnectManager.start(appCtx)
                 // The agent cycle runs in the agent's own scope and can take longer than the
                 // broadcast deadline. Holding the broadcast open for it caused an ANR on

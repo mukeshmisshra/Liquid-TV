@@ -304,7 +304,10 @@ class MainActivity : android.app.Activity() {
             if (lastCatalogDayKey.isNotBlank() && todayKey != lastCatalogDayKey) {
                 lastCatalogDayKey = todayKey
                 scope.launch {
-                    if (catalog.refreshLiveCatalog(this@MainActivity)) {
+                    val catalogUpdated = catalog.refreshLiveCatalog(this@MainActivity)
+                    val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.allItems)
+                    if (catalogUpdated || latestChanged > 0) {
+                        DailyPicks.invalidateCache()
                         refreshPersonalizedData()
                         updateHero(personalHero())
                         updateTrendingSpotlight(catalog.getTrendingSpotlight())
@@ -384,6 +387,7 @@ class MainActivity : android.app.Activity() {
                 clockHandler.post(sleepTick)
             }
         setContentView(rootFrame)
+        catalog.bindContext(this)
 
         loadApps()
         refreshPersonalizedData()
@@ -400,8 +404,21 @@ class MainActivity : android.app.Activity() {
         }
         WifiAutoReconnectManager.start(this)
         scope.launch {
+            val platformUpdated = catalog.refreshPlatformTrending(this@MainActivity)
+            val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.allItems)
+            if (platformUpdated || latestChanged > 0) {
+                DailyPicks.invalidateCache()
+                refreshPersonalizedData()
+                updateHero(personalHero())
+                updateTrendingSpotlight(catalog.getTrendingSpotlight())
+            }
+        }
+        scope.launch {
             catalog.researchLiveTrendingShowsAndMovies(this@MainActivity)
-            if (catalog.refreshLiveCatalog(this@MainActivity)) {
+            val catalogUpdated = catalog.refreshLiveCatalog(this@MainActivity)
+            val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.allItems)
+            if (catalogUpdated || latestChanged > 0) {
+                DailyPicks.invalidateCache()
                 refreshPersonalizedData()
                 updateTrendingSpotlight(catalog.getTrendingSpotlight())
             }
@@ -973,6 +990,14 @@ class MainActivity : android.app.Activity() {
     private fun showStatusSheet() {
         val blocked = lastAdBlockResult?.let { "  (${it.blockedCount}/${it.totalTested} blocked)" } ?: ""
         val rows = listOf(
+            Triple(R.drawable.ic_line_tune, "Picture & sound modes") {
+                if (!RemoteButtonService.showPictureModePopup()) showGlassActionSheet(
+                    heading = "Picture modes need Accessibility ON",
+                    accent = LiquidTheme.FOCUS_PRIMARY,
+                    returnFocus = statusChip,
+                    actions = listOf("Open Accessibility" to { appRepo.openSettingsSection("SETTINGS_ACCESSIBILITY") }, "Close" to {})
+                )
+            },
             Triple(R.drawable.ic_line_shield, "Ad blocking: ${AdBlockController.currentLabel(this)}$blocked") { showAdBlockSheet() },
             Triple(R.drawable.ic_line_movie, "Motion: ${cinemaBtn.text}   ›") { toggleCinemaMode() },
             Triple(R.drawable.ic_line_palette, "Theme: ${LiquidTheme.preset.label}   ›") { showThemeChooser() },
@@ -1965,7 +1990,6 @@ class MainActivity : android.app.Activity() {
         val capsule = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
             val p = LiquidTheme.dp(context, 4f)
             setPadding(p, p, p, p)
         }
@@ -1976,7 +2000,7 @@ class MainActivity : android.app.Activity() {
                 LiquidTheme.glassDrawable(context, 14f, true, 0xFFFFFFFF.toInt(), 0xFA)
             }
         }
-        capsule.addView(slidingLivePill, FrameLayout.LayoutParams(LiquidTheme.dp(this, 90f), LiquidTheme.dp(this, 28f), Gravity.START or Gravity.CENTER_VERTICAL))
+        capsule.addView(slidingLivePill, FrameLayout.LayoutParams(LiquidTheme.dp(this, 70f), LiquidTheme.dp(this, 28f), Gravity.START or Gravity.CENTER_VERTICAL))
         val filterRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1987,11 +2011,13 @@ class MainActivity : android.app.Activity() {
         for (f in LiveFilter.values()) {
             val btn = TextView(this).apply {
                 text = f.label
-                textSize = 13f
+                textSize = 12.2f
+                maxLines = 1
+                isSingleLine = true
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 isFocusable = true
                 isClickable = true
-                setPadding(LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f))
+                setPadding(LiquidTheme.dp(context, 8.5f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 8.5f), LiquidTheme.dp(context, 6f))
                 setOnFocusChangeListener { _, hasFocus ->
                     if (hasFocus && activeLiveFilter != f) selectLiveFilter(f, animated = true) else styleLiveFilterButtons()
                 }
@@ -2014,12 +2040,12 @@ class MainActivity : android.app.Activity() {
         // India + World, and every filter follows it.
         liveScopeButton = TextView(this).apply {
             maxLines = 1
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
             isClickable = true
             gravity = Gravity.CENTER
-            setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 10f))
+            setPadding(LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 10f))
             setOnFocusChangeListener { _, _ -> styleLiveScopeButton() }
             setOnClickListener {
                 activeLiveScope = activeLiveScope.next()
@@ -2034,27 +2060,28 @@ class MainActivity : android.app.Activity() {
         }
         styleLiveScopeButton()
         headerRow.addView(liveScopeButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = LiquidTheme.dp(this@MainActivity, 10f)
+            marginEnd = LiquidTheme.dp(this@MainActivity, 8f)
         })
-        // The filters scroll sideways with the remote, so a new type never pushes Search off screen.
+        // Clean outer glass capsule around the filter scroller: no blurry fading edge or clipped capsule border.
         val filterScroller = android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             isFocusable = false
-            // A soft fade at the edge says more filters are there (a cut-off "Kids" looked broken).
-            isHorizontalFadingEdgeEnabled = true
-            setFadingEdgeLength(LiquidTheme.dp(context, 36f))
-            // Clipped to its own bounds (filters must not show under the Search button); the
-            // padding leaves room for a focused filter's grow.
+            isHorizontalFadingEdgeEnabled = false
             clipChildren = true
             clipToPadding = false
-            val v = LiquidTheme.dp(context, 6f)
-            setPadding(LiquidTheme.dp(context, 6f), v, LiquidTheme.dp(context, 6f), v)
+            val v = LiquidTheme.dp(context, 4f)
+            setPadding(LiquidTheme.dp(context, 4f), v, LiquidTheme.dp(context, 4f), v)
             addView(capsule)
         }
-        // headerRow lets focused buttons grow past their bounds, which also let scrolled filters
-        // draw over the language and Search buttons: this frame clips them to the filter area.
         val filterClip = FrameLayout(this).apply {
             clipChildren = true
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, LiquidTheme.dpF(context, 18f))
+                }
+            }
+            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
             addView(filterScroller)
         }
         headerRow.addView(filterClip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -2062,12 +2089,12 @@ class MainActivity : android.app.Activity() {
         liveSearchButton = TextView(this).apply {
             text = "🔍 Search"
             maxLines = 1
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
             isClickable = true
             gravity = Gravity.CENTER
-            setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 10f))
+            setPadding(LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 10f))
             setOnFocusChangeListener { _, _ -> styleLiveSearchButton() }
             setOnClickListener { showLiveSearchDialog() }
             setOnKeyListener { _, keyCode, event ->
@@ -2078,7 +2105,7 @@ class MainActivity : android.app.Activity() {
         }
         styleLiveSearchButton()
         headerRow.addView(liveSearchButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginStart = LiquidTheme.dp(this@MainActivity, 10f)
+            marginStart = LiquidTheme.dp(this@MainActivity, 8f)
         })
         liveHintLabel = TextView(this).apply {
             text = "OK to play"
@@ -2755,13 +2782,14 @@ class MainActivity : android.app.Activity() {
      */
     private fun reviveRemoteServiceIfDead() {
         scope.launch {
-            kotlinx.coroutines.delay(4000)
+            kotlinx.coroutines.delay(2500)
             if (RemoteButtonService.isBound()) {
                 com.liquidtv.launcher.data.BugHunter.repairInterruptedFlip(this@MainActivity)
                 return@launch
             }
-            // Finishes even if the launcher closes meanwhile (see flipRemoteService).
-            com.liquidtv.launcher.data.BugHunter.flipRemoteService(this@MainActivity)
+            if (!com.liquidtv.launcher.data.BugHunter.flipRemoteService(this@MainActivity)) {
+                RemoteButtonService.ensureEnabled(this@MainActivity)
+            }
         }
     }
 

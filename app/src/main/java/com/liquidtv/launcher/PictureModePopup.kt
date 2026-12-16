@@ -49,12 +49,13 @@ class PictureModePopup(private val context: Context) {
     private var previewed = false
     private val previewRunnable = Runnable {
         val m = modes.getOrNull(focusIdx) ?: return@Runnable
-        if (root == null || m.value == PictureTuning.currentMode(context)) return@Runnable
+        val hw = PictureTuning.hardwareModeFor(context, m.value)
+        if (root == null || hw == PictureTuning.currentMode(context)) return@Runnable
         try {
-            Settings.Global.putInt(context.contentResolver, "picture_mode", m.value)
+            Settings.Global.putInt(context.contentResolver, "picture_mode", hw)
             previewed = true
-            refreshTexts(m.value)
-            title?.text = "Preview: ${m.label}  ·  OK to keep, Back to cancel"
+            refreshTexts(hw)
+            title?.text = "Preview: ${m.label}  ·  ${PictureTuning.soundLabel(m.value)}  ·  OK to keep"
         } catch (_: Exception) {
         }
     }
@@ -140,7 +141,7 @@ class PictureModePopup(private val context: Context) {
             panel.animate().alpha(1f).translationY(0f).setDuration(220L)
                 .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
             val current = PictureTuning.currentMode(context)
-            focusIdx = modes.indexOfFirst { it.value == current }.coerceAtLeast(0)
+            focusIdx = modes.indexOfFirst { it.value == PictureTuning.baseMode(current) }.coerceAtLeast(0)
             refreshTexts(null)
             paint()
             bumpTimer()
@@ -214,13 +215,14 @@ class PictureModePopup(private val context: Context) {
     private fun applyMode(m: Mode) {
         handler.removeCallbacks(previewRunnable)
         confirmed = true
+        val hw = PictureTuning.hardwareModeFor(context, m.value)
         try {
-            Settings.Global.putInt(context.contentResolver, "picture_mode", m.value)
+            Settings.Global.putInt(context.contentResolver, "picture_mode", hw)
         } catch (_: Exception) {
             title?.text = "Could not change picture mode"
             return
         }
-        refreshTexts(m.value)
+        refreshTexts(hw)
         title?.text = if (AutoPictureMode.isEnabled(context)) {
             val where = AutoPictureMode.rememberUserPick(context, m.value)
             when (where) {
@@ -230,9 +232,9 @@ class PictureModePopup(private val context: Context) {
                 else -> "${m.label} remembered for $where"
             }
         } else "${m.label} applied"
-        // Tuning (incl. TV-wide AI sharpness / night values) after the TV has loaded the mode.
-        // The service's picture_mode observer does the same; doing it here covers re-picking the same mode.
-        handler.postDelayed({ PictureTuning.applyFor(context, m.value) }, 1500L)
+        // Tuning (incl. HDR/SDR picture values, Dolby sound/Atmos/Bass, and night rules) after TV loads the mode.
+        handler.postDelayed({ PictureTuning.applyFor(context, hw) }, 1200L)
+        handler.postDelayed({ PictureTuning.applyFor(context, hw) }, 3500L)
         handler.removeCallbacks(autoHide)
         handler.postDelayed(autoHide, 700L)
     }
@@ -262,23 +264,27 @@ class PictureModePopup(private val context: Context) {
 
     private fun refreshTexts(selectedOverride: Int?) {
         val current = selectedOverride ?: PictureTuning.currentMode(context)
+        val base = PictureTuning.baseMode(current)
         if (selectedOverride == null) {
-            title?.text = if (PictureTuning.isNight()) "Picture Mode  ·  Night" else "Picture Mode"
+            val hdrTag = if (PictureTuning.isHdrMode(current)) " HDR" else if (PictureTuning.isDolbyVisionMode(current)) " DV" else ""
+            val nightTag = if (PictureTuning.isNight()) "  ·  Night" else ""
+            title?.text = "Picture Mode$hdrTag$nightTag  ·  ${PictureTuning.soundLabel(base)}"
         }
         modes.forEachIndexed { i, m -> rows.getOrNull(i)?.text = m.label }
         val toggle = rows.getOrNull(modes.size) ?: return
         toggle.text = when {
             !PictureTuning.isManaged(current) -> "Tuning: Off"
-            PictureTuning.usesOriginal(context, current) -> "Tuning: Original"
+            PictureTuning.usesOriginal(context, base) -> "Tuning: Original"
             else -> "Tuning: Expert"
         }
         rows.getOrNull(modes.size + 1)?.text = if (AutoPictureMode.isEnabled(context)) "Auto: On" else "Auto: Off"
-        paint(current)
+        paint(base)
     }
 
-    private fun paint(current: Int = PictureTuning.currentMode(context)) {
+    private fun paint(current: Int = PictureTuning.baseMode(PictureTuning.currentMode(context))) {
+        val baseCurrent = PictureTuning.baseMode(current)
         rows.forEachIndexed { i, row ->
-            val selected = i < modes.size && modes[i].value == current
+            val selected = i < modes.size && modes[i].value == baseCurrent
             row.background = pill(i == focusIdx, selected, i >= modes.size)
             row.typeface = if (i == focusIdx || selected) com.liquidtv.launcher.ui.LiquidTheme.fontSemibold(context)
             else com.liquidtv.launcher.ui.LiquidTheme.fontRegular(context)
