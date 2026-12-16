@@ -379,18 +379,24 @@ object LiveTvRepository {
      * names that start with it first, then Indian channels before the world's.
      */
     fun search(query: String): List<LiveChannel> {
-        val q = normalize(query).replace(Regex("\\bnat ?geo\\b"), "national geographic")
-        if (q.isBlank()) return emptyList()
-        val compact = q.replace(" ", "")
-        val words = q.split(" ")
+        val typed = normalize(query)
+        if (typed.isBlank()) return emptyList()
+        // "nat geo" also finds "National Geographic", and still finds names that say "Nat Geo".
+        val expanded = typed.replace(Regex("\\bnat ?geo\\b"), "national geographic")
+        val queries = listOf(typed, expanded).distinct()
+        fun matches(n: String, q: String): Boolean {
+            val words = q.split(" ")
+            return n.contains(q) || n.replace(" ", "").contains(q.replace(" ", "")) ||
+                words.all { w -> n.split(" ").any { it.startsWith(w) } }
+        }
         return channels.filter { c ->
             val n = normalize(c.name)
-            n.contains(q) || n.replace(" ", "").contains(compact) || words.all { w -> n.split(" ").any { it.startsWith(w) } }
+            queries.any { matches(n, it) }
         }.sortedBy { c ->
             val n = normalize(c.name)
             when {
-                n.startsWith(q) -> 0
-                n.contains(q) -> 1
+                queries.any { n.startsWith(it) } -> 0
+                queries.any { n.contains(it) } -> 1
                 else -> 2
             }
         }
