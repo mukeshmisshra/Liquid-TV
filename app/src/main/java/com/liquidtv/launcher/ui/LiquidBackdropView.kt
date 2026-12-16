@@ -90,7 +90,8 @@ class LiquidBackdropView(context: Context) : View(context) {
         val scrim = Paint().apply {
             shader = LinearGradient(
                 0f, 0f, 0f, bh.toFloat(),
-                intArrayOf(0x6E04070E.toInt(), 0x3004070E, 0xAA04070E.toInt()),
+                // Lighter than before: with clear glass the wallpaper is part of the look.
+                intArrayOf(0x4C04070E, 0x1804070E, 0x8C04070E.toInt()),
                 floatArrayOf(0f, 0.42f, 1f),
                 Shader.TileMode.CLAMP
             )

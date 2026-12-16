@@ -1238,6 +1238,7 @@ class MainActivity : android.app.Activity() {
                 }
             )
             LiquidTheme.applyFocusSpring(btn, focused, 1.16f, 2f)
+            LiquidTheme.legible(btn)
         }
         // Keep the sliding backdrop pill strictly underneath the text row so labels never vanish
         slidingPill.translationZ = 0f
@@ -1564,6 +1565,7 @@ class MainActivity : android.app.Activity() {
         val title = TextView(this).apply {
             textSize = 27f
             setTextColor(LiquidTheme.TEXT_PRIMARY)
+            LiquidTheme.legible(this)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1576,6 +1578,7 @@ class MainActivity : android.app.Activity() {
             textSize = 12f
             // Neutral, so blue stays the colour of focus and buttons.
             setTextColor(LiquidTheme.TEXT_SECONDARY)
+            LiquidTheme.legible(this)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
         leftInfo.addView(meta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -1585,6 +1588,7 @@ class MainActivity : android.app.Activity() {
         val synopsis = TextView(this).apply {
             textSize = 12.5f
             setTextColor(LiquidTheme.TEXT_SECONDARY)
+            LiquidTheme.legible(this)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -2060,6 +2064,7 @@ class MainActivity : android.app.Activity() {
             if (b.hasFocus()) 0xE6 else if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
         b.setTextColor(if (b.hasFocus() && !LiquidTheme.isJetBlack) 0xFF000000.toInt() else LiquidTheme.TEXT_PRIMARY)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
+        LiquidTheme.legible(b)
         b.scaleY = b.scaleX
     }
 
@@ -2076,6 +2081,7 @@ class MainActivity : android.app.Activity() {
         }
         b.setTextColor(if (b.hasFocus() && !LiquidTheme.isJetBlack) 0xFF000000.toInt() else LiquidTheme.TEXT_PRIMARY)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
+        LiquidTheme.legible(b)
         b.scaleY = b.scaleX
     }
 
@@ -2268,6 +2274,7 @@ class MainActivity : android.app.Activity() {
             if (b.hasFocus()) 0xF0 else if (on) 0xA0 else 0x70)
         b.setTextColor(if (b.hasFocus()) Color.WHITE else if (on) Color.WHITE else LiquidTheme.ACCENT_ROSE)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
+        LiquidTheme.legible(b)
         b.scaleY = b.scaleX
     }
 

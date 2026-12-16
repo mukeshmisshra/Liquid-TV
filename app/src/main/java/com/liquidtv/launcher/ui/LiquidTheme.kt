@@ -95,6 +95,15 @@ object LiquidTheme {
     /**
      * Builds an iOS/tvOS Liquid Glass capsule/card drawable adapting cleanly to Jet Black or Light.
      */
+    /**
+     * A soft shadow under text that sits on clear glass, so it stays readable over a bright
+     * wallpaper (the glass itself no longer hides what is behind it).
+     */
+    fun legible(tv: android.widget.TextView) {
+        if (isJetBlack) tv.setShadowLayer(7f, 0f, 1.5f, 0xC0000000.toInt())
+        else tv.setShadowLayer(5f, 0f, 1f, 0x80FFFFFF.toInt())
+    }
+
     fun glassDrawable(
         context: Context,
         cornerDp: Float = 20f,
@@ -113,41 +122,30 @@ object LiquidTheme {
         val specTop: Int
 
         if (isJetBlack) {
-            val topA = if (focused) 0xFA else fillAlpha.coerceAtLeast(0x94)
-            val botA = if (focused) 0xFC else (fillAlpha + 20).coerceAtMost(0xEE)
-            when (preset) {
-                ThemePreset.MIDNIGHT_OCEAN -> {
-                    baseColor = if (focused) Color.argb(topA, 14, 78, 114) else Color.argb(topA, 10, 20, 38)
-                    baseBottom = if (focused) Color.argb(botA, 7, 42, 68) else Color.argb(botA, 4, 10, 20)
-                    strokeColor = if (focused) accentColor else 0x3C38BDF8
-                    specTop = if (focused) 0x8CE0F2FE.toInt() else 0x2A7DD3FC
-                }
-                ThemePreset.WARM_CINEMA -> {
-                    baseColor = if (focused) Color.argb(topA, 112, 54, 18) else Color.argb(topA, 22, 12, 11)
-                    baseBottom = if (focused) Color.argb(botA, 58, 25, 9) else Color.argb(botA, 10, 5, 5)
-                    strokeColor = if (focused) accentColor else 0x3CF59E0B
-                    specTop = if (focused) 0x8CFEF3C7.toInt() else 0x2AFBBF24
-                }
-                ThemePreset.GOOGLE_WALLPAPER -> {
-                    baseColor = if (focused) Color.argb(topA, 24, 64, 122) else Color.argb(topA, 13, 15, 20)
-                    baseBottom = if (focused) Color.argb(botA, 13, 35, 74) else Color.argb(botA, 5, 6, 10)
-                    strokeColor = if (focused) accentColor else 0x38FFFFFF
-                    specTop = if (focused) 0x88DBEAFE.toInt() else 0x26FFFFFF
-                }
-                else -> {
-                    baseColor = if (focused) Color.argb(topA, 19, 60, 102) else Color.argb(topA, 13, 15, 20)
-                    baseBottom = if (focused) Color.argb(botA, 9, 31, 58) else Color.argb(botA, 5, 6, 10)
-                    strokeColor = if (focused) accentColor else 0x30FFFFFF
-                    specTop = if (focused) 0x88FFFFFF.toInt() else 0x26FFFFFF
-                }
+            // Clear "liquid glass": the backdrop shows through. A thin dark tint keeps text
+            // readable, a white sheen and a bright rim give the glass its edge (the old fill was
+            // at least 58% opaque, which looked like smoked plastic). Callers' fillAlpha still
+            // orders panels (a denser panel stays a little denser) but on a much clearer scale.
+            val tint = (fillAlpha * 0.30f).toInt().coerceIn(0x16, 0x50)
+            val (tr, tg, tb) = when (preset) {
+                ThemePreset.MIDNIGHT_OCEAN -> Triple(6, 18, 36)
+                ThemePreset.WARM_CINEMA -> Triple(22, 10, 8)
+                else -> Triple(8, 10, 16)
             }
+            val ar = Color.red(accentColor)
+            val ag = Color.green(accentColor)
+            val ab = Color.blue(accentColor)
+            baseColor = if (focused) Color.argb(0x8C, ar / 2, ag / 2, ab / 2) else Color.argb(tint + 0x0C, tr, tg, tb)
+            baseBottom = if (focused) Color.argb(0x70, ar / 3, ag / 3, ab / 3) else Color.argb(tint, tr, tg, tb)
+            strokeColor = if (focused) accentColor else 0x70FFFFFF
+            specTop = if (focused) 0x8CFFFFFF.toInt() else 0x33FFFFFF
         } else {
-            val alphaTop = if (focused) 0xFF else fillAlpha.coerceAtLeast(0xAC)
-            val alphaBot = if (focused) 0xFA else (fillAlpha - 8).coerceAtLeast(0x9C)
-            baseColor = if (focused) Color.argb(alphaTop, 224, 242, 254) else Color.argb(alphaTop, 248, 251, 255)
-            baseBottom = if (focused) Color.argb(alphaBot, 165, 216, 255) else Color.argb(alphaBot, 230, 238, 248)
-            strokeColor = if (focused) accentColor else 0x5264748B
-            specTop = if (focused) 0xFAFFFFFF.toInt() else 0x94FFFFFF.toInt()
+            val alphaTop = if (focused) 0xF2 else (fillAlpha * 0.55f).toInt().coerceIn(0x50, 0x9C)
+            val alphaBot = if (focused) 0xE6 else (alphaTop - 0x18).coerceAtLeast(0x3C)
+            baseColor = if (focused) Color.argb(alphaTop, 224, 242, 254) else Color.argb(alphaTop, 255, 255, 255)
+            baseBottom = if (focused) Color.argb(alphaBot, 165, 216, 255) else Color.argb(alphaBot, 240, 246, 252)
+            strokeColor = if (focused) accentColor else 0x99FFFFFF.toInt()
+            specTop = if (focused) 0xFAFFFFFF.toInt() else 0xB3FFFFFF.toInt()
         }
 
         val body = GradientDrawable(
@@ -155,12 +153,10 @@ object LiquidTheme {
             intArrayOf(baseColor, baseBottom)
         ).apply {
             cornerRadius = r
-            setStroke(dp(context, if (focused) 3.6f else 1f), strokeColor)
+            setStroke(dp(context, if (focused) 3.6f else 1.2f), strokeColor)
         }
 
-        // Single-pass GradientDrawable for resting controls cuts GPU shader draws in half across the TV screen
-        if (!focused) return body
-
+        // Light caught on the upper part of the glass, fading out by the middle.
         val specular = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(specTop, 0x00FFFFFF)
@@ -171,11 +167,17 @@ object LiquidTheme {
         val innerRim = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
             cornerRadius = (r - dpF(context, 2.2f)).coerceAtLeast(4f)
-            setStroke(dp(context, 1.3f), if (isJetBlack) 0xD8FFFFFF.toInt() else 0xFFFFFFFF.toInt())
+            setStroke(
+                dp(context, if (focused) 1.3f else 0.8f),
+                if (focused) (if (isJetBlack) 0xD8FFFFFF.toInt() else 0xFFFFFFFF.toInt())
+                else 0x1FFFFFFF
+            )
         }
         return LayerDrawable(arrayOf(body, specular, innerRim)).apply {
             val inset = dp(context, 1.5f)
-            setLayerInset(1, inset, inset, inset, dp(context, 10f))
+            // The sheen covers the top ~45%: an inset from the bottom proportional to height is
+            // not possible here, so a fixed one keeps it on the top half of pills and cards.
+            setLayerInset(1, inset, inset, inset, if (focused) dp(context, 10f) else dp(context, 14f))
             val rimInset = dp(context, 2.6f)
             setLayerInset(2, rimInset, rimInset, rimInset, rimInset)
         }
