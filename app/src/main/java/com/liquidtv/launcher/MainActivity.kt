@@ -2311,6 +2311,9 @@ class MainActivity : android.app.Activity() {
             layoutManager = LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
             setHasFixedSize(true)
             setItemViewCacheSize(6)
+            // No change animations: a badge refresh mid-scroll animated tiles out and in, and
+            // the one with focus could be removed.
+            itemAnimator = null
             clipToPadding = false
             clipChildren = false
             setPadding(LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 18f), LiquidTheme.dp(context, 12f))
@@ -3824,7 +3827,43 @@ class MainActivity : android.app.Activity() {
         openStandbyClock(sleepBlackout = true)
     }
 
+    /** The list and adapter position the remote last rested on, to put focus back if it is lost. */
+    private var lastListFocus: Pair<RecyclerView, Int>? = null
+    private var lastSideKeyAt = 0L
+    private var focusGuardInstalled = false
+
+    /**
+     * When a list lays itself out mid-scroll (RIGHT / LEFT held down) it can remove the tile that
+     * has focus; Android then hands focus to the first view on screen, the top bar's Wi-Fi button.
+     * Focus goes back to the same item instead.
+     */
+    private fun installListFocusGuard() {
+        if (focusGuardInstalled) return
+        focusGuardInstalled = true
+        window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener { old, new ->
+            if (new == null) return@addOnGlobalFocusChangeListener
+            val row = rowOf(new) as? RecyclerView
+            if (row != null) {
+                var item: View = new
+                while (item.parent !== row) item = item.parent as? View ?: return@addOnGlobalFocusChangeListener
+                val pos = row.getChildAdapterPosition(item)
+                if (pos != RecyclerView.NO_POSITION) lastListFocus = row to pos
+                return@addOnGlobalFocusChangeListener
+            }
+            val lost = old == null || !old.isAttachedToWindow
+            val recent = android.os.SystemClock.uptimeMillis() - lastSideKeyAt < 1500
+            val (list, pos) = lastListFocus ?: return@addOnGlobalFocusChangeListener
+            if (lost && recent && ::topBar.isInitialized && isInside(new, topBar) && list.isShown) {
+                focusRowItemWhenReady(list, pos)
+            }
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        installListFocusGuard()
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
+        ) lastSideKeyAt = android.os.SystemClock.uptimeMillis()
         if (event.action == KeyEvent.ACTION_DOWN) {
             // DOWN or OK on a tab that is still waiting to switch: switch now, so DOWN enters the
             // page the user is looking at.
@@ -3914,7 +3953,27 @@ class MainActivity : android.app.Activity() {
         if (!isInside(current, mainCol) || (::topBar.isInitialized && isInside(current, topBar))) return false
         val row = rowOf(current) ?: return false
         val next = current.focusSearch(direction)
-        if (next != null && isInside(next, row)) return false
+        // A horizontal list moves by adapter position, not by Android's geometric search: with
+        // RIGHT held down the list is mid-scroll, the search could hand back a tile that was being
+        // recycled, and when it was taken off screen focus fell to the top bar (Wi-Fi, Settings).
+        if (row is RecyclerView && row.layoutManager?.let { it.canScrollHorizontally() && !it.canScrollVertically() } == true) {
+            var item: View = current
+            while (item.parent !== row) item = item.parent as? View ?: return false
+            val pos = row.getChildAdapterPosition(item)
+            if (pos == RecyclerView.NO_POSITION) return true
+            // While the list is still scrolling or laying out from the last step, swallow the
+            // repeat: moving onto a tile mid-layout is what lost focus to the top bar.
+            if (row.scrollState != RecyclerView.SCROLL_STATE_IDLE || row.isLayoutRequested || row.hasPendingAdapterUpdates()) return true
+            val target = if (direction == View.FOCUS_LEFT) pos - 1 else pos + 1
+            val count = row.adapter?.itemCount ?: 0
+            if (target in 0 until count) {
+                focusRowItemWhenReady(row, target)
+                return true
+            }
+            // At the first or last item: fall through to the edge nudge below.
+        } else if (next != null && isInside(next, row)) {
+            return false
+        }
         // RIGHT from the last Live TV filter goes on to the Search button beside the filters.
         if (direction == View.FOCUS_RIGHT && ::liveSearchButton.isInitialized &&
             current === liveFilterButtons[LiveFilter.values().last()]
@@ -3932,14 +3991,25 @@ class MainActivity : android.app.Activity() {
             while (item.parent !== row) item = item.parent as? View ?: return false
             val pos = row.getChildAdapterPosition(item)
             val count = row.adapter?.itemCount ?: 0
-            if (pos == RecyclerView.NO_POSITION) return false
+            // Mid-scroll (RIGHT held down) the item may have no position yet: keep the key in the
+            // row rather than let Android send focus to the top bar.
+            if (pos == RecyclerView.NO_POSITION) return true
             val span = (row.layoutManager as? androidx.recyclerview.widget.GridLayoutManager)?.spanCount ?: 0
-            when {
+            val edge = when {
                 span > 1 && direction == View.FOCUS_LEFT -> pos % span == 0
                 span > 1 -> pos % span == span - 1 || pos == count - 1
                 direction == View.FOCUS_LEFT -> pos == 0
                 else -> pos == count - 1
             }
+            if (!edge) {
+                // Holding RIGHT / LEFT scrolls faster than the list lays out its next item, so
+                // Android's search found nothing in the row and jumped to the top bar (Wi-Fi,
+                // tabs). Move to the neighbour ourselves once the list has drawn it.
+                val target = if (direction == View.FOCUS_LEFT) pos - 1 else pos + 1
+                focusRowItemWhenReady(row, target)
+                return true
+            }
+            true
         } else true
         if (!atEdge) return false
         val nudge = LiquidTheme.dp(this, 6f).toFloat() * if (direction == View.FOCUS_LEFT) -1 else 1
@@ -3948,6 +4018,18 @@ class MainActivity : android.app.Activity() {
             current.animate().translationX(0f).setDuration(120).start()
         }.start()
         return true
+    }
+
+    /** Scrolls [row] to [position] and focuses that item as soon as it has been laid out. */
+    private fun focusRowItemWhenReady(row: RecyclerView, position: Int, triesLeft: Int = 6) {
+        val lm = row.layoutManager ?: return
+        val view = lm.findViewByPosition(position)
+        if (view != null && view.isShown) {
+            view.requestFocus()
+            return
+        }
+        if (triesLeft == 6) row.scrollToPosition(position)
+        if (triesLeft > 0) row.postDelayed({ focusRowItemWhenReady(row, position, triesLeft - 1) }, 16L)
     }
 
     /** Scrolls the current page back to its top and puts focus on its tab. */
