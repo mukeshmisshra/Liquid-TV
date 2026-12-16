@@ -24,6 +24,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -259,6 +260,21 @@ object TvGuardianAgent {
         try {
             val diag = collectDiagnostics(context, catalog, prefs, apps.size)
             val apiKey = prefs.getGeminiApiKey()
+            val watching = TeamRules.isWatching(com.liquidtv.launcher.MediaWatchService.playbackRank, isScreenOn(context))
+            // Internet health: measured only when idle (a download would compete with the show).
+            var netLine = ""
+            var netAlert = ""
+            if (!watching && isInternetValidated(context)) {
+                NetHealth.measure(latencyOnly = DataSaver.isMetered(context))?.let { s ->
+                    AgentBrain.recordNetSample(context, Calendar.getInstance().get(Calendar.HOUR_OF_DAY), s.kbps)
+                    val slow = NetHealth.slowHours(AgentBrain.netSamples(context))
+                    netLine = "Internet: ${if (s.kbps > 0) "${s.kbps}kbps, " else ""}${s.latencyMs}ms latency; usually slow at hours: ${slow.ifEmpty { listOf("none") }}"
+                    if (slow.isNotEmpty() && AgentBrain.shouldMentionAlert(context, "net_slow_$slow")) {
+                        val med = AgentBrain.netSamples(context)[slow.first()]?.sorted()?.let { it[it.size / 2] } ?: 0
+                        netAlert = "Wi-Fi अक्सर ${slow.joinToString(", ") { "$it" }} बजे धीमा रहता है (${med} kbps)।"
+                    }
+                }
+            }
             var geminiSummary: String? = null
             var plannedActions = emptySet<String>()
 
@@ -267,7 +283,7 @@ object TvGuardianAgent {
                 val reflection = AgentBrain.needsReflection(context)
                 val rawPlan = catalog.planTvGuardianActions(
                     apiKey,
-                    diag.reportText,
+                    if (netLine.isBlank()) diag.reportText else "${diag.reportText}\n$netLine",
                     prefs.getLastAgentSummary(),
                     prefs.getAgentMemory(),
                     AgentNotebook.formatForAiPrompt(context),
@@ -296,7 +312,6 @@ object TvGuardianAgent {
             // Merge Gemini AI decisions with essential baseline protections so TV stays optimal
             val effectiveActions = buildEffectiveActions(context, plannedActions, diag)
             // Quiet while the owner watches: heavy work waits for the next idle cycle.
-            val watching = TeamRules.isWatching(com.liquidtv.launcher.MediaWatchService.playbackRank, isScreenOn(context))
             val (runNow, postponed) = TeamRules.splitHeavy(effectiveActions, watching)
             if (postponed.isNotEmpty()) Log.i(TAG, "Watching: postponed $postponed")
             executeActions(context, runNow, diag, catalog, artworkLoader, appRepo, prefs, apps, executed)
@@ -305,12 +320,12 @@ object TvGuardianAgent {
             val ramAfter = currentAvailMb(context)
             AgentBrain.recordCycle(context, "Jarvis", diag.availMb, ramAfter, executed, isScreenOn(context))
             val measuredLine = "नतीजा: फ्री RAM ${diag.availMb}MB से ${ramAfter}MB।"
-            val guardianSummary = geminiSummary?.takeIf { it.isNotBlank() }?.let { "$it $measuredLine" }
+            val guardianSummary = (geminiSummary?.takeIf { it.isNotBlank() }?.let { "$it $measuredLine" }
                 ?: if (executed.isNotEmpty()) {
                     "Jarvis ($stamp): ${executed.joinToString(", ")}."
                 } else {
                     "Jarvis ($stamp): System healthy (${diag.availMb}MB free)."
-                }
+                }).let { if (netAlert.isBlank()) it else "$it $netAlert" }
 
             AgentNotebook.recordDone(context, "Optimized TV (${executed.take(3).joinToString(", ")})", author = "Jarvis")
             // Tell Friday exactly what Jarvis just did, before her turn starts.

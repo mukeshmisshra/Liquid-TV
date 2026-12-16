@@ -160,6 +160,23 @@ object AgentBrain {
         save(context, root)
     }
 
+    /** Keeps the last 10 throughput samples (kbps) per hour of day. */
+    fun recordNetSample(context: Context, hour: Int, kbps: Int) = synchronized(lock) {
+        if (kbps <= 0 || hour !in 0..23) return
+        val root = load(context)
+        val net = root.optJSONObject("net") ?: JSONObject().also { root.put("net", it) }
+        val arr = net.optJSONArray(hour.toString()) ?: JSONArray()
+        arr.put(kbps)
+        while (arr.length() > 10) arr.remove(0)
+        net.put(hour.toString(), arr)
+        save(context, root)
+    }
+
+    fun netSamples(context: Context): Map<Int, List<Int>> = synchronized(lock) {
+        val net = load(context).optJSONObject("net") ?: return emptyMap()
+        (0..23).mapNotNull { h -> net.optJSONArray(h.toString())?.let { a -> h to (0 until a.length()).map { a.optInt(it) } } }.toMap()
+    }
+
     // ---------------------------------------------------------------- alerts
 
     /** True if this alert should be spoken now (not spoken in the last ~20h). Marks it as spoken. */
