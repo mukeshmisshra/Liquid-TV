@@ -40,9 +40,12 @@ object TvContentOptimizerAgent {
 
             // 1. Bug hunt: scan the TV for known broken states.
             val scan = BugHunter.scan(context, prefs)
+            // Jobs Jarvis handed over in his turn (always from Friday's own safe list).
+            val fromJarvis = AgentTeam.takeJobs(context, "Friday")
             val snapshot = buildString {
                 append("BUG SCAN:\n").append(scan.reportText())
                 append("- Partner Agent 1 (Jarvis) just reported: $guardianSummary\n")
+                if (fromJarvis.isNotEmpty()) append("- Jarvis handed you: ${fromJarvis.joinToString("; ") { "${it.job} (${it.why})" }} — these run in this turn.\n")
                 append("- Free RAM: ${availMb}MB (lowMemory=${mi.lowMemory}), Internet: $online\n")
             }
 
@@ -59,22 +62,27 @@ object TvContentOptimizerAgent {
                 )
                 if (!raw.isNullOrBlank()) {
                     val afterNotes = AgentNotebook.applyAiDirectives(context, raw, agentIndex = 2, authorLabel = "Friday")
-                    val afterLearning = AgentTeam.applyMessages(context, AgentBrain.applyAiLearning(context, afterNotes, "Friday"), "Friday")
+                    val afterLearning = AgentTeam.applyJobRequests(context,
+                        AgentTeam.applyMessages(context, AgentBrain.applyAiLearning(context, afterNotes, "Friday"), "Friday"), "Friday")
                     val parsed = parseFixes(afterLearning)
                     chosenFixes = parsed.first.filter { it in BugHunter.FIXES }.toSet()
-                    fridaySummary = parsed.second
+                    fridaySummary = AgentTeam.speakToUser(parsed.second).ifBlank { null }
                 }
             }
 
             // 3. Safe fixes always run for the bugs that have one, even offline or without a key;
             //    Friday's choices are added on top.
-            val fixes = (scan.issues.mapNotNull { it.autoFix }.filter { it != "MARK_CRASHES_REVIEWED" || fridaySummary != null } + chosenFixes).distinct()
+            val jarvisAsked = fromJarvis.map { it.job }.toSet()
+            val fixes = (scan.issues.mapNotNull { it.autoFix }.filter { it != "MARK_CRASHES_REVIEWED" || fridaySummary != null } + chosenFixes + jarvisAsked).distinct()
             for (fix in fixes) {
                 val line = BugHunter.applyFix(context, fix) ?: continue
                 val worked = !line.contains("still down")
                 AgentBrain.recordAction(context, "FRIDAY_$fix", worked)
-                if (worked) executed.add(line) else stillBroken.add("${scan.issues.firstOrNull { it.autoFix == fix }?.id ?: fix}: $line")
+                val shown = if (fix in jarvisAsked) "$line (Jarvis asked)" else line
+                if (worked) executed.add(shown) else stillBroken.add("${scan.issues.firstOrNull { it.autoFix == fix }?.id ?: fix}: $line")
             }
+            // Bugs in Jarvis's area go to him as jobs, with or without Gemini; he runs them right after.
+            scan.issues.forEach { bug -> bug.partnerJob?.let { AgentTeam.requestJob(context, "Friday", "Jarvis", it, "${bug.id}: ${bug.text.take(90)}") } }
             // Bug todos whose bug is gone from this scan are done.
             val openIds = scan.issues.map { it.id }.toSet()
             AgentNotebook.readSnapshot(context).todoItems.map { it.text }.forEach { t ->
@@ -86,7 +94,7 @@ object TvContentOptimizerAgent {
             // Bugs that need a code change still get a notebook todo without Gemini.
             if (fridaySummary == null) {
                 val todos = AgentNotebook.readSnapshot(context).todoItems.map { it.text }
-                scan.issues.filter { it.autoFix == null }.forEach { bug ->
+                scan.issues.filter { it.autoFix == null && it.partnerJob == null }.forEach { bug ->
                     if (todos.none { it.contains(bug.id) }) AgentNotebook.addTodo(context, "Bug ${bug.id}: ${bug.text.take(150)}")
                 }
             }

@@ -28,6 +28,9 @@ import java.util.Locale
 object BugHunter {
 
     private const val CRASH_FILE = "bug_crashes.json"
+    private const val PICTURE_REPEAT_WINDOW_MS = 6 * 3600_000L
+    private const val PICTURE_MAX_REPEATS = 3
+    private const val LOW_STORAGE_MB = 700L
     private const val STATE_PREFS = "bug_hunter"
     private const val MAX_CRASHES = 10
     private val lock = Any()
@@ -41,12 +44,18 @@ object BugHunter {
         "MARK_CRASHES_REVIEWED" to "mark the recorded crashes as seen after noting them for a code fix"
     )
 
-    data class Issue(val id: String, val text: String, val autoFix: String?)
+    /** [partnerJob]: a Jarvis job (AgentTeam.JARVIS_JOBS) that deals with this bug. */
+    data class Issue(val id: String, val text: String, val autoFix: String?, val partnerJob: String? = null)
 
     data class ScanResult(val issues: List<Issue>, val healthy: List<String>) {
         fun reportText(): String = buildString {
             if (issues.isEmpty()) append("- No bugs found this scan.\n")
-            issues.forEach { append("- BUG ${it.id}: ${it.text}${it.autoFix?.let { f -> " (safe fix: $f)" } ?: " (needs a code change)"}\n") }
+            issues.forEach {
+                val how = it.autoFix?.let { f -> " (safe fix: $f)" }
+                    ?: it.partnerJob?.let { j -> " (Jarvis job: $j)" }
+                    ?: " (needs a code change)"
+                append("- BUG ${it.id}: ${it.text}$how\n")
+            }
             if (healthy.isNotEmpty()) append("- Checked OK: ${healthy.joinToString(", ")}\n")
         }
     }
@@ -119,9 +128,37 @@ object BugHunter {
         val settled = System.currentTimeMillis() - PictureTuning.lastModeChangeMs > 15_000L
         if (PictureTuning.isManaged(mode) && settled && !AutoPictureMode.popupOpen) {
             val drift = PictureTuning.drift(context, mode)
-            if (drift.isEmpty()) ok.add("picture tuning") else
-                issues.add(Issue("PICTURE_DRIFT", "picture mode $mode values changed by the TV: ${drift.take(4).joinToString(", ")}", "REAPPLY_PICTURE_TUNING"))
+            val repeats = AgentBrain.recentRuns(context, "FRIDAY_REAPPLY_PICTURE_TUNING", PICTURE_REPEAT_WINDOW_MS)
+            when {
+                drift.isEmpty() -> ok.add("picture tuning")
+                // Put back 3 times in 6 hours and changed again: something (the user or the TV's own
+                // picture engine) keeps changing it. Stop fighting it every cycle; try again later.
+                repeats >= PICTURE_MAX_REPEATS -> issues.add(Issue("PICTURE_DRIFT_REPEATING",
+                    "picture mode $mode values keep changing (${drift.take(3).joinToString(", ")}); restored $repeats times in 6h, paused re-applying so the owner's own changes are not overridden", null))
+                else -> issues.add(Issue("PICTURE_DRIFT", "picture mode $mode values changed by the TV: ${drift.take(4).joinToString(", ")}", "REAPPLY_PICTURE_TUNING"))
+            }
         }
+
+        // 3b. Storage and memory pressure: Jarvis's area, so Friday hands the job to him.
+        try {
+            val st = android.os.StatFs(context.filesDir.absolutePath)
+            val freeMb = st.availableBytes / (1024L * 1024L)
+            if (freeMb < LOW_STORAGE_MB) issues.add(Issue("LOW_STORAGE", "only ${freeMb}MB storage free; apps and updates can fail", null, "SWEEP_STALE_CACHE"))
+            else ok.add("storage")
+        } catch (_: Exception) {
+        }
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+        if (mi.lowMemory) issues.add(Issue("LOW_RAM", "Android reports low memory (${mi.availMem / (1024L * 1024L)}MB free); apps may restart", null, "TRIM_RAM_SOFT"))
+
+        // 3c. Wi-Fi up but no working internet: ask Jarvis to re-apply the Wi-Fi keep-alive.
+        //     (DNS settings are the owner's and are never changed.)
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        if (caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
+            !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        ) issues.add(Issue("WIFI_NO_INTERNET", "Wi-Fi is connected but the internet check fails", null, "KEEP_WIFI_AWAKE"))
+        else if (caps != null) ok.add("internet")
 
         // 4. Mic permission and Gemini key.
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ok.add("mic permission")

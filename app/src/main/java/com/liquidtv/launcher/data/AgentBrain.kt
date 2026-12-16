@@ -89,10 +89,23 @@ object AgentBrain {
                 s.put("gainSum", s.optLong("gainSum") + (ramAfterMb - ramBeforeMb))
                 s.put("measured", s.optInt("measured") + 1)
             }
-            s.put("last", System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            s.put("last", now)
+            // Last few run times, so the agents can see a fix that keeps having to be repeated.
+            val recent = s.optJSONArray("recent") ?: JSONArray()
+            recent.put(now)
+            while (recent.length() > 8) recent.remove(0)
+            s.put("recent", recent)
             stats.put(action, s)
             save(context, root)
         }
+
+    /** How many times [action] ran in the last [withinMs]. */
+    fun recentRuns(context: Context, action: String, withinMs: Long): Int = synchronized(lock) {
+        val r = load(context).optJSONObject("actions")?.optJSONObject(action)?.optJSONArray("recent") ?: return 0
+        val since = System.currentTimeMillis() - withinMs
+        (0 until r.length()).count { r.optLong(it) > since }
+    }
 
     fun actionStat(context: Context, action: String): ActionStat? = synchronized(lock) {
         val s = load(context).optJSONObject("actions")?.optJSONObject(action) ?: return null

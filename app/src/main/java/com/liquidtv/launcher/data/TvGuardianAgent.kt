@@ -281,14 +281,14 @@ object TvGuardianAgent {
                         agentIndex = 1,
                         authorLabel = "Jarvis"
                     )
-                    val afterLearning = AgentTeam.applyMessages(
+                    val afterLearning = AgentTeam.applyJobRequests(context, AgentTeam.applyMessages(
                         context,
                         AgentBrain.applyAiLearning(context, afterNotes, "Jarvis", wasReflection = reflection),
                         "Jarvis"
-                    )
+                    ), "Jarvis")
                     val parsed = parseAgentPlan(afterLearning)
                     plannedActions = parsed.first
-                    geminiSummary = parsed.second
+                    geminiSummary = AgentTeam.speakToUser(parsed.second)
                 }
             }
 
@@ -314,11 +314,22 @@ object TvGuardianAgent {
             val curatorSummary = TvContentOptimizerAgent.runPartnerCycle(
                 context, catalog, artworkLoader, prefs, guardianSummary, online = isInternetValidated(context)
             )
-            val combinedSummary = if (curatorSummary.isNotBlank()) {
-                "$guardianSummary $curatorSummary"
-            } else {
-                guardianSummary
+            // Jobs Friday handed to Jarvis (low storage, low RAM, Wi-Fi without internet) run now,
+            // in the same cycle, from his safe list only.
+            val handedOver = AgentTeam.takeJobs(context, "Jarvis").map { it.job }.filter { it in AgentTeam.JARVIS_JOBS }.toSet()
+            var teamLine = ""
+            if (handedOver.isNotEmpty()) {
+                val helped = mutableListOf<String>()
+                executeActions(context, handedOver, diag, catalog, artworkLoader, appRepo, prefs, apps, helped)
+                // executeActions always reports free RAM; keep only what the jobs actually did.
+                val did = helped.filterNot { it.endsWith("MB RAM free") }
+                if (did.isNotEmpty()) {
+                    teamLine = "Friday के कहने पर Jarvis ने: ${did.joinToString(", ")}।"
+                    AgentTeam.recordTurn(context, "Jarvis", did.map { "$it (Friday asked)" }, teamLine)
+                    AgentNotebook.recordDone(context, "Helped Friday: ${did.take(3).joinToString(", ")}", author = "Jarvis")
+                }
             }
+            val combinedSummary = listOf(guardianSummary, curatorSummary, teamLine).filter { it.isNotBlank() }.joinToString(" ")
             prefs.setLastAgentRunMs(System.currentTimeMillis())
             prefs.setLastAgentSummary(combinedSummary)
             prefs.appendAgentMemory("$stamp | ram=${diag.availMb}MB | aiActions=$plannedActions | exec=${executed.take(4).joinToString()}")
