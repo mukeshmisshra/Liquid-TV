@@ -235,6 +235,52 @@ object PictureTuning {
         -1
     }
 
+    /** When [applyFor] last wrote a value. */
+    @Volatile var lastApplyMs = 0L
+
+    /** The owner used the TV's settings screens after our last write: a drift since then is theirs. */
+    fun ownerChanged(lastSettingsKeyMs: Long, lastApplyMs: Long): Boolean = lastSettingsKeyMs > lastApplyMs
+
+    /** [base] with the owner's values for keys it already has (owner values for other keys are ignored). */
+    fun merge(base: Map<String, Int>, overrides: Map<String, Int>): Map<String, Int> =
+        base.mapValues { (k, v) -> overrides[k] ?: v }
+
+    private const val OWNER_PREFS = "picture_owner_overrides"
+
+    private fun ownerOverrides(c: Context, mode: Int): Map<String, Int> = try {
+        val o = org.json.JSONObject(c.getSharedPreferences(OWNER_PREFS, Context.MODE_PRIVATE).getString("m$mode", "{}") ?: "{}")
+        o.keys().asSequence().associateWith { o.getInt(it) }
+    } catch (_: Exception) {
+        emptyMap()
+    }
+
+    /**
+     * The owner changed picture/sound values of [mode] themselves: keep them for good (day and
+     * night; the night comfort rules still apply on top). Returns "key old->new" lines.
+     */
+    fun adoptOwnerValues(c: Context, mode: Int): List<String> {
+        if (currentMode(c) != mode) return emptyList()
+        val cr = c.contentResolver
+        val want = expected(c, mode, night = false)
+        val night = isNight()
+        val current = ownerOverrides(c, mode).toMutableMap()
+        val lines = mutableListOf<String>()
+        val tunable = (TUNED[mode].orEmpty().keys + CALIBRATED[mode].orEmpty().keys + FACTORY_CAL.keys +
+            ORIGINAL[mode].orEmpty().keys + SOUND[mode].orEmpty().keys)
+        expected(c, mode).forEach { (k, v) ->
+            if (k !in tunable) return@forEach
+            val now = try { Settings.Global.getInt(cr, k, Int.MIN_VALUE) } catch (_: Exception) { Int.MIN_VALUE }
+            if (now == Int.MIN_VALUE || now == v) return@forEach
+            // At night a capped key (e.g. backlight) differs because of the night rule: the owner's
+            // value is still the one to keep for the daytime.
+            current[k] = now
+            lines.add("${k.removePrefix("tv_picture_").removePrefix("picture_")} ${want[k] ?: v}->$now${if (night) " (night)" else ""}")
+        }
+        if (lines.isNotEmpty()) c.getSharedPreferences(OWNER_PREFS, Context.MODE_PRIVATE).edit()
+            .putString("m$mode", org.json.JSONObject(current as Map<*, *>).toString()).apply()
+        return lines
+    }
+
     /** When picture_mode last changed (set by the service's observer); the TV reloads values then. */
     @Volatile var lastModeChangeMs = 0L
 
@@ -243,8 +289,10 @@ object PictureTuning {
         val original = usesOriginal(c, mode)
         val base = (if (original) ORIGINAL else TUNED)[mode]
         val out = linkedMapOf<String, Int>()
+        // The owner's own values first, so the night rules below still apply on top of them.
+        val owner = ownerOverrides(c, mode)
         if (base != null) {
-            val tuned = if (original) base + FACTORY_CAL else base + (CALIBRATED[mode] ?: emptyMap())
+            val tuned = merge(if (original) base + FACTORY_CAL else base + (CALIBRATED[mode] ?: emptyMap()), owner)
             tuned.forEach { (k, v) ->
                 out[k] = when {
                     k == K_BACKLIGHT && night && mode != ENERGY -> minOf(v, NIGHT_BACKLIGHT)
@@ -255,7 +303,7 @@ object PictureTuning {
             }
             out[K_AISR] = aisrFor(mode, original)
         }
-        SOUND[mode]?.forEach { (k, v) ->
+        SOUND[mode]?.let { merge(it, owner) }?.forEach { (k, v) ->
             out[k] = when {
                 // Night: even out loud scenes and keep dialogue clear (not while gaming).
                 k == K_LEVELER && night && mode != GAME -> 1
@@ -289,7 +337,10 @@ object PictureTuning {
         }
         expected(c, mode).forEach { (k, v) ->
             try {
-                if (Settings.Global.getInt(cr, k, Int.MIN_VALUE) != v) Settings.Global.putInt(cr, k, v)
+                if (Settings.Global.getInt(cr, k, Int.MIN_VALUE) != v) {
+                    Settings.Global.putInt(cr, k, v)
+                    lastApplyMs = System.currentTimeMillis()
+                }
             } catch (_: Exception) {
             }
         }

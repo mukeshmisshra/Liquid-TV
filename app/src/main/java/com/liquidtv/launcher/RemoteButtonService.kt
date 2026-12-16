@@ -169,6 +169,7 @@ class RemoteButtonService : AccessibilityService() {
         val pkg = evt.packageName?.toString()
         if (evt.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             AutoPictureMode.onForegroundApp(this, pkg, evt.className?.toString())
+            if (pkg != null) foregroundPkg = pkg
         }
         if (pendingPowerTarget != null && System.currentTimeMillis() < pendingPowerDeadline) {
             tryClickPendingPowerNode()
@@ -183,6 +184,8 @@ class RemoteButtonService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         if (event == null) return false
+        // Keys pressed in the TV's own settings screens: Friday treats picture changes after them as the owner's.
+        if (foregroundPkg in SETTINGS_UI_PACKAGES) lastSettingsKeyMs = System.currentTimeMillis()
         val code = event.keyCode
         // While the picture popup is open, the remote's D-pad / OK / Back drive it directly, so a
         // press can't be lost to the app behind it (e.g. when YouTube starts an ad and grabs focus).
@@ -345,6 +348,10 @@ class RemoteButtonService : AccessibilityService() {
     }
 
     companion object {
+        /** The TV's settings app, where picture and sound values are changed by hand. */
+        val SETTINGS_UI_PACKAGES = setOf("com.android.tv.settings")
+        @Volatile var lastSettingsKeyMs = 0L
+        @Volatile var foregroundPkg: String = ""
         const val ACTION_OPEN_GEMINI = "com.liquidtv.launcher.ACTION_OPEN_GEMINI"
         private const val KATNISS_PKG = "com.google.android.katniss"
         private const val MTK_GOOGLE_SEARCH_KEYCODE = 261

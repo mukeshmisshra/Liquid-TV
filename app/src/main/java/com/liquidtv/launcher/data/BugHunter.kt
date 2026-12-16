@@ -129,8 +129,13 @@ object BugHunter {
         if (PictureTuning.isManaged(mode) && settled && !AutoPictureMode.popupOpen) {
             val drift = PictureTuning.drift(context, mode)
             val repeats = AgentBrain.recentRuns(context, "FRIDAY_REAPPLY_PICTURE_TUNING", PICTURE_REPEAT_WINDOW_MS)
+            val owner = drift.isNotEmpty() && PictureTuning.ownerChanged(RemoteButtonService.lastSettingsKeyMs, PictureTuning.lastApplyMs)
+            val adopted = if (owner) PictureTuning.adoptOwnerValues(context, mode) else emptyList()
+            adopted.forEach { AgentNotebook.recordDone(context, "Kept owner's picture choice (mode $mode): $it", author = "Friday") }
             when {
                 drift.isEmpty() -> ok.add("picture tuning")
+                // Changed by the owner in the TV's settings: theirs to keep, not a bug.
+                owner -> ok.add("picture tuning (owner's choice kept)")
                 // Put back 3 times in 6 hours and changed again: something (the user or the TV's own
                 // picture engine) keeps changing it. Stop fighting it every cycle; try again later.
                 repeats >= PICTURE_MAX_REPEATS -> issues.add(Issue("PICTURE_DRIFT_REPEATING",
