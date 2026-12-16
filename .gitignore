@@ -19,3 +19,4 @@ tools/tvpicture/data/backups/
 
 # macOS
 .DS_Store
+.superpowers/
