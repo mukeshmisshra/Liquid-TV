@@ -157,7 +157,7 @@ object AgentTeam {
         } else {
             sb.append("- HAND OFF A JOB: if a bug needs system upkeep (low storage, low RAM, Wi-Fi dropping, ad-block off), ask Jarvis with [ASK_JARVIS: JOB | short reason]. JOB is one of: ${JARVIS_JOBS.entries.joinToString(", ") { "${it.key} (${it.value})" }}. It runs right after your turn.\n")
         }
-        sb.append("- HONESTY: your Hindi sentence is spoken to the TV's owner, never addressed to $partner. Say you worked with $partner only if $partner's listed turn or a handed-off job shows it. Give a cause only when the telemetry or scan shows it; otherwise say the cause is not known yet.\n")
+        sb.append("- HONESTY: your Hindi sentence is spoken to the TV's owner, never addressed to $partner. Say you worked with $partner only if $partner's listed turn or a handed-off job shows it. Give a cause only when the telemetry or scan shows it; otherwise say the cause is not known yet. What $partner did in their turn is $partner's work: never say 'मैंने' (I did) for it.\n")
         sb.toString()
     }
 

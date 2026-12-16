@@ -209,7 +209,10 @@ object AgentBrain {
             }
             Regex("""\[LESSON:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
                 val text = m.groupValues[1].trim().take(220)
-                if (text.length < 8) return@forEach
+                if (!isConcrete(text)) {
+                    Log.i(TAG, "[$author] vague lesson dropped: $text")
+                    return@forEach
+                }
                 val dup = lessons.indexOfFirst { similar(it.text, text) }
                 if (dup >= 0) {
                     val l = lessons[dup]
@@ -241,6 +244,12 @@ object AgentBrain {
                 root.put("lastReflection", now)
             }
 
+            // Lessons from before the concrete format ("keeping Wi-Fi awake ensures stable
+            // streaming") gave the agents nothing to act on: drop them once.
+            if (root.optInt("lessonFormat") < 3) {
+                lessons.removeAll { !isConcrete(it.text) }
+                root.put("lessonFormat", 3)
+            }
             val kept = lessons.sortedWith(compareByDescending<Lesson> { it.confidence }.thenByDescending { it.lastConfirmedMs })
                 .take(MAX_LESSONS)
             root.put("lessons", JSONArray().apply {
@@ -262,7 +271,9 @@ object AgentBrain {
     fun learningInstructions(reflection: Boolean): String = buildString {
         append("SELF-LEARNING: You have a persistent Brain (below) with measured evidence of what each action really achieved on this TV, your own lessons, learned thresholds and the user's hour-of-day habits. ")
         append("Base decisions on that evidence, not on generic advice: avoid actions whose measured gain is near zero, prefer ones that worked. ")
-        append("When you notice something new and useful about THIS TV or its user, add [LESSON: one short concrete sentence]. ")
+        append("When the evidence shows something new about THIS TV or its user, add [LESSON: ...] in this exact shape: WHEN <condition with a number, time or ACTION_NAME> THEN <what to do or avoid> BECAUSE <what was measured>. ")
+        append("Example: [LESSON: When free RAM is below 250MB after 9 PM, run TRIM_RAM_SOFT before KILL_BACKGROUND_APPS because the trim alone freed ~40MB over 5 runs]. ")
+        append("Lessons without a condition and a measured number or action name are thrown away, so never write general advice like 'keeping Wi-Fi awake ensures stable streaming'. One good lesson beats several vague ones; write none if nothing new was measured. ")
         append("If an existing lesson proved true again, add [CONFIRM_LESSON: a few words of it]; if evidence shows it is wrong, add [FORGET_LESSON: a few words of it]. ")
         append("You may adjust thresholds with [TUNE: key=value] only when evidence supports it (values are clamped to safe bounds). ")
         if (reflection) {
@@ -346,6 +357,20 @@ object AgentBrain {
         }
         return out
     }
+
+    private val CONDITION = Regex("""\b(when|whenever|if|after|before|below|above|under|over|between|at)\b|जब|अगर|के बाद|से कम|से ज़्यादा|से ज्यादा|बजे""", RegexOption.IGNORE_CASE)
+    private val MEASURE = Regex("""\d|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b""")
+    private val FILLER = Regex("""\b(ensures?|optimal|seamless|smooth(ly)?|stable|stability|uninterrupted|best experience|overall|maintains?|performance|efficient(ly)?)\b""", RegexOption.IGNORE_CASE)
+    private val EVIDENCE = Regex("""\b(because|since|as measured|measured|freed|took|failed|came back|returned)\b|क्योंकि|नापा|मापा""", RegexOption.IGNORE_CASE)
+
+    /**
+     * A usable lesson names a condition and something measured or an exact action:
+     * "When free RAM is below 250MB after 9 PM, TRIM_RAM_SOFT frees only ~12MB, so skip it".
+     * Platitudes ("keeping Wi-Fi awake ensures stable streaming") are rejected.
+     */
+    fun isConcrete(text: String): Boolean =
+        text.length in 25..220 && CONDITION.containsMatchIn(text) && MEASURE.containsMatchIn(text) &&
+            EVIDENCE.containsMatchIn(text) && !FILLER.containsMatchIn(text)
 
     private fun similar(a: String, b: String): Boolean {
         val wa = a.lowercase().split(Regex("\\W+")).filter { it.length > 3 }.toSet()

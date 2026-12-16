@@ -200,33 +200,33 @@ object AgentNotebook {
      * and returns the clean user-facing text stripped of tags.
      */
     fun applyAiDirectives(context: Context, rawText: String, agentIndex: Int = 1, authorLabel: String = "Guardian"): String {
-        Regex("""\[NOTE_WORKING:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
+        Regex("""\[NOTE_WORKING:\s*((?:[^\[\]]|\[[^\[\]]*\])+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
             setWorkingOn(context, m.groupValues[1], agentIndex)
         }
-        Regex("""\[NOTE_HANDOFF:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
+        Regex("""\[NOTE_HANDOFF:\s*((?:[^\[\]]|\[[^\[\]]*\])+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
             setHandoffNote(context, m.groupValues[1])
         }
-        Regex("""\[NOTE_WEB_INTEL:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
+        Regex("""\[NOTE_WEB_INTEL:\s*((?:[^\[\]]|\[[^\[\]]*\])+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
             setWebIntel(context, m.groupValues[1], authorLabel)
         }
-        Regex("""\[NOTE_DONE:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
+        Regex("""\[NOTE_DONE:\s*((?:[^\[\]]|\[[^\[\]]*\])+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
             recordDone(context, m.groupValues[1], authorLabel)
         }
-        Regex("""\[NOTE_ADD_TODO:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
+        Regex("""\[NOTE_ADD_TODO:\s*((?:[^\[\]]|\[[^\[\]]*\])+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
             addTodo(context, m.groupValues[1])
         }
-        Regex("""\[NOTE_COMPLETE_TODO:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
+        Regex("""\[NOTE_COMPLETE_TODO:\s*((?:[^\[\]]|\[[^\[\]]*\])+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
             completeTodo(context, m.groupValues[1], authorLabel)
         }
-        Regex("""\[NOTE_EDIT_TODO:\s*([^\]]+?)\s*->\s*([^\]]+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
+        Regex("""\[NOTE_EDIT_TODO:\s*((?:[^\[\]]|\[[^\[\]]*\])+?)\s*->\s*((?:[^\[\]]|\[[^\[\]]*\])+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
             editTodo(context, m.groupValues[1], m.groupValues[2])
         }
-        Regex("""\[NOTE_REMOVE_TODO:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
+        Regex("""\[NOTE_REMOVE_TODO:\s*((?:[^\[\]]|\[[^\[\]]*\])+)\]""", RegexOption.IGNORE_CASE).findAll(rawText).forEach { m ->
             removeTodo(context, m.groupValues[1])
         }
         Log.i(TAG, "[$authorLabel] Updated Notebook; done=${readSnapshot(context).doneItems.size}, todo=${readSnapshot(context).todoItems.size}")
         return rawText
-            .replace(Regex("""\[NOTE_[A-Z_]+:\s*[^\]]+\]""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\[NOTE_[A-Z_]+:\s*(?:[^\[\]]|\[[^\[\]]*\])+\]""", RegexOption.IGNORE_CASE), "")
             .trim()
     }
 
