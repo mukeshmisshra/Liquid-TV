@@ -28,7 +28,7 @@ object TeamRules {
 
     /** Friday's review decides; without one the offline rule does. */
     fun decide(action: String, reviews: Map<String, Boolean>, availMb: Long, thresholdMb: Int, watching: Boolean): Boolean =
-        reviews[action] ?: offlineVerdict(action, availMb, thresholdMb, watching)
+        if (watching && action in HEAVY) false else reviews[action] ?: offlineVerdict(action, availMb, thresholdMb, watching)
 
     /** Splits [actions] into (run now, postpone to the next idle cycle). */
     fun splitHeavy(actions: Set<String>, watching: Boolean): Pair<Set<String>, Set<String>> =

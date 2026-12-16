@@ -342,8 +342,10 @@ object TvGuardianAgent {
             if (proposed.isNotEmpty()) {
                 val threshold = AgentBrain.policy(context, AgentBrain.Tunable.RAM_TRIM_THRESHOLD_MB)
                 val nowAvail = currentAvailMb(context)
+                // Friday's turn can take minutes: check again whether a show started meanwhile.
+                val watchingNow = TeamRules.isWatching(com.liquidtv.launcher.MediaWatchService.playbackRank, isScreenOn(context))
                 for (action in proposed) {
-                    val go = TeamRules.decide(action, reviews, nowAvail, threshold, watching)
+                    val go = TeamRules.decide(action, reviews, nowAvail, threshold, watchingNow)
                     val how = if (action in reviews) "Friday said ${if (go) "ok" else "stop"}" else "no review, safety rule said ${if (go) "ok" else "no"}"
                     if (!go) {
                         AgentTeam.recordJobResult(context, "Jarvis", action, "not run: $how")

@@ -239,7 +239,15 @@ object PictureTuning {
     @Volatile var lastApplyMs = 0L
 
     /** The owner used the TV's settings screens after our last write: a drift since then is theirs. */
-    fun ownerChanged(lastSettingsKeyMs: Long, lastApplyMs: Long): Boolean = lastSettingsKeyMs > lastApplyMs
+    fun ownerChanged(lastSettingsKeyMs: Long, lastApplyMs: Long, lastCleanScanMs: Long): Boolean =
+        lastSettingsKeyMs > maxOf(lastApplyMs, lastCleanScanMs)
+
+    /** When a scan last found no drift, or last adopted the owner's values: a settings visit before it is used up. */
+    @Volatile var lastCleanScanMs = 0L
+
+    /** Live values that differ from [want] and are not already kept for the owner. */
+    fun newOwnerValues(live: Map<String, Int>, want: Map<String, Int>, stored: Map<String, Int>): Map<String, Int> =
+        live.filter { (k, v) -> want[k] != null && want[k] != v && stored[k] != v }
 
     /** [base] with the owner's values for keys it already has (owner values for other keys are ignored). */
     fun merge(base: Map<String, Int>, overrides: Map<String, Int>): Map<String, Int> =
@@ -263,19 +271,22 @@ object PictureTuning {
         val cr = c.contentResolver
         val want = expected(c, mode, night = false)
         val night = isNight()
-        val current = ownerOverrides(c, mode).toMutableMap()
+        val stored = ownerOverrides(c, mode)
+        val current = stored.toMutableMap()
         val lines = mutableListOf<String>()
         val tunable = (TUNED[mode].orEmpty().keys + CALIBRATED[mode].orEmpty().keys + FACTORY_CAL.keys +
             ORIGINAL[mode].orEmpty().keys + SOUND[mode].orEmpty().keys)
-        expected(c, mode).forEach { (k, v) ->
-            if (k !in tunable) return@forEach
-            val now = try { Settings.Global.getInt(cr, k, Int.MIN_VALUE) } catch (_: Exception) { Int.MIN_VALUE }
-            if (now == Int.MIN_VALUE || now == v) return@forEach
-            // At night a capped key (e.g. backlight) differs because of the night rule: the owner's
-            // value is still the one to keep for the daytime.
+        val expectedNow = expected(c, mode).filterKeys { it in tunable }
+        val live = expectedNow.keys.associateWith { k ->
+            try { Settings.Global.getInt(cr, k, Int.MIN_VALUE) } catch (_: Exception) { Int.MIN_VALUE }
+        }.filterValues { it != Int.MIN_VALUE }
+        // At night a capped key (e.g. backlight) differs because of the night rule: the owner's
+        // value is still the one to keep. Values already kept are not noted again.
+        newOwnerValues(live, expectedNow, stored).forEach { (k, now) ->
             current[k] = now
-            lines.add("${k.removePrefix("tv_picture_").removePrefix("picture_")} ${want[k] ?: v}->$now${if (night) " (night)" else ""}")
+            lines.add("${k.removePrefix("tv_picture_").removePrefix("picture_")} ${want[k] ?: expectedNow[k]}->$now${if (night) " (night)" else ""}")
         }
+        lastCleanScanMs = System.currentTimeMillis()
         if (lines.isNotEmpty()) c.getSharedPreferences(OWNER_PREFS, Context.MODE_PRIVATE).edit()
             .putString("m$mode", org.json.JSONObject(current as Map<*, *>).toString()).apply()
         return lines

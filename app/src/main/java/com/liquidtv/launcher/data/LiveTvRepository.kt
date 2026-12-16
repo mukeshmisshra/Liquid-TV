@@ -298,7 +298,7 @@ object LiveTvRepository {
 
     private fun sameChannelKey(name: String) = normalize(name).removeSuffix(" hd").removeSuffix(" sd").trim()
 
-    private fun isReachable(url: String): Boolean {
+    internal fun isReachable(url: String): Boolean {
         // The launcher doesn't allow plain-http traffic (usesCleartextTraffic=false), so an http
         // stream can't be fetched here; VLC can still play it. Check that its server answers.
         if (url.startsWith("http://", ignoreCase = true)) return serverAnswers(url)

@@ -5,8 +5,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * Friday's Live TV check: probes a few channel streams per idle cycle. A channel that fails
@@ -21,6 +19,14 @@ object ChannelHealth {
 
     fun next(fails: Map<String, Int>, url: String, ok: Boolean): Map<String, Int> =
         if (ok) fails - url else fails + (url to (fails[url] ?: 0) + 1)
+
+    /**
+     * Applies one batch of probe results. A batch where every probe failed says more about the
+     * connection than the channels (it dropped mid-batch), so it is ignored.
+     */
+    fun applyBatch(fails: Map<String, Int>, results: List<Pair<String, Boolean>>): Map<String, Int> =
+        if (results.isNotEmpty() && results.none { it.second }) fails
+        else results.fold(fails) { acc, (url, ok) -> next(acc, url, ok) }
 
     fun isDead(fails: Map<String, Int>, url: String): Boolean = (fails[url] ?: 0) >= DEAD_AFTER
 
@@ -39,23 +45,12 @@ object ChannelHealth {
         var fails = fails0
         val start = if (cursor0 in channels.indices) cursor0 else 0
         val picked = (0 until minOf(batch, channels.size)).map { channels[(start + it) % channels.size] }
-        picked.forEach { ch -> fails = next(fails, ch.streamUrl, probe(ch.streamUrl)) }
+        fails = applyBatch(fails, picked.map { it.streamUrl to LiveTvRepository.isReachable(it.streamUrl) })
         // Forget channels no longer in the lists.
         val known = channels.map { it.streamUrl }.toHashSet()
         fails = fails.filterKeys { it in known }
         synchronized(lock) { write(context, fails, (start + picked.size) % channels.size) }
         picked.size
-    }
-
-    private fun probe(url: String): Boolean = try {
-        (URL(url).openConnection() as HttpURLConnection).run {
-            connectTimeout = 4000; readTimeout = 4000
-            instanceFollowRedirects = true
-            setRequestProperty("Range", "bytes=0-1023")
-            try { responseCode in 200..299 } finally { disconnect() }
-        }
-    } catch (_: Exception) {
-        false
     }
 
     private fun file(context: Context) = File(File(context.filesDir, "livetv").apply { mkdirs() }, FILE)

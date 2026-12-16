@@ -129,7 +129,9 @@ object BugHunter {
         if (PictureTuning.isManaged(mode) && settled && !AutoPictureMode.popupOpen) {
             val drift = PictureTuning.drift(context, mode)
             val repeats = AgentBrain.recentRuns(context, "FRIDAY_REAPPLY_PICTURE_TUNING", PICTURE_REPEAT_WINDOW_MS)
-            val owner = drift.isNotEmpty() && PictureTuning.ownerChanged(RemoteButtonService.lastSettingsKeyMs, PictureTuning.lastApplyMs)
+            if (drift.isEmpty()) PictureTuning.lastCleanScanMs = System.currentTimeMillis()
+            val owner = drift.isNotEmpty() &&
+                PictureTuning.ownerChanged(RemoteButtonService.lastSettingsKeyMs, PictureTuning.lastApplyMs, PictureTuning.lastCleanScanMs)
             val adopted = if (owner) PictureTuning.adoptOwnerValues(context, mode) else emptyList()
             adopted.forEach { AgentNotebook.recordDone(context, "Kept owner's picture choice (mode $mode): $it", author = "Friday") }
             when {

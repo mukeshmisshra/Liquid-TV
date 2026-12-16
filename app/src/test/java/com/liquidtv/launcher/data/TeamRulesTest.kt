@@ -43,4 +43,7 @@ class TeamRulesTest {
         "RAM 276MB है।",
         AgentTeam.speakToUser("RAM 276MB है। [NOTE_WORKING: Monitoring PICTURE_DRIFT_RE")
     )
+
+    @Test fun decide_neverClosesAppsDuringAShow() =
+        assertFalse(TeamRules.decide("KILL_BACKGROUND_APPS", mapOf("KILL_BACKGROUND_APPS" to true), availMb = 200, thresholdMb = 260, watching = true))
 }
