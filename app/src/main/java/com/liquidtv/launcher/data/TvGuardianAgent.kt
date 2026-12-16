@@ -314,7 +314,10 @@ object TvGuardianAgent {
             // Quiet while the owner watches: heavy work waits for the next idle cycle.
             val (runNow, postponed) = TeamRules.splitHeavy(effectiveActions, watching)
             if (postponed.isNotEmpty()) Log.i(TAG, "Watching: postponed $postponed")
-            executeActions(context, runNow, diag, catalog, artworkLoader, appRepo, prefs, apps, executed)
+            // Second opinion: risky actions wait for Friday's review in her turn.
+            val risky = runNow.filter { it in TeamRules.RISKY }.toSet()
+            AgentTeam.propose(context, risky, "free RAM ${diag.availMb}MB, volume ${diag.musicVolumePct}%, screen timeout ${diag.screenTimeoutMs / 60_000}min")
+            executeActions(context, runNow - risky, diag, catalog, artworkLoader, appRepo, prefs, apps, executed)
 
             val stamp = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
             val ramAfter = currentAvailMb(context)
@@ -334,6 +337,25 @@ object TvGuardianAgent {
             val curatorSummary = TvContentOptimizerAgent.runPartnerCycle(
                 context, catalog, artworkLoader, prefs, guardianSummary, online = isInternetValidated(context)
             )
+            // Risky actions Friday approved (or, with no review, the offline rule allows) run now.
+            val (proposed, reviews) = AgentTeam.takeProposalAndReviews(context)
+            if (proposed.isNotEmpty()) {
+                val threshold = AgentBrain.policy(context, AgentBrain.Tunable.RAM_TRIM_THRESHOLD_MB)
+                val nowAvail = currentAvailMb(context)
+                for (action in proposed) {
+                    val go = TeamRules.decide(action, reviews, nowAvail, threshold, watching)
+                    val how = if (action in reviews) "Friday said ${if (go) "ok" else "stop"}" else "no review, safety rule said ${if (go) "ok" else "no"}"
+                    if (!go) {
+                        AgentTeam.recordJobResult(context, "Jarvis", action, "not run: $how")
+                        continue
+                    }
+                    val lines = mutableListOf<String>()
+                    executeActions(context, setOf(action), diag, catalog, artworkLoader, appRepo, prefs, apps, lines)
+                    val did = lines.filterNot { it.endsWith("MB RAM free") }
+                    executed += did
+                    AgentTeam.recordJobResult(context, "Jarvis", action, "ran ($how): ${did.joinToString(", ").ifBlank { "nothing needed changing" }}")
+                }
+            }
             // Jobs Friday handed to Jarvis (low storage, low RAM, Wi-Fi without internet) run now,
             // in the same cycle, from his safe list only.
             val handedOver = AgentTeam.takeJobs(context, "Jarvis").map { it.job }.filter { it in AgentTeam.JARVIS_JOBS }.toSet()

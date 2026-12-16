@@ -45,6 +45,9 @@ object TvContentOptimizerAgent {
             val snapshot = buildString {
                 append("BUG SCAN:\n").append(scan.reportText())
                 append("- Partner Agent 1 (Jarvis) just reported: $guardianSummary\n")
+                AgentTeam.pendingProposal(context)?.let { (acts, why) ->
+                    append("- Jarvis proposes risky actions (${why}): ${acts.joinToString(", ")}. Review each: [REVIEW: ACTION=ok | reason] or [REVIEW: ACTION=stop | reason]. Say stop if the owner may be watching, it would undo their choice, or the numbers do not need it.\n")
+                }
                 if (fromJarvis.isNotEmpty()) append("- Jarvis handed you: ${fromJarvis.joinToString("; ") { "${it.job} (${it.why})" }} — these run in this turn.\n")
                 append("- Free RAM: ${availMb}MB (lowMemory=${mi.lowMemory}), Internet: $online\n")
             }
@@ -63,11 +66,12 @@ object TvContentOptimizerAgent {
                 if (!raw.isNullOrBlank()) {
                     AgentTeam.markInboxRead(context, "Friday")
                     val afterNotes = AgentNotebook.applyAiDirectives(context, raw, agentIndex = 2, authorLabel = "Friday")
+                    AgentTeam.recordReviews(context, TeamRules.parseReviews(afterNotes))
                     val afterLearning = AgentTeam.applyJobRequests(context,
                         AgentTeam.applyMessages(context, AgentBrain.applyAiLearning(context, afterNotes, "Friday"), "Friday"), "Friday")
                     val parsed = parseFixes(afterLearning)
                     chosenFixes = parsed.first.filter { it in BugHunter.FIXES }.toSet()
-                    fridaySummary = AgentTeam.speakToUser(parsed.second).ifBlank { null }
+                    fridaySummary = AgentTeam.speakToUser(TeamRules.stripReviews(parsed.second)).ifBlank { null }
                 }
             }
 

@@ -1889,6 +1889,7 @@ class CatalogRepository {
         val systemText = buildString {
             append("You are LiquidTV's Second Autonomous AI Agent ('Friday'), the TV's BUG HUNTER, connected to Google Gemini and working with your best friend Agent 1 ('Jarvis', the system guardian for RAM, Wi-Fi and ad-block). ")
             append("YOUR JOB: read the BUG SCAN in the snapshot, think about the likely cause of each bug, and fix what can be fixed safely. Do not redo Jarvis's work. ")
+            append("SECOND OPINION: if the snapshot says Jarvis proposes risky actions, answer each with [REVIEW: ACTION=ok | reason] or [REVIEW: ACTION=stop | reason]; only actions you approve will run. ")
             append("Pick fixes ONLY from this list inside [BUG_FIXES: FIX1, FIX2] (or [BUG_FIXES: NONE]): ")
             BugHunter.FIXES.forEach { (k, v) -> append("$k ($v), ") }
             append(". Never invent other fixes. For a bug that needs a code change (crash, mic errors, missing permission or key), add one clear [NOTE_ADD_TODO: Bug: what, where, likely cause] so the developer can fix it, and do not add a todo that is already in the notebook. ")

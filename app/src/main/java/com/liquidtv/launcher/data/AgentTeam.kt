@@ -83,6 +83,42 @@ object AgentTeam {
         save(context, root)
     }
 
+    /** Jarvis's risky actions waiting for Friday's review. */
+    fun propose(context: Context, actions: Set<String>, why: String) = synchronized(lock) {
+        if (actions.isEmpty()) return
+        val root = load(context)
+        root.put("proposals", JSONObject().put("actions", JSONArray(actions.toList())).put("why", why.take(160)).put("at", System.currentTimeMillis()))
+        root.remove("reviews")
+        save(context, root)
+    }
+
+    /** The waiting proposal (actions, why), without taking it; null when none or older than 1 hour. */
+    fun pendingProposal(context: Context): Pair<Set<String>, String>? = synchronized(lock) {
+        val p = load(context).optJSONObject("proposals") ?: return null
+        if (System.currentTimeMillis() - p.optLong("at") > 3600_000L) return null
+        val a = p.optJSONArray("actions") ?: return null
+        (0 until a.length()).map { a.optString(it) }.toSet() to p.optString("why")
+    }
+
+    fun recordReviews(context: Context, reviews: Map<String, Boolean>) = synchronized(lock) {
+        if (reviews.isEmpty()) return
+        val root = load(context)
+        root.put("reviews", JSONObject(reviews as Map<*, *>))
+        save(context, root)
+    }
+
+    /** Takes the proposal and Friday's reviews of it (both cleared). */
+    fun takeProposalAndReviews(context: Context): Pair<Set<String>, Map<String, Boolean>> = synchronized(lock) {
+        val proposal = pendingProposal(context)?.first ?: emptySet()
+        val root = load(context)
+        val r = root.optJSONObject("reviews")
+        val reviews = r?.keys()?.asSequence()?.associateWith { r.optBoolean(it) } ?: emptyMap()
+        root.remove("proposals")
+        root.remove("reviews")
+        save(context, root)
+        proposal to reviews
+    }
+
     /** Called once the agent's Gemini reply arrived: its messages were read, so the inbox is emptied. */
     fun markInboxRead(context: Context, agent: String) = synchronized(lock) {
         val root = load(context)
