@@ -41,6 +41,7 @@ import com.liquidtv.launcher.data.AppRepository
 import com.liquidtv.launcher.data.ArtworkLoader
 import com.liquidtv.launcher.data.CatalogRepository
 import com.liquidtv.launcher.data.DailyPicks
+import com.liquidtv.launcher.data.PlayLinks
 import com.liquidtv.launcher.data.DataSaver
 import com.liquidtv.launcher.data.DefaultAppRole
 import com.liquidtv.launcher.data.GenreBucket
@@ -73,6 +74,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -305,7 +307,7 @@ class MainActivity : android.app.Activity() {
                 lastCatalogDayKey = todayKey
                 scope.launch {
                     val catalogUpdated = catalog.refreshLiveCatalog(this@MainActivity)
-                    val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.allItems)
+                    val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.ownItems)
                     if (catalogUpdated || latestChanged > 0) {
                         DailyPicks.invalidateCache()
                         refreshPersonalizedData()
@@ -405,7 +407,7 @@ class MainActivity : android.app.Activity() {
         WifiAutoReconnectManager.start(this)
         scope.launch {
             val platformUpdated = catalog.refreshPlatformTrending(this@MainActivity)
-            val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.allItems)
+            val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.ownItems)
             if (platformUpdated || latestChanged > 0) {
                 DailyPicks.invalidateCache()
                 refreshPersonalizedData()
@@ -416,7 +418,7 @@ class MainActivity : android.app.Activity() {
         scope.launch {
             catalog.researchLiveTrendingShowsAndMovies(this@MainActivity)
             val catalogUpdated = catalog.refreshLiveCatalog(this@MainActivity)
-            val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.allItems)
+            val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.ownItems)
             if (catalogUpdated || latestChanged > 0) {
                 DailyPicks.invalidateCache()
                 refreshPersonalizedData()
@@ -2464,6 +2466,8 @@ class MainActivity : android.app.Activity() {
             commitPendingUndo()
         }
         stage.currentItem = item
+        // Look the play link up while the title is on show, so Play starts it without a wait.
+        scope.launch { PlayLinks.resolve(this@MainActivity, item) }
         if (updateGlobalBackdrop) {
             backdropView.setAccentColor(item.accentColor)
         }
@@ -3140,11 +3144,17 @@ class MainActivity : android.app.Activity() {
     private fun launchMediaWithGenie(item: MediaItem, originView: View?) {
         TasteProfile.record(item, TasteProfile.Signal.PLAY)
         refreshRecentRow()
-        genieOverlay.animateLaunch(originView) {
-            if (!catalog.launchMedia(this, item)) {
-                Toast.makeText(this, "${item.platform.displayName} is not installed", Toast.LENGTH_SHORT).show()
+        // The title's own play link (looked up once, then remembered) so Play starts the show or
+        // movie itself instead of only opening the app.
+        scope.launch {
+            val link = PlayLinks.cached(this@MainActivity, item)
+                ?: withTimeoutOrNull(4500) { PlayLinks.resolve(this@MainActivity, item) }
+            genieOverlay.animateLaunch(originView) {
+                if (!catalog.launchMedia(this@MainActivity, item, link)) {
+                    Toast.makeText(this@MainActivity, "${item.platform.displayName} is not installed", Toast.LENGTH_SHORT).show()
+                }
+                scheduleAsyncBoost()
             }
-            scheduleAsyncBoost()
         }
     }
 

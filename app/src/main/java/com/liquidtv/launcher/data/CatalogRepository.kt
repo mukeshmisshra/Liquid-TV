@@ -726,9 +726,13 @@ class CatalogRepository {
         if (appCtx == null) appCtx = context.applicationContext
     }
 
+    /** The catalog's items as saved, before newest-season/sequel updates (what LatestRelease.refresh checks). */
+    val ownItems: List<MediaItem>
+        get() = (curatedItems + platformLiveItems + liveItems).distinctBy { it.id }
+
     val allItems: List<MediaItem>
         get() {
-            val combined = (curatedItems + platformLiveItems + liveItems).distinctBy { it.id }
+            val combined = ownItems
             return appCtx?.let { LatestRelease.fresh(it, combined) } ?: combined
         }
 
@@ -2812,14 +2816,17 @@ class CatalogRepository {
         preferredPkg: String = Platform.YOUTUBE.packageName
     ): Boolean = launchSearchInPackage(context, query, preferredPkg.ifBlank { Platform.YOUTUBE.packageName })
 
-    fun launchMedia(context: Context, item: MediaItem): Boolean {
-        if (!item.directUri.isNullOrBlank()) {
+    /**
+     * Opens [item] in its app. [playLink] (from PlayLinks) starts the title itself; then the
+     * item's own link; then the app's search for the title; last, just the app.
+     */
+    fun launchMedia(context: Context, item: MediaItem, playLink: String? = null): Boolean {
+        for (link in listOfNotNull(playLink, PlayLinks.fromDirectUri(item.directUri, item.platform)).distinct()) {
+            val intent = PlayLinks.toIntent(link, item.platform.packageName) ?: continue
             try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(item.directUri)).apply {
-                    `package` = item.platform.packageName
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+                if (intent.resolveActivity(context.packageManager) == null) continue
                 context.startActivity(intent)
+                Log.i("LiquidTV_Play", "Play ${item.title} -> $link")
                 return true
             } catch (_: Exception) {
             }

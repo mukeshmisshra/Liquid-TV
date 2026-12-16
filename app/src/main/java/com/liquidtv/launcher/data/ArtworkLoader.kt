@@ -43,7 +43,7 @@ class ArtworkLoader(context: Context) {
             try {
                 // Clean up older cached posters for this id (without touching _bg backdrop files).
                 cacheDir.listFiles()?.forEach { f ->
-                    if (f.name.startsWith("${item.id}") && !f.name.endsWith("_bg.jpg") && !f.name.endsWith("_bg.miss") && f.name != diskFile.name) {
+                    if (isOldPosterOf(item.id, f.name) && f.name != diskFile.name) {
                         f.delete()
                     }
                 }
@@ -63,19 +63,24 @@ class ArtworkLoader(context: Context) {
     suspend fun loadBackdrop(item: MediaItem, widthPx: Int, heightPx: Int): Bitmap? = withContext(Dispatchers.IO) {
         val cacheKey = "bg_${item.id}_${widthPx}x$heightPx"
         memoryCache.get(cacheKey)?.let { return@withContext it }
-        val diskFile = File(cacheDir, "${item.id}_bg.jpg")
-        val missFile = File(cacheDir, "${item.id}_bg.miss")
+        // The year is in the name: a movie updated to its sequel must not reuse the first film's frame.
+        val diskFile = File(cacheDir, "${item.id}_${item.year}_bg.jpg")
+        val missFile = File(cacheDir, "${item.id}_${item.year}_bg.miss")
         if (diskFile.exists() && diskFile.length() > 1024) {
             decodeSampledFile(diskFile.absolutePath, widthPx, heightPx)?.let { memoryCache.put(cacheKey, it); return@withContext it }
         }
         if (missFile.exists() && System.currentTimeMillis() - missFile.lastModified() < 3L * 24 * 3600_000L) return@withContext null
-        var answered = item.isMovie
+        // "answered" = every source gave a real answer (an image or an HTTP error), so the miss can be
+        // remembered. A source that could not be reached (no Wi-Fi yet, timeout) means try again next time.
+        var answered = true
         val candidates = listOfNotNull(
-            if (!item.isMovie) tvMazeBackgroundUrl(item)?.also { answered = true }?.takeIf { it.isNotBlank() } else null,
+            if (!item.isMovie) tvMazeBackgroundUrl(item).also { if (it == null) answered = false }?.takeIf { it.isNotBlank() } else null,
             item.trailerVideoId?.takeIf { it.isNotBlank() }?.let { "https://i.ytimg.com/vi/$it/maxresdefault.jpg" }
         )
         for (url in candidates) {
-            val bytes = downloadBytes(url) ?: continue
+            val (status, bytes) = downloadWithStatus(url)
+            if (status < 0) answered = false
+            if (bytes == null) continue
             val bmp = decodeSampled(bytes, widthPx, heightPx) ?: continue
             if (bmp.width < bmp.height * 1.4f) continue // not wide art
             try { diskFile.writeBytes(bytes) } catch (_: Exception) { }
@@ -189,6 +194,24 @@ class ArtworkLoader(context: Context) {
         }
     }
 
+    /** HTTP status (-1 when the server could not be reached) and the body when it was 200. */
+    private fun downloadWithStatus(urlStr: String): Pair<Int, ByteArray?> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("User-Agent", "LiquidTV/1.0 (https://liquidtv.local)")
+            }
+            val code = conn.responseCode
+            code to (if (code == 200) conn.inputStream.use { it.readBytes() } else null)
+        } catch (_: Exception) {
+            -1 to null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private fun downloadBytes(urlStr: String): ByteArray? {
         var conn: HttpURLConnection? = null
         return try {
@@ -241,6 +264,15 @@ class ArtworkLoader(context: Context) {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, finalOpts)
         } catch (_: Exception) {
             null
+        }
+    }
+
+    companion object {
+        /** An older cached poster of [id] ("<id>_<version>.jpg"), not a backdrop and not another id's poster. */
+        fun isOldPosterOf(id: String, fileName: String): Boolean {
+            if (!fileName.startsWith("${id}_") || !fileName.endsWith(".jpg") || fileName.endsWith("_bg.jpg")) return false
+            val ver = fileName.substring(id.length + 1, fileName.length - 4)
+            return ver.isNotEmpty() && ver.all { it in '0'..'9' || it in 'a'..'f' }
         }
     }
 }

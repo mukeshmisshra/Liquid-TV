@@ -3,6 +3,8 @@ package com.liquidtv.launcher.data
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -28,8 +30,12 @@ object LatestRelease {
         val year: Int,
         val firstYear: Int,
         val title: String? = null,
-        val posterUrl: String? = null
+        val posterUrl: String? = null,
+        val synopsis: String? = null,
+        val runtime: String? = null
     )
+
+    private val refreshLock = Mutex()
 
     private val cache = ConcurrentHashMap<String, Pair<Latest?, Long>>()
     @Volatile private var loaded = false
@@ -84,7 +90,12 @@ object LatestRelease {
                     .replace("100x100bb", "600x900bb")
                     .takeIf { it.isNotBlank() }
                 if (best == null || relYear > best.year) {
-                    best = Latest(season = 0, year = relYear, firstYear = currentYear, title = trackName, posterUrl = art)
+                    val story = r.optString("longDescription").ifBlank { r.optString("shortDescription") }
+                        .trim().takeIf { it.isNotBlank() }
+                    val mins = (r.optLong("trackTimeMillis", 0L) / 60_000L).toInt()
+                    val runtime = if (mins > 0) "${mins / 60}h ${"%02d".format(mins % 60)}m" else null
+                    best = Latest(season = 0, year = relYear, firstYear = currentYear, title = trackName,
+                        posterUrl = art, synopsis = story, runtime = runtime)
                 }
             }
             best
@@ -102,11 +113,16 @@ object LatestRelease {
         if (item.isMovie) {
             val newTitle = latest.title?.takeIf { it.isNotBlank() } ?: return item
             if (latest.year <= item.year) return item
+            // A different film: nothing of the first one's story, trailer or play link carries over.
             return item.copy(
                 title = newTitle,
                 year = latest.year,
                 artworkTerm = newTitle,
-                posterUrl = latest.posterUrl ?: item.posterUrl
+                posterUrl = latest.posterUrl ?: item.posterUrl,
+                synopsis = latest.synopsis ?: "The newer film in the ${movieBaseTitle(item.title)} story.",
+                runtimeOrSeasons = latest.runtime ?: "",
+                trailerVideoId = null,
+                directUri = null
             )
         }
         if (latest.firstYear > 0 && latest.firstYear > item.year) return item
@@ -130,8 +146,15 @@ object LatestRelease {
 
     fun fresh(context: Context, items: List<MediaItem>): List<MediaItem> = items.map { fresh(context, it) }
 
-    /** Looks up series and movies not checked in the last 3 days (a few per run). Returns how many changed. */
-    suspend fun refresh(context: Context, items: List<MediaItem>): Int = withContext(Dispatchers.IO) {
+    /**
+     * Looks up series and movies not checked in the last 3 days (a few per run). Returns how many
+     * changed. [items] must be the catalog's own items, not ones [fresh] already updated: an
+     * updated sequel would be checked for a film newer than itself and lose its update.
+     * One run at a time: two at once would look the same titles up twice and write the file together.
+     */
+    suspend fun refresh(context: Context, items: List<MediaItem>): Int = refreshLock.withLock { refreshNow(context, items) }
+
+    private suspend fun refreshNow(context: Context, items: List<MediaItem>): Int = withContext(Dispatchers.IO) {
         ensureLoaded(context)
         val now = System.currentTimeMillis()
         val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
@@ -153,8 +176,9 @@ object LatestRelease {
                         URLEncoder.encode(base, "UTF-8") + "&country=IN&entity=movie&limit=8") ?: return@forEach
                     parseMovieSequel(json, item.title, item.year, todayYear)
                 }
+                val before = apply(item, cache[key(item)]?.first)
                 cache[key(item)] = latest to now
-                if (apply(item, latest) != item) changed++
+                if (apply(item, latest) != before) changed++
             }
         save(context)
         if (changed > 0) Log.i(TAG, "$changed titles updated to their newest season/sequel")
@@ -186,7 +210,9 @@ object LatestRelease {
                                 year = e.optInt("y", 0),
                                 firstYear = e.optInt("f", 0),
                                 title = e.optString("t").takeIf { it.isNotBlank() },
-                                posterUrl = e.optString("p").takeIf { it.isNotBlank() }
+                                posterUrl = e.optString("p").takeIf { it.isNotBlank() },
+                                synopsis = e.optString("d").takeIf { it.isNotBlank() },
+                                runtime = e.optString("r").takeIf { it.isNotBlank() }
                             )
                         } else null
                         cache[k] = l to e.optLong("at")
@@ -209,10 +235,15 @@ object LatestRelease {
                     e.put("y", it.year).put("f", it.firstYear)
                     it.title?.let { t -> e.put("t", t) }
                     it.posterUrl?.let { p -> e.put("p", p) }
+                    it.synopsis?.let { d -> e.put("d", d) }
+                    it.runtime?.let { r -> e.put("r", r) }
                 }
                 o.put(k, e)
             }
-            File(context.filesDir, FILE).writeText(o.toString())
+            // Written aside and moved into place, so the file is never left half-written.
+            val tmp = File(context.filesDir, "$FILE.tmp")
+            tmp.writeText(o.toString())
+            if (!tmp.renameTo(File(context.filesDir, FILE))) tmp.delete()
         } catch (e: Exception) {
             Log.w(TAG, "Could not save $FILE: ${e.message}")
         }
