@@ -1690,9 +1690,21 @@ class MainActivity : android.app.Activity() {
             }
         }
 
-        actionRow.addView(playBtn, marginEndParams(8f))
-        actionRow.addView(trailerBtn, marginEndParams(8f))
-        actionRow.addView(watchlistBtn, marginEndParams(8f))
+        // The synopsis on the card is cut to two lines: this opens the whole story to read.
+        lateinit var detailsBtn: TextView
+        detailsBtn = makeHeroButton("ⓘ  Details", false) {
+            refs.currentItem?.let { showMediaDetails(it, detailsBtn) }
+        }
+
+        // Five buttons on one line: a little less padding each, never wrapped.
+        listOf(playBtn, detailsBtn, trailerBtn, watchlistBtn, geminiShortcutBtn).forEach { b ->
+            b.maxLines = 1
+            b.setPadding(LiquidTheme.dp(this, 11f), b.paddingTop, LiquidTheme.dp(this, 11f), b.paddingBottom)
+        }
+        actionRow.addView(playBtn, marginEndParams(6f))
+        actionRow.addView(detailsBtn, marginEndParams(6f))
+        actionRow.addView(trailerBtn, marginEndParams(6f))
+        actionRow.addView(watchlistBtn, marginEndParams(6f))
         actionRow.addView(geminiShortcutBtn)
         leftInfo.addView(actionRow)
 
@@ -2704,6 +2716,8 @@ class MainActivity : android.app.Activity() {
         if (pendingUndo != null) return
         val focus = currentFocus
         if (focus != null && focus != heroStage.playBtn && isInsideMediaRow(focus)) return
+        // The remote is on the hero (Play, Trailer, Details…): the owner is looking at this title.
+        if (focus != null && isDescendantOf(focus, heroCardView)) return
         val trendingNow = catalog.getLiveInternetTrendingList()
         if (trendingNow.size < 2) return
         heroRotateIdx = (heroRotateIdx + 1) % trendingNow.size
@@ -2713,6 +2727,16 @@ class MainActivity : android.app.Activity() {
             updateHero(next)
             card.animate().alpha(1f).setDuration(360).start()
         }.start()
+    }
+
+    private fun isDescendantOf(v: View, ancestor: View?): Boolean {
+        if (ancestor == null) return false
+        var p: android.view.ViewParent? = v.parent
+        while (p != null) {
+            if (p === ancestor) return true
+            p = p.parent
+        }
+        return false
     }
 
     private fun isInsideMediaRow(v: View): Boolean {
@@ -2878,6 +2902,25 @@ class MainActivity : android.app.Activity() {
         )
     }
 
+    /** Read mode: the whole story of a title, with Play and Trailer at hand. */
+    private fun showMediaDetails(item: MediaItem, returnFocus: View?) {
+        val inWatchlist = prefs.isInWatchlist(item.id)
+        val meta = listOf(item.year.toString(), "★ ${item.rating}", item.runtimeOrSeasons, item.tags.joinToString(" • "), item.platform.displayName)
+            .filter { it.isNotBlank() }.joinToString("  •  ")
+        showGlassActionSheet(
+            heading = item.title,
+            accent = LiquidTheme.FOCUS_PRIMARY,
+            returnFocus = returnFocus,
+            body = "$meta\n\n${item.synopsis.ifBlank { "No story details yet for this title." }}",
+            actions = listOf(
+                "▶  Play on ${item.platform.displayName}" to { launchMediaWithGenie(item, heroStage.playBtn) },
+                "▶  Watch Trailer" to { launchTrailerWithGenie(item, heroStage.trailerBtn) },
+                (if (inWatchlist) "✓  Remove from Watchlist" else "＋  Save to Watchlist") to { toggleWatchlistItem(item) },
+                "Close" to {}
+            )
+        )
+    }
+
     private fun showMediaActions(item: MediaItem) {
         val inWatchlist = prefs.isInWatchlist(item.id)
         showGlassActionSheet(
@@ -2916,7 +2959,8 @@ class MainActivity : android.app.Activity() {
         returnFocus: View? = null,
         initialFocusIdx: Int = 0,
         actions: List<Pair<String, () -> Unit>>,
-        icons: List<Int?>? = null
+        icons: List<Int?>? = null,
+        body: String? = null
     ) {
         overlayReturnFocus = returnFocus ?: currentFocus ?: tabButtons[activeTab]
         appActionOverlay.removeAllViews()
@@ -2939,6 +2983,30 @@ class MainActivity : android.app.Activity() {
         panel.addView(title, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = LiquidTheme.dp(this@MainActivity, 14f)
         })
+        var bodyText: TextView? = null
+        if (!body.isNullOrBlank()) {
+            // Long text (a show's full story) to read: large, sans, never cut.
+            val bodyView = TextView(this).apply {
+                text = body
+                textSize = 16f
+                typeface = LiquidTheme.labelFont()
+                setLineSpacing(0f, 1.25f)
+                setTextColor(LiquidTheme.TEXT_PRIMARY)
+                maxWidth = LiquidTheme.dp(context, 640f)
+            }
+            bodyText = bodyView
+            val bodyScroll = ScrollView(this).apply {
+                isVerticalScrollBarEnabled = false
+                addView(bodyView)
+            }
+            panel.addView(bodyScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = LiquidTheme.dp(this@MainActivity, 16f)
+            })
+            bodyScroll.post {
+                val cap = LiquidTheme.dp(this, 300f)
+                if (bodyScroll.height > cap) bodyScroll.layoutParams = bodyScroll.layoutParams.apply { height = cap }
+            }
+        }
 
         val buttons = ArrayList<TextView>(actions.size)
         // Long lists (e.g. pinning apps) scroll inside the sheet instead of running off-screen.
@@ -2961,7 +3029,8 @@ class MainActivity : android.app.Activity() {
         }
         for ((i, action) in actions.withIndex()) {
             val (label, fn) = action
-            val btn = makeHeroButton(label, false, scaleTarget = 1.07f) {
+            // A wide (read mode) sheet grows its focused button less, so it stays inside the panel.
+            val btn = makeHeroButton(label, false, scaleTarget = if (body.isNullOrBlank()) 1.07f else 1.025f) {
                 hideActionOverlay()
                 fn()
             }.apply {
@@ -2998,8 +3067,9 @@ class MainActivity : android.app.Activity() {
         mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         mainCol.clearFocus()
 
-        appActionOverlay.addView(panel, FrameLayout.LayoutParams(LiquidTheme.dp(this, 420f), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        appActionOverlay.addView(panel, FrameLayout.LayoutParams(LiquidTheme.dp(this, if (bodyText != null) 700f else 420f), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         LiquidTheme.applyNewYorkTree(panel)
+        bodyText?.typeface = LiquidTheme.labelFont()
         appActionOverlay.visibility = View.VISIBLE
         appActionOverlay.bringToFront()
 
@@ -4220,7 +4290,7 @@ class MainActivity : android.app.Activity() {
         private const val VLC_PKG = "org.videolan.vlc"
         private const val LIVE_PRELOAD_DELAY_MS = 6000L
         private const val UNDO_SECONDS = 5
-        private const val WATCHED_LABEL = "✓  Mark watched"
+        private const val WATCHED_LABEL = "✓  Watched"
         private const val ICON_BUTTON_DP = 34f
         private const val ICON_DP = 17f
         private const val RAM_BOOST_ANIM_MS = 1400L
