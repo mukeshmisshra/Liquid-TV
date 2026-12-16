@@ -295,7 +295,11 @@ object TvGuardianAgent {
 
             // Merge Gemini AI decisions with essential baseline protections so TV stays optimal
             val effectiveActions = buildEffectiveActions(context, plannedActions, diag)
-            executeActions(context, effectiveActions, diag, catalog, artworkLoader, appRepo, prefs, apps, executed)
+            // Quiet while the owner watches: heavy work waits for the next idle cycle.
+            val watching = TeamRules.isWatching(com.liquidtv.launcher.MediaWatchService.playbackRank, isScreenOn(context))
+            val (runNow, postponed) = TeamRules.splitHeavy(effectiveActions, watching)
+            if (postponed.isNotEmpty()) Log.i(TAG, "Watching: postponed $postponed")
+            executeActions(context, runNow, diag, catalog, artworkLoader, appRepo, prefs, apps, executed)
 
             val stamp = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
             val ramAfter = currentAvailMb(context)
@@ -508,7 +512,12 @@ object TvGuardianAgent {
         if (!animationsOff && (diag.animScale > 0.25f || animatorScale > 0.55f)) out.add("SET_ANIM_SNAPPY")
         if (diag.staleCacheFiles > 0) out.add("SWEEP_STALE_CACHE")
         val trimBelow = AgentBrain.policy(context, AgentBrain.Tunable.RAM_TRIM_THRESHOLD_MB)
-        if (diag.availMb < trimBelow || diag.lowMemory) out.add("TRIM_RAM_SOFT")
+        if (diag.availMb < trimBelow || diag.lowMemory) {
+            out.add("TRIM_RAM_SOFT")
+            out.add("KILL_BACKGROUND_APPS")
+        }
+        // Gemini's plan asks for a RAM trim as one action: it covers both parts.
+        if ("TRIM_RAM_SOFT" in planned) out.add("KILL_BACKGROUND_APPS")
         out.add("SYNC_LOCATION_WEATHER")
         if (diag.wifiSleepPolicy != 2) out.add("KEEP_WIFI_AWAKE")
         return out
@@ -582,17 +591,19 @@ object TvGuardianAgent {
             artworkLoader.trimForBackground()
             val afterArtwork = currentAvailMb(context)
             AgentBrain.recordAction(context, "TRIM_ARTWORK_MEMORY", true, beforeTrim, afterArtwork)
-            // Killing background apps makes Netflix/YouTube cold-start next time; the Brain stops
-            // doing it once measurements show it frees too little RAM on this TV.
-            if (apps.isNotEmpty() && AgentBrain.isKillBackgroundWorthIt(context)) {
-                appRepo.killBackgroundProcesses(apps)
-                kotlinx.coroutines.delay(1500)
-                val afterKill = currentAvailMb(context)
-                AgentBrain.recordAction(context, "KILL_BACKGROUND_APPS", true, afterArtwork, afterKill)
-            }
-            val afterMb = currentAvailMb(context)
-            executed.add("RAM tuned (${beforeTrim}->${afterMb}MB free)")
-        } else {
+            executed.add("RAM tuned (${beforeTrim}->${afterArtwork}MB free)")
+        }
+        // Killing background apps makes Netflix/YouTube cold-start next time; the Brain stops
+        // doing it once measurements show it frees too little RAM on this TV.
+        if ("KILL_BACKGROUND_APPS" in actions && apps.isNotEmpty() && AgentBrain.isKillBackgroundWorthIt(context)) {
+            val beforeKill = currentAvailMb(context)
+            appRepo.killBackgroundProcesses(apps)
+            kotlinx.coroutines.delay(1500)
+            val afterKill = currentAvailMb(context)
+            AgentBrain.recordAction(context, "KILL_BACKGROUND_APPS", true, beforeKill, afterKill)
+            executed.add("Background apps closed (${beforeKill}->${afterKill}MB free)")
+        }
+        if ("TRIM_RAM_SOFT" !in actions && "KILL_BACKGROUND_APPS" !in actions) {
             executed.add("${diag.availMb}MB RAM free")
         }
 

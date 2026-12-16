@@ -105,8 +105,11 @@ object TvContentOptimizerAgent {
                 }
             }
 
-            // 4. Routine content upkeep keeps running in the background (no longer Friday's focus).
-            if (online) {
+            // 4. Routine content upkeep keeps running in the background (no longer Friday's focus),
+            //    but not while the owner is watching something.
+            val watching = TeamRules.isWatching(com.liquidtv.launcher.MediaWatchService.playbackRank,
+                (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive == true)
+            if (online && !watching) {
                 if (!AgentTeam.partnerDidRecently(context, "Friday", "RAM tuned", 10 * 60_000L) &&
                     (availMb < AgentBrain.policy(context, AgentBrain.Tunable.RAM_TRIM_THRESHOLD_MB) || mi.lowMemory)
                 ) artworkLoader.trimForBackground()

@@ -82,6 +82,7 @@ class MediaWatchService : NotificationListenerService() {
         val md = c?.metadata
         val title = md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             ?: md?.getString(MediaMetadata.METADATA_KEY_TITLE)
+        playbackRank = activityRank(c?.playbackState?.state)
         AutoPictureMode.onMedia(this, c?.packageName, title, active)
     }
 
@@ -99,6 +100,9 @@ class MediaWatchService : NotificationListenerService() {
     companion object {
         /** True while the system has this listener bound (Friday's bug scan reads it). */
         @Volatile var connected = false
+
+        /** Rank of the main media session: 3 playing, 2 loading/seeking, 1 paused, 0 none. */
+        @Volatile var playbackRank = 0
 
         /** Turns this listener on (the app holds WRITE_SECURE_SETTINGS). Safe to call repeatedly. */
         fun ensureEnabled(context: Context) {
