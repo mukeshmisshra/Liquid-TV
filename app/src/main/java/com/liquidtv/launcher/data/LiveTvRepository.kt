@@ -157,7 +157,9 @@ object LiveTvRepository {
                 },
                 { ch -> if (KNOWLEDGE_BRANDS.any { it in ch.name.lowercase() }) 0 else 1 }
             ))
-        val all = merged + worldKnowledge
+        // Channels Friday found dead (3 failed checks in a row) go to the end; the sort is stable.
+        val dead = ChannelHealth.deadUrls(context)
+        val all = (merged + worldKnowledge).let { list -> if (dead.isEmpty()) list else list.sortedBy { it.streamUrl in dead } }
         Log.i(TAG, "Loaded ${all.size} channels (${all.count { it.isHindi }} Hindi, ${all.count { it.worldSports }} world sports, ${worldKnowledge.size} world knowledge), refreshed=$stale")
         channels = all
         all

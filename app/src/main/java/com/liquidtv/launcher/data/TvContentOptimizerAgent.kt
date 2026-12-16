@@ -120,6 +120,15 @@ object TvContentOptimizerAgent {
                 GoogleWallpaperController.ensureSystemBackdropActive(context)
                 GoogleWallpaperController.fetchGoogleWallpaper(context, advanceNext = false)
             }
+            // Live TV: check a few channel streams while idle; dead ones move down the lists.
+            if (ChannelHealth.shouldProbe(online, DataSaver.isMetered(context), watching)) {
+                val deadBefore = ChannelHealth.deadUrls(context).size
+                val list = LiveTvRepository.channels.ifEmpty { LiveTvRepository.load(context) }
+                val checked = ChannelHealth.probeBatch(context, list)
+                val deadNow = ChannelHealth.deadUrls(context).size
+                Log.i(TAG, "Live TV check: $checked channels probed, $deadNow dead")
+                if (deadNow > deadBefore) AgentNotebook.recordDone(context, "Live TV: $deadNow dead channels moved down", author = "Friday")
+            }
 
             val stamp = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
             val found = scan.issues.size
