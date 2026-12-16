@@ -51,6 +51,16 @@ class PrefsManager(context: Context) {
         return added
     }
 
+    /** Pins [pkg] one time only: if the user unpins it later, it stays unpinned. */
+    fun pinOnce(pkg: String): Boolean {
+        val flag = "pinned_once_$pkg"
+        if (prefs.getBoolean(flag, false)) return false
+        val list = getPinnedPackages().toMutableList()
+        if (pkg !in list) list.add(pkg)
+        prefs.edit().putString(KEY_PINNED_APPS, list.joinToString(",")).putBoolean(flag, true).apply()
+        return true
+    }
+
     fun movePinnedPackage(pkg: String, delta: Int): Boolean {
         val list = getPinnedPackages().toMutableList()
         val idx = list.indexOf(pkg)
