@@ -38,4 +38,9 @@ class TeamRulesTest {
         assertFalse(TeamRules.decide("KILL_BACKGROUND_APPS", mapOf("KILL_BACKGROUND_APPS" to false), availMb = 200, thresholdMb = 260, watching = false))
         assertTrue(TeamRules.decide("SET_ANIM_TURBO", mapOf("SET_ANIM_TURBO" to true), availMb = 500, thresholdMb = 260, watching = false))
     }
+
+    @Test fun speakToUser_dropsCutOffTag() = assertEquals(
+        "RAM 276MB है।",
+        AgentTeam.speakToUser("RAM 276MB है। [NOTE_WORKING: Monitoring PICTURE_DRIFT_RE")
+    )
 }

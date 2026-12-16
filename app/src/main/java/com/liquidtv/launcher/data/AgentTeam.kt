@@ -156,7 +156,8 @@ object AgentTeam {
      * ("नमस्ते फ्राइडे, ...") that Gemini sometimes opens with.
      */
     fun speakToUser(text: String): String =
-        text.replace(Regex("""^\s*(?:(?:नमस्ते|हाय|हेलो|हैलो|प्रिय|अरे|Hi|Hello|Hey|Dear)\s+)?(?:फ्राइडे|फ़्राइडे|जार्विस|Friday|Jarvis)\s*(?:जी)?\s*[,!।:-]\s*""", RegexOption.IGNORE_CASE), "")
+        text.replace(Regex("""\s*\[[A-Z_]{3,}:[^\]]*$"""), "") // a tag cut off when Gemini's reply ran out
+            .replace(Regex("""^\s*(?:(?:नमस्ते|हाय|हेलो|हैलो|प्रिय|अरे|Hi|Hello|Hey|Dear)\s+)?(?:फ्राइडे|फ़्राइडे|जार्विस|Friday|Jarvis)\s*(?:जी)?\s*[,!।:-]\s*""", RegexOption.IGNORE_CASE), "")
             .trim()
 
     /** Remember what this agent just did, for its partner's next turn. */
