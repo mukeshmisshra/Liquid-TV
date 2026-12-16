@@ -773,6 +773,11 @@ class MainActivity : android.app.Activity() {
         rootFrame.addView(standbyOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         LiquidTheme.applyNewYorkTree(rootFrame)
+        // The hero's meta line and synopsis in sans: easier to read small, from across the room.
+        listOf(heroStage, trendingStage).forEach { st ->
+            st.meta.typeface = LiquidTheme.labelFont(bold = true)
+            st.synopsis.typeface = LiquidTheme.labelFont()
+        }
         val initialTab = Tab.values().getOrElse(savedInstanceState?.getInt("active_tab", 0) ?: 0) { Tab.FOR_YOU }
         selectTab(initialTab, animated = false)
         // Start on the active tab (For You on a fresh start), not on Wi-Fi, the first button in
@@ -780,7 +785,10 @@ class MainActivity : android.app.Activity() {
         rootFrame.post { tabButtons[activeTab]?.requestFocus() }
         // Live TV channel list loads in the background (from disk, refreshed daily), so
         // "Aaj Tak lagao" works by voice before the Live TV tab has been opened.
-        rootFrame.postDelayed({ if (LiveTvRepository.channels.isEmpty()) loadLiveChannels(forceRefresh = false) }, LIVE_PRELOAD_DELAY_MS)
+        rootFrame.postDelayed({
+            if (LiveTvRepository.channels.isEmpty()) loadLiveChannels(forceRefresh = false)
+            else if (::liveAdapter.isInitialized && liveAdapter.itemCount == 0) selectLiveFilter(activeLiveFilter, animated = false)
+        }, LIVE_PRELOAD_DELAY_MS)
     }
 
     private fun buildTopBar(): FrameLayout {
@@ -966,14 +974,14 @@ class MainActivity : android.app.Activity() {
         val blocked = lastAdBlockResult?.let { "  (${it.blockedCount}/${it.totalTested} blocked)" } ?: ""
         val rows = listOf(
             Triple(R.drawable.ic_line_shield, "Ad blocking: ${AdBlockController.currentLabel(this)}$blocked") { showAdBlockSheet() },
-            Triple(R.drawable.ic_line_movie, "Motion: ${cinemaBtn.text}  •  Switch 24p / Smooth") { toggleCinemaMode() },
-            Triple(R.drawable.ic_line_palette, "Theme: ${LiquidTheme.preset.label}  •  Change") { showThemeChooser() },
+            Triple(R.drawable.ic_line_movie, "Motion: ${cinemaBtn.text}   ›") { toggleCinemaMode() },
+            Triple(R.drawable.ic_line_palette, "Theme: ${LiquidTheme.preset.label}   ›") { showThemeChooser() },
             Triple(R.drawable.ic_line_notes, "Jarvis & Friday notes") { showAgentNotebookSheet() },
             Triple(R.drawable.ic_line_close, "Close") {}
         )
         showGlassActionSheet(
             heading = "TV Status",
-            accent = LiquidTheme.ACCENT_GREEN,
+            accent = LiquidTheme.FOCUS_PRIMARY,
             returnFocus = statusChip,
             actions = rows.map { (_, label, fn) -> label to fn },
             icons = rows.map { it.first }
@@ -1010,6 +1018,50 @@ class MainActivity : android.app.Activity() {
         return makeTopIconButton("", LiquidTheme.ACCENT_CYAN, onClick).apply {
             contentDescription = description
             setIconOnly(this, iconRes)
+            // An icon alone does not say what it does: its name shows under it while focused.
+            setOnFocusChangeListener { v, f ->
+                LiquidTheme.applyFocusSpring(v, f, 1.15f, 2f)
+                if (f) showIconTip(v) else hideIconTip(v)
+            }
+        }
+    }
+
+    private var iconTip: TextView? = null
+
+    private fun showIconTip(anchor: View) {
+        val label = anchor.contentDescription?.toString()?.takeIf { it.isNotBlank() } ?: return
+        val tip = iconTip ?: TextView(this).apply {
+            textSize = 13f
+            typeface = LiquidTheme.labelFont(bold = true)
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            background = LiquidTheme.glassDrawable(this@MainActivity, 10f, false, fillAlpha = 0xF0)
+            setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 4f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 4f))
+            elevation = LiquidTheme.dpF(context, 8f)
+            LiquidTheme.legible(this)
+            rootFrame.addView(this, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            iconTip = this
+        }
+        tip.text = label
+        tip.tag = anchor
+        tip.alpha = 0f
+        tip.visibility = View.VISIBLE
+        tip.post {
+            if (tip.tag !== anchor) return@post
+            val a = IntArray(2).also { anchor.getLocationInWindow(it) }
+            val r = IntArray(2).also { rootFrame.getLocationInWindow(it) }
+            val x = (a[0] - r[0] + anchor.width / 2 - tip.width / 2).coerceIn(LiquidTheme.dp(this, 8f), rootFrame.width - tip.width - LiquidTheme.dp(this, 8f))
+            tip.translationX = x.toFloat()
+            tip.translationY = (a[1] - r[1] + anchor.height + LiquidTheme.dp(this, 8f)).toFloat()
+            tip.animate().alpha(1f).setDuration(140L).start()
+        }
+    }
+
+    private fun hideIconTip(anchor: View) {
+        val tip = iconTip ?: return
+        if (tip.tag === anchor) {
+            tip.tag = null
+            tip.animate().cancel()
+            tip.visibility = View.GONE
         }
     }
 
@@ -1179,6 +1231,10 @@ class MainActivity : android.app.Activity() {
             }
         } else if (tab == Tab.LIVE) {
             if (LiveTvRepository.channels.isEmpty()) loadLiveChannels(forceRefresh = false)
+            // The list is shared by the whole app: a new launcher window (after Home or a restart of
+            // the screen) found it already loaded and never filled its own grid, so it showed
+            // "Loading channels…" for good.
+            else if (::liveAdapter.isInitialized && liveAdapter.itemCount == 0 && liveSearchQuery == null) selectLiveFilter(activeLiveFilter, animated = false)
             livePage.post {
                 styleLiveFilterButtons()
                 styleLiveSearchButton()
@@ -1343,7 +1399,8 @@ class MainActivity : android.app.Activity() {
         setLineIcon(subscriptionsPill, R.drawable.ic_line_ticket)
         // Jarvis & Friday notes moved to the Status sheet (they aren't about pinned apps).
         pinnedHeaderRow.addView(subscriptionsPill)
-        col.addView(pinnedHeaderRow, sectionHeaderParams(14f))
+        // Full width, so "Plans" sits at the right end instead of right after the heading.
+        col.addView(pinnedHeaderRow, sectionHeaderParams(14f).apply { width = ViewGroup.LayoutParams.MATCH_PARENT })
 
         val dockRv = horizontalRecycler()
         dockAdapter = AppTileAdapter(
@@ -1586,9 +1643,9 @@ class MainActivity : android.app.Activity() {
         })
 
         val meta = TextView(this).apply {
-            textSize = 12f
+            textSize = 13f
             // Neutral, so blue stays the colour of focus and buttons.
-            setTextColor(LiquidTheme.TEXT_SECONDARY)
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
             LiquidTheme.legible(this)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
@@ -1597,8 +1654,8 @@ class MainActivity : android.app.Activity() {
         })
 
         val synopsis = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(LiquidTheme.TEXT_SECONDARY)
+            textSize = 13.5f
+            setTextColor(if (LiquidTheme.isJetBlack) 0xFFE9EAF0.toInt() else LiquidTheme.TEXT_SECONDARY)
             LiquidTheme.legible(this)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -1971,6 +2028,9 @@ class MainActivity : android.app.Activity() {
         val filterScroller = android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             isFocusable = false
+            // A soft fade at the edge says more filters are there (a cut-off "Kids" looked broken).
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(LiquidTheme.dp(context, 36f))
             // Clipped to its own bounds (filters must not show under the Search button); the
             // padding leaves room for a focused filter's grow.
             clipChildren = true
@@ -2050,8 +2110,13 @@ class MainActivity : android.app.Activity() {
         liveStatusLabel.text = "Loading channels…"
         liveStatusLabel.visibility = View.VISIBLE
         liveLoading = true
+        if (::liveAdapter.isInitialized) liveAdapter.showSkeleton(15)
         liveLoadJob = scope.launch {
             try {
+                // The saved list first (instant), then the daily refresh from the internet.
+                if (!forceRefresh && LiveTvRepository.loadCached(this@MainActivity).isNotEmpty()) {
+                    selectLiveFilter(activeLiveFilter, animated = false)
+                }
                 LiveTvRepository.load(this@MainActivity, forceRefresh)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -2171,6 +2236,7 @@ class MainActivity : android.app.Activity() {
         val shown = all.filter { filter.matches(it, activeLiveScope) }
         if (::liveAdapter.isInitialized) {
             liveAdapter.submit(shown)
+            if (liveLoading && all.isEmpty()) liveAdapter.showSkeleton(15)
             liveGrid.scrollToPosition(0)
         }
         if (::liveStatusLabel.isInitialized) {
@@ -2275,15 +2341,19 @@ class MainActivity : android.app.Activity() {
         styleUninstallButton()
     }
 
-    /** Rose-coloured, apart from the filters: it switches the grid into a mode that removes apps. */
+    /**
+     * A plain glass button at rest (it only switches the grid into a mode; each removal is still
+     * confirmed): rose only when focused or while the mode is on, so it no longer shouts on the page.
+     */
     private fun styleUninstallButton() {
         if (!::uninstallAppsButton.isInitialized) return
         val b = uninstallAppsButton
         val on = activeAppCategory == AppCategory.UNINSTALL
         b.text = if (on) "✓ Done" else "Uninstall Apps"
-        b.background = LiquidTheme.glassDrawable(this, 18f, b.hasFocus() || on, LiquidTheme.ACCENT_ROSE,
-            if (b.hasFocus()) 0xF0 else if (on) 0xA0 else 0x70)
-        b.setTextColor(if (b.hasFocus()) Color.WHITE else if (on) Color.WHITE else LiquidTheme.ACCENT_ROSE)
+        b.background = if (b.hasFocus() || on) LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_ROSE,
+            if (b.hasFocus()) 0xF0 else 0xA0)
+        else LiquidTheme.glassDrawable(this, 18f, false)
+        b.setTextColor(if (b.hasFocus() || on) Color.WHITE else LiquidTheme.TEXT_SECONDARY)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
         LiquidTheme.legible(b)
         b.scaleY = b.scaleX
@@ -2389,10 +2459,13 @@ class MainActivity : android.app.Activity() {
         )
         stage.artJob?.cancel()
         stage.artJob = scope.launch {
-            val bmp = artworkLoader.loadArtwork(item, 480, 300)
-            if (bmp != null && stage.currentItem?.id == item.id) {
-                showHeroArt(stage.poster, bmp)
-            }
+            // The poster at once (as before), then the wide backdrop over it when one exists:
+            // it fills the frame like Apple TV, without the blurred side bars of a tall poster.
+            val poster = artworkLoader.loadArtwork(item, 480, 300)
+            if (poster != null && stage.currentItem?.id == item.id) showHeroArt(stage.poster, poster)
+            if (poster != null && poster.width >= poster.height * 1.4f) return@launch
+            val wide = artworkLoader.loadBackdrop(item, 640, 360)
+            if (wide != null && stage.currentItem?.id == item.id) showHeroArt(stage.poster, wide)
         }
     }
 

@@ -133,6 +133,26 @@ object LiveTvRepository {
             val e = async { refreshFile(EDUCATION_URL, eduFile) }
             a.await(); b.await(); c.await(); d.await(); e.await()
         }
+        readAll(dir, stale)
+    }
+
+    /**
+     * The list saved on the TV, without waiting for the network (an old list shows at once; the
+     * daily refresh replaces it). Empty when nothing was saved yet.
+     */
+    suspend fun loadCached(context: Context): List<LiveChannel> = withContext(Dispatchers.IO) {
+        if (channels.isNotEmpty()) return@withContext channels
+        val dir = File(context.filesDir, "livetv")
+        if (!File(dir, "in.m3u").exists()) emptyList() else readAll(dir, stale = false)
+    }
+
+    private fun readAll(dir: File, stale: Boolean): List<LiveChannel> {
+        val started = System.currentTimeMillis()
+        val indiaFile = File(dir, "in.m3u")
+        val hindiFile = File(dir, "hin.m3u")
+        val sportsFile = File(dir, "sports.m3u")
+        val docFile = File(dir, "documentary.m3u")
+        val eduFile = File(dir, "education.m3u")
         val india = readList(indiaFile)
         val hindi = readList(hindiFile)
         val sports = readList(sportsFile)
@@ -158,9 +178,9 @@ object LiveTvRepository {
                 { ch -> if (KNOWLEDGE_BRANDS.any { it in ch.name.lowercase() }) 0 else 1 }
             ))
         val all = merged + worldKnowledge
-        Log.i(TAG, "Loaded ${all.size} channels (${all.count { it.isHindi }} Hindi, ${all.count { it.worldSports }} world sports, ${worldKnowledge.size} world knowledge), refreshed=$stale")
+        Log.i(TAG, "Loaded ${all.size} channels (${all.count { it.isHindi }} Hindi, ${all.count { it.worldSports }} world sports, ${worldKnowledge.size} world knowledge), refreshed=$stale in ${System.currentTimeMillis() - started}ms")
         channels = all
-        all
+        return all
     }
 
     /**

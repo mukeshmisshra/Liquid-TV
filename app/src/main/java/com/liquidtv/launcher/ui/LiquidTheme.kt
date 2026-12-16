@@ -49,7 +49,7 @@ object LiquidTheme {
         get() = if (isJetBlack) 0xFFD4D4D8.toInt() else 0xFF1E293B.toInt()
 
     val TEXT_MUTED: Int
-        get() = if (isJetBlack) 0xFFA1A1AA.toInt() else 0xFF475569.toInt()
+        get() = if (isJetBlack) 0xFFC9CAD2.toInt() else 0xFF475569.toInt()
 
     val ACCENT_CYAN: Int
         get() = when (preset) {
@@ -287,6 +287,36 @@ object LiquidTheme {
             .setDuration(if (focused) 140L else 110L)
             .setInterpolator(if (focused) focusInEase else focusOutEase)
             .start()
+    }
+
+    /**
+     * Small labels (tile names, badges, meta lines) in a sans face: thin serif strokes at small
+     * sizes are hard to read from the sofa. Headings and titles stay in New York.
+     */
+    fun labelFont(bold: Boolean = false): Typeface =
+        Typeface.create(if (bold) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
+
+    /** Dark logos (navy on transparent) vanish on dark glass: those get a light plate. */
+    fun isDarkLogo(bmp: android.graphics.Bitmap): Boolean {
+        val step = maxOf(1, minOf(bmp.width, bmp.height) / 24)
+        var sum = 0.0
+        var n = 0
+        var y = 0
+        while (y < bmp.height) {
+            var x = 0
+            while (x < bmp.width) {
+                val c = try { bmp.getPixel(x, y) } catch (_: Exception) { 0 }
+                if (Color.alpha(c) > 160) {
+                    // Brightness of the strongest channel: a red logo reads well on dark glass,
+                    // a navy or black one does not.
+                    sum += maxOf(Color.red(c), Color.green(c), Color.blue(c)) / 255.0
+                    n++
+                }
+                x += step
+            }
+            y += step
+        }
+        return n > 12 && sum / n < 0.6
     }
 
     private var nyRegular: Typeface? = null

@@ -137,6 +137,11 @@ class MediaCardAdapter(
         container.addView(borderOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         LiquidTheme.applyNewYorkTree(container)
+        // Small text (badges, the year/rating line) reads better in sans from the sofa.
+        platformPill.typeface = LiquidTheme.labelFont(bold = true)
+        matchText.typeface = LiquidTheme.labelFont(bold = true)
+        sub.typeface = LiquidTheme.labelFont()
+        sub.textSize = 13f
         return Holder(container, image, scrim, bottomCol, sheen, platformPill, matchText, title, sub, borderOverlay)
     }
 
@@ -354,8 +359,24 @@ class AppTileAdapter(
         card.addView(focusRing, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         root.addView(card, LinearLayout.LayoutParams(w, h))
 
+        // Pinned apps: a small mark on the tile's corner (a "★" before the name made the names ragged).
+        val pinBadge = TextView(ctx).apply {
+            text = "★"
+            textSize = 11f
+            setTextColor(0xFFFBBF24.toInt())
+            gravity = Gravity.CENTER
+            background = LiquidTheme.solidPill(ctx, 0xB0000000.toInt(), 9f)
+            setPadding(LiquidTheme.dp(ctx, 5f), LiquidTheme.dp(ctx, 1f), LiquidTheme.dp(ctx, 5f), LiquidTheme.dp(ctx, 1f))
+            visibility = View.GONE
+        }
+        card.addView(pinBadge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+            topMargin = LiquidTheme.dp(ctx, 6f)
+            marginStart = LiquidTheme.dp(ctx, 6f)
+        })
+        expiryBadge.typeface = LiquidTheme.labelFont(bold = true)
         val label = TextView(ctx).apply {
-            textSize = 12f
+            textSize = 14.5f
+            typeface = LiquidTheme.labelFont()
             setTextColor(LiquidTheme.TEXT_SECONDARY)
             letterSpacing = 0.01f
             gravity = Gravity.CENTER
@@ -366,13 +387,14 @@ class AppTileAdapter(
             topMargin = LiquidTheme.dp(ctx, 6f)
         })
 
-        return Holder(root, card, image, sheen, uninstallBadge, expiryBadge, focusRing, glareGuard, label)
+        return Holder(root, card, image, sheen, uninstallBadge, expiryBadge, focusRing, glareGuard, label, pinBadge)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val app = apps[position]
         val ctx = holder.card.context
-        holder.label.text = if (app.isFavorite && !compactDock && !uninstallMode) "★ ${app.label}" else app.label
+        holder.label.text = app.label
+        holder.pinBadge.visibility = if (app.isFavorite && !compactDock && !uninstallMode) View.VISIBLE else View.GONE
         holder.uninstallBadge.visibility = if (uninstallMode) View.VISIBLE else View.GONE
         val badgeInfo = if (!uninstallMode) SubscriptionTracker.getBadgeForApp(prefs, app) else null
         // "Set Plan" (no expiry entered yet) only shows on the focused tile, so a row of
@@ -441,7 +463,8 @@ class AppTileAdapter(
         val expiryBadge: TextView,
         val focusRing: View,
         val glareGuard: View,
-        val label: TextView
+        val label: TextView,
+        val pinBadge: TextView
     ) : RecyclerView.ViewHolder(root)
 
     companion object {

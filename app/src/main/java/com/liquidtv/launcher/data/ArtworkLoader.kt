@@ -48,6 +48,58 @@ class ArtworkLoader(context: Context) {
             }
         }
 
+    /**
+     * Wide (16:9) art for the hero: a show's TVMaze background, else the trailer's full-HD frame.
+     * Null when neither exists (the hero then shows the poster). A miss is remembered for a week.
+     */
+    suspend fun loadBackdrop(item: MediaItem, widthPx: Int, heightPx: Int): Bitmap? = withContext(Dispatchers.IO) {
+        val cacheKey = "bg_${item.id}_${widthPx}x$heightPx"
+        memoryCache.get(cacheKey)?.let { return@withContext it }
+        val diskFile = File(cacheDir, "${item.id}_bg.jpg")
+        val missFile = File(cacheDir, "${item.id}_bg.miss")
+        if (diskFile.exists() && diskFile.length() > 1024) {
+            decodeSampledFile(diskFile.absolutePath, widthPx, heightPx)?.let { memoryCache.put(cacheKey, it); return@withContext it }
+        }
+        if (missFile.exists() && System.currentTimeMillis() - missFile.lastModified() < 3L * 24 * 3600_000L) return@withContext null
+        var answered = item.isMovie
+        val candidates = listOfNotNull(
+            if (!item.isMovie) tvMazeBackgroundUrl(item)?.also { answered = true }?.takeIf { it.isNotBlank() } else null,
+            item.trailerVideoId?.takeIf { it.isNotBlank() }?.let { "https://i.ytimg.com/vi/$it/maxresdefault.jpg" }
+        )
+        for (url in candidates) {
+            val bytes = downloadBytes(url) ?: continue
+            val bmp = decodeSampled(bytes, widthPx, heightPx) ?: continue
+            if (bmp.width < bmp.height * 1.4f) continue // not wide art
+            try { diskFile.writeBytes(bytes) } catch (_: Exception) { }
+            memoryCache.put(cacheKey, bmp)
+            android.util.Log.i("LiquidTV_Art", "Backdrop for ${item.title}: ${bmp.width}x${bmp.height}")
+            return@withContext bmp
+        }
+        android.util.Log.i("LiquidTV_Art", "No backdrop for ${item.title} (lookup answered=$answered)")
+        // Remembered only when the lookup really answered: a slow or dropped connection tries again next time.
+        if (answered) try { missFile.writeText(""); missFile.setLastModified(System.currentTimeMillis()) } catch (_: Exception) { }
+        null
+    }
+
+    /** The show's background image URL; "" when TVMaze answered without one; null when it could not be reached. */
+    private fun tvMazeBackgroundUrl(item: MediaItem): String? = try {
+        val encoded = URLEncoder.encode(item.artworkTerm, "UTF-8")
+        val show = downloadText("https://api.tvmaze.com/singlesearch/shows?q=$encoded")?.let { JSONObject(it) }
+        val id = show?.optInt("id", 0) ?: 0
+        if (id <= 0) null else {
+            val imagesText = downloadText("https://api.tvmaze.com/shows/$id/images")
+            val images = JSONArray(imagesText ?: throw java.io.IOException("TVMaze not reachable"))
+            (0 until images.length()).map { images.getJSONObject(it) }
+                .firstOrNull { it.optString("type") == "background" }
+                ?.optJSONObject("resolutions")?.let { r ->
+                    r.optJSONObject("medium")?.optString("url")?.takeIf { it.isNotBlank() }
+                        ?: r.optJSONObject("original")?.optString("url")
+                } ?: ""
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     private fun fetchArtworkUrl(item: MediaItem): String? {
         val encoded = URLEncoder.encode(item.artworkTerm, "UTF-8")
         // Use TVMaze for shows, iTunes Search for movies (no API key required)

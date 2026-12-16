@@ -24,13 +24,22 @@ class LiveChannelAdapter(
 ) : RecyclerView.Adapter<LiveChannelAdapter.Holder>() {
 
     private var channels: List<LiveChannel> = emptyList()
+    private var skeleton = 0
 
     fun submit(list: List<LiveChannel>) {
         channels = list
+        skeleton = 0
         notifyDataSetChanged()
     }
 
-    override fun getItemCount(): Int = channels.size
+    /** Empty glass cards while the list loads, so the page never looks stuck. */
+    fun showSkeleton(count: Int) {
+        if (channels.isNotEmpty()) return
+        skeleton = count
+        notifyDataSetChanged()
+    }
+
+    override fun getItemCount(): Int = if (channels.isEmpty()) skeleton else channels.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val ctx = parent.context
@@ -73,8 +82,8 @@ class LiveChannelAdapter(
         }
         card.addView(logo, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val badge = TextView(ctx).apply {
-            textSize = 12f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            textSize = 12.5f
+            typeface = LiquidTheme.labelFont(bold = true)
             setTextColor(Color.WHITE)
             background = LiquidTheme.solidPill(ctx, 0xB0000000.toInt(), 7f)
             setPadding(LiquidTheme.dp(ctx, 5f), LiquidTheme.dp(ctx, 1f), LiquidTheme.dp(ctx, 5f), LiquidTheme.dp(ctx, 1f))
@@ -88,7 +97,8 @@ class LiveChannelAdapter(
         root.addView(card, LinearLayout.LayoutParams(w, h))
 
         val label = TextView(ctx).apply {
-            textSize = 13f
+            textSize = 15f
+            typeface = LiquidTheme.labelFont()
             setTextColor(LiquidTheme.TEXT_SECONDARY)
             gravity = Gravity.CENTER
             maxLines = 1
@@ -109,6 +119,7 @@ class LiveChannelAdapter(
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
+        if (position >= channels.size) return bindSkeleton(holder)
         if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_BADGE }) {
             bindBadge(holder, channels[position])
         } else {
@@ -127,7 +138,23 @@ class LiveChannelAdapter(
         holder.badge.visibility = if (badgeText.isEmpty()) View.GONE else View.VISIBLE
     }
 
+    private fun bindSkeleton(holder: Holder) {
+        holder.label.text = ""
+        holder.badge.visibility = View.GONE
+        holder.initials.visibility = View.GONE
+        holder.logo.tag = null
+        holder.logo.setImageDrawable(null)
+        holder.logo.background = null
+        holder.card.isFocusable = false
+        holder.card.setOnClickListener(null)
+        holder.card.setOnFocusChangeListener(null)
+        holder.root.alpha = 0.55f
+    }
+
     override fun onBindViewHolder(holder: Holder, position: Int) {
+        if (position >= channels.size) return bindSkeleton(holder)
+        holder.root.alpha = 1f
+        holder.card.isFocusable = true
         val ch = channels[position]
         val ctx = holder.card.context
         holder.label.text = ch.name
@@ -140,6 +167,7 @@ class LiveChannelAdapter(
         bindBadge(holder, ch)
 
         holder.logo.setImageDrawable(null)
+        holder.logo.background = null
         holder.initials.visibility = View.VISIBLE
         holder.logo.tag = ch.logoUrl
         if (ch.logoUrl.isNotBlank()) {
@@ -150,6 +178,8 @@ class LiveChannelAdapter(
                 if (bmp != null && holder.logo.tag == ch.logoUrl) {
                     fitLogo(holder, bmp)
                     holder.logo.setImageBitmap(bmp)
+                    holder.logo.background = if (LiquidTheme.isJetBlack && LiquidTheme.isDarkLogo(bmp))
+                        logoPlate(ctx) else null
                     holder.initials.visibility = View.GONE
                 }
             }
@@ -183,6 +213,13 @@ class LiveChannelAdapter(
      * Gives every logo about the same visual area: a wide logo used to fill the card's width
      * and a square one its height, so some looked twice as big as others.
      */
+    /** A soft light plate behind a dark logo, inset like the logo itself. */
+    private fun logoPlate(ctx: android.content.Context): android.graphics.drawable.Drawable {
+        val inset = LiquidTheme.dp(ctx, 8f)
+        return android.graphics.drawable.InsetDrawable(
+            LiquidTheme.solidPill(ctx, 0xE6F1F5F9.toInt(), 10f), inset, inset, inset, inset)
+    }
+
     private fun fitLogo(holder: Holder, bmp: android.graphics.Bitmap) {
         val view = holder.logo
         val apply = {
