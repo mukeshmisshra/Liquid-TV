@@ -379,6 +379,8 @@ object TvGuardianAgent {
                 }
             }
             val combinedSummary = listOf(guardianSummary, curatorSummary, teamLine).filter { it.isNotBlank() }.joinToString(" ")
+            // Once a day (from 9 AM, not during a show): one joint report for the owner.
+            if (!watching) DailyReport.makeIfDue(context, prefs)
             prefs.setLastAgentRunMs(System.currentTimeMillis())
             prefs.setLastAgentSummary(combinedSummary)
             prefs.appendAgentMemory("$stamp | ram=${diag.availMb}MB | aiActions=$plannedActions | exec=${executed.take(4).joinToString()}")

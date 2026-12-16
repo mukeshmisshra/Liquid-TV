@@ -30,6 +30,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.liquidtv.launcher.data.AdBlockController
+import com.liquidtv.launcher.data.DailyReport
 import com.liquidtv.launcher.data.AdBlockProfile
 import com.liquidtv.launcher.data.AdBlockTestResult
 import com.liquidtv.launcher.data.AgentBrain
@@ -436,11 +437,21 @@ class MainActivity : android.app.Activity() {
             act == RemoteButtonService.ACTION_OPEN_GEMINI
     }
 
+    /** The first time a new daily report is seen: one toast (details in the Jarvis & Friday notes). */
+    private fun showNewDailyReport() {
+        val (text, at) = DailyReport.read(this)
+        val p = getSharedPreferences("daily_report_ui", MODE_PRIVATE)
+        if (text.isBlank() || at <= p.getLong("seen_at", 0L)) return
+        p.edit().putLong("seen_at", at).apply()
+        Toast.makeText(this, "Jarvis & Friday: ${text.lineSequence().take(2).joinToString(" ")}", Toast.LENGTH_LONG).show()
+    }
+
     override fun onResume() {
         super.onResume()
         launcherResumed = true
         greetingText?.text = greetingLine()
         reviveRemoteServiceIfDead()
+        showNewDailyReport()
         scope.launch {
             val w = catalog.fetchShortWeather(this@MainActivity)
             if (w != null) greetingText?.text = "${greetingLine()}   •   $w"
@@ -3666,7 +3677,12 @@ class MainActivity : android.app.Activity() {
         addButton("Close") { hideActionOverlay() }
 
         // ---- Right: reports
-        sectionLabel(right, "NOW", 0f)
+        val (report, reportAt) = DailyReport.read(this)
+        if (report.isNotBlank() && System.currentTimeMillis() - reportAt < 36 * 3600_000L) {
+            sectionLabel(right, "आज की रिपोर्ट", 0f)
+            infoLine(report, 7)
+        }
+        sectionLabel(right, "NOW", if (report.isNotBlank()) 8f else 0f)
         infoLine("Jarvis — ${snap.workingOn}", 2)
         infoLine("Friday — ${snap.agent2WorkingOn}", 2)
         infoLine("Handoff — ${snap.handoffNote}", 2)
