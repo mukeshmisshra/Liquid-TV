@@ -25,11 +25,15 @@ data class LiveChannel(
     /** The playlist marks it "[Not 24/7]": it may be off air at times. */
     val notAlwaysOn: Boolean,
     /** From the worldwide sports list, not an Indian channel: shown under Sports only. */
-    val worldSports: Boolean = false
+    val worldSports: Boolean = false,
+    /** From the worldwide documentary / education lists, not an Indian channel: shown under Knowledge only. */
+    val worldKnowledge: Boolean = false,
+    /** Country code from the playlist's tvg-id ("us" for "History.us@East"), or "". */
+    val country: String = ""
 )
 
 /**
- * The Live TV tab's filters. Sports shows sports channels from every country; All India every
+ * The Live TV tab's filters. Sports and Knowledge show channels from every country; All India every
  * Indian channel; the rest Hindi channels only.
  */
 enum class LiveFilter(val label: String) {
@@ -40,13 +44,15 @@ enum class LiveFilter(val label: String) {
     MOVIES("Movies"),
     MUSIC("Music"),
     DEVOTIONAL("Devotional"),
+    KNOWLEDGE("Knowledge"),
     MORE("Kids & More"),
     ALL_INDIA("All India");
 
     fun matches(c: LiveChannel): Boolean {
         val g = c.group.lowercase()
         if (this == SPORTS) return "sports" in g
-        if (c.worldSports) return false
+        if (this == KNOWLEDGE) return c.worldKnowledge || (!c.worldSports && isKnowledgeGroup(g))
+        if (c.worldSports || c.worldKnowledge) return false
         if (this == ALL_INDIA) return true
         if (!c.isHindi) return false
         return when (this) {
@@ -57,9 +63,15 @@ enum class LiveFilter(val label: String) {
             MOVIES -> "movies" in g
             MUSIC -> "music" in g
             DEVOTIONAL -> "religious" in g || "culture" in g
-            MORE -> listOf("kids", "animation", "education", "documentary", "lifestyle", "travel").any { it in g }
+            KNOWLEDGE -> isKnowledgeGroup(g)
+            MORE -> listOf("kids", "animation", "lifestyle").any { it in g }
             ALL_INDIA -> true
         }
+    }
+
+    companion object {
+        /** Discovery, Nat Geo, History, Animal Planet style channels: documentary, education, science, travel. */
+        fun isKnowledgeGroup(g: String) = listOf("documentary", "education", "science", "travel").any { it in g }
     }
 }
 
@@ -72,6 +84,14 @@ object LiveTvRepository {
     private const val INDIA_URL = "https://iptv-org.github.io/iptv/countries/in.m3u"
     private const val HINDI_URL = "https://iptv-org.github.io/iptv/languages/hin.m3u"
     private const val SPORTS_URL = "https://iptv-org.github.io/iptv/categories/sports.m3u"
+    private const val DOCUMENTARY_URL = "https://iptv-org.github.io/iptv/categories/documentary.m3u"
+    private const val EDUCATION_URL = "https://iptv-org.github.io/iptv/categories/education.m3u"
+    /** Knowledge channels from these countries come first: they are mostly in English. */
+    private val ENGLISH_COUNTRIES = listOf("in", "us", "uk", "au", "ca", "sg", "ie", "nz")
+    /** Feeds of English-country brands in another language ("Animal Planet Latin America"). */
+    private val OTHER_LANGUAGE_FEEDS = listOf("latin", "brazil", "brasil", "spain", "españa", "mexico", "argentina", "france", "deutsch", "turk", "arab", "polska", "poland", "russia", "portugal", "italia")
+    /** The well-known knowledge brands come first within those. */
+    private val KNOWLEDGE_BRANDS = listOf("discovery", "national geographic", "nat geo", "animal planet", "history", "bbc earth", "science", "nasa", "smithsonian")
     private const val REFRESH_MS = 24 * 60 * 60 * 1000L
 
     @Volatile var channels: List<LiveChannel> = emptyList()
@@ -87,17 +107,23 @@ object LiveTvRepository {
         val indiaFile = File(dir, "in.m3u")
         val hindiFile = File(dir, "hin.m3u")
         val sportsFile = File(dir, "sports.m3u")
+        val docFile = File(dir, "documentary.m3u")
+        val eduFile = File(dir, "education.m3u")
         val stale = forceRefresh || !indiaFile.exists() || !hindiFile.exists() || !sportsFile.exists() ||
+            !docFile.exists() || !eduFile.exists() ||
             System.currentTimeMillis() - indiaFile.lastModified() > REFRESH_MS
         if (stale) coroutineScope {
             val a = async { refreshFile(INDIA_URL, indiaFile) }
             val b = async { refreshFile(HINDI_URL, hindiFile) }
             val c = async { refreshFile(SPORTS_URL, sportsFile) }
-            a.await(); b.await(); c.await()
+            val d = async { refreshFile(DOCUMENTARY_URL, docFile) }
+            val e = async { refreshFile(EDUCATION_URL, eduFile) }
+            a.await(); b.await(); c.await(); d.await(); e.await()
         }
         val india = readList(indiaFile)
         val hindi = readList(hindiFile)
         val sports = readList(sportsFile)
+        val knowledge = (readList(docFile) + readList(eduFile)).distinctBy { it.streamUrl }
         val hindiUrls = hindi.map { it.streamUrl }.toHashSet()
         val indiaUrls = india.map { it.streamUrl }.toHashSet()
         val knownUrls = indiaUrls + hindiUrls
@@ -106,9 +132,22 @@ object LiveTvRepository {
         val merged = india.map { it.copy(isHindi = it.streamUrl in hindiUrls) } +
             hindi.filter { it.streamUrl !in indiaUrls }.map { it.copy(isHindi = true) } +
             sports.filter { it.streamUrl !in knownUrls }.map { it.copy(worldSports = true, group = "Sports;" + it.group) }
-        Log.i(TAG, "Loaded ${merged.size} channels (${merged.count { it.isHindi }} Hindi, ${merged.count { it.worldSports }} world sports), refreshed=$stale")
-        channels = merged
-        merged
+        val mergedUrls = merged.map { it.streamUrl }.toHashSet()
+        // The world's documentary and education channels, English-speaking countries and the
+        // well-known brands (Discovery, Nat Geo, History, Animal Planet) first.
+        val worldKnowledge = knowledge.filter { it.streamUrl !in mergedUrls }
+            .map { it.copy(worldKnowledge = true) }
+            .sortedWith(compareBy<LiveChannel>(
+                { ch ->
+                    val i = ENGLISH_COUNTRIES.indexOf(ch.country)
+                    if (i < 0 || OTHER_LANGUAGE_FEEDS.any { it in ch.name.lowercase() }) ENGLISH_COUNTRIES.size else i
+                },
+                { ch -> if (KNOWLEDGE_BRANDS.any { it in ch.name.lowercase() }) 0 else 1 }
+            ))
+        val all = merged + worldKnowledge
+        Log.i(TAG, "Loaded ${all.size} channels (${all.count { it.isHindi }} Hindi, ${all.count { it.worldSports }} world sports, ${worldKnowledge.size} world knowledge), refreshed=$stale")
+        channels = all
+        all
     }
 
     /**
@@ -317,8 +356,31 @@ object LiveTvRepository {
             streamUrl = url,
             isHindi = false,
             quality = quality,
-            notAlwaysOn = title.contains("Not 24/7", ignoreCase = true)
+            notAlwaysOn = title.contains("Not 24/7", ignoreCase = true),
+            country = attr("tvg-id").substringBefore("@").substringAfterLast(".", "").lowercase()
         )
+    }
+
+    /**
+     * Channels whose name matches [query] ("discovery", "nat geo", "aaj tak"), from every list:
+     * names that start with it first, then Indian channels before the world's.
+     */
+    fun search(query: String): List<LiveChannel> {
+        val q = normalize(query).replace(Regex("\\bnat ?geo\\b"), "national geographic")
+        if (q.isBlank()) return emptyList()
+        val compact = q.replace(" ", "")
+        val words = q.split(" ")
+        return channels.filter { c ->
+            val n = normalize(c.name)
+            n.contains(q) || n.replace(" ", "").contains(compact) || words.all { w -> n.split(" ").any { it.startsWith(w) } }
+        }.sortedBy { c ->
+            val n = normalize(c.name)
+            when {
+                n.startsWith(q) -> 0
+                n.contains(q) -> 1
+                else -> 2
+            }
+        }
     }
 
     private fun normalize(s: String) = s.lowercase().replace(Regex("[^a-z0-9\\u0900-\\u097F ]"), " ").replace(Regex("\\s+"), " ").trim()

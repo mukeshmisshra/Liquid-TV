@@ -155,6 +155,9 @@ class MainActivity : android.app.Activity() {
     private var liveLoadJob: Job? = null
     private var livePlayJob: Job? = null
     private var liveLoading = false
+    /** The Live TV search shown in the grid, or null when a filter is shown. */
+    private var liveSearchQuery: String? = null
+    private lateinit var liveSearchButton: TextView
 
     // Hero & Trending Spotlight widgets
     private lateinit var heroStage: SpotlightStage
@@ -1162,6 +1165,7 @@ class MainActivity : android.app.Activity() {
             if (LiveTvRepository.channels.isEmpty()) loadLiveChannels(forceRefresh = false)
             livePage.post {
                 styleLiveFilterButtons()
+                styleLiveSearchButton()
                 liveFilterButtons[activeLiveFilter]?.let { slideCapsulePill(slidingLivePill, it, 200L, animated = false) }
             }
         }
@@ -1868,7 +1872,7 @@ class MainActivity : android.app.Activity() {
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 isFocusable = true
                 isClickable = true
-                setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f))
+                setPadding(LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f))
                 setOnFocusChangeListener { _, hasFocus ->
                     if (hasFocus && activeLiveFilter != f) selectLiveFilter(f, animated = true) else styleLiveFilterButtons()
                 }
@@ -1888,6 +1892,28 @@ class MainActivity : android.app.Activity() {
         }
         capsule.addView(filterRow)
         headerRow.addView(capsule, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // Search every channel (Indian and the world's sports and knowledge channels) by name.
+        liveSearchButton = TextView(this).apply {
+            text = "🔍 Search"
+            maxLines = 1
+            textSize = 11.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isFocusable = true
+            isClickable = true
+            gravity = Gravity.CENTER
+            setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 10f))
+            setOnFocusChangeListener { _, _ -> styleLiveSearchButton() }
+            setOnClickListener { showLiveSearchDialog() }
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode != KeyEvent.KEYCODE_DPAD_UP) return@setOnKeyListener false
+                if (event.action == KeyEvent.ACTION_DOWN) tabButtons[Tab.LIVE]?.requestFocus()
+                true
+            }
+        }
+        styleLiveSearchButton()
+        headerRow.addView(liveSearchButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = LiquidTheme.dp(this@MainActivity, 10f)
+        })
         liveHintLabel = TextView(this).apply {
             text = "OK to play"
             textSize = 12.5f
@@ -1896,6 +1922,9 @@ class MainActivity : android.app.Activity() {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             maxLines = 1
         }
+        // No room beside the filters and the Search button on a 1280-wide screen: kept for its
+        // text, but not shown.
+        liveHintLabel.visibility = View.GONE
         headerRow.addView(liveHintLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         page.addView(headerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
@@ -1944,7 +1973,92 @@ class MainActivity : android.app.Activity() {
         }
     }
 
+    private fun styleLiveSearchButton() {
+        if (!::liveSearchButton.isInitialized) return
+        val b = liveSearchButton
+        val lit = b.hasFocus() || liveSearchQuery != null
+        // While a search is shown the button names it, as the hint beside it may have no room.
+        b.text = liveSearchQuery?.let { "🔍 ${it.take(14)}" } ?: "🔍 Search"
+        b.background = if (lit) {
+            LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_CYAN, if (b.hasFocus()) 0xE6 else 0x8C)
+        } else {
+            LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0x8C else 0xB4)
+        }
+        b.setTextColor(if (b.hasFocus() && !LiquidTheme.isJetBlack) 0xFF000000.toInt() else LiquidTheme.TEXT_PRIMARY)
+        b.scaleX = if (b.hasFocus()) 1.06f else 1f
+        b.scaleY = b.scaleX
+    }
+
+    /** Asks for a channel name with the TV keyboard and shows the matches in the grid. */
+    private fun showLiveSearchDialog() {
+        val input = android.widget.EditText(this).apply {
+            hint = "Channel name, e.g. Discovery, Nat Geo, Aaj Tak"
+            setSingleLine()
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setText(liveSearchQuery.orEmpty())
+            setSelection(text.length)
+        }
+        val box = FrameLayout(this).apply {
+            val p = LiquidTheme.dp(context, 20f)
+            setPadding(p, LiquidTheme.dp(context, 8f), p, 0)
+            addView(input)
+        }
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Search channels")
+            .setView(box)
+            .setPositiveButton("Search") { _, _ -> runLiveSearch(input.text.toString()) }
+            .setNeutralButton("Clear") { _, _ -> runLiveSearch("") }
+            .setNegativeButton("Cancel", null)
+            .create()
+        input.setOnEditorActionListener { _, actionId, event ->
+            val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+                actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE || enter) {
+                runLiveSearch(input.text.toString())
+                dialog.dismiss()
+                true
+            } else false
+        }
+        dialog.setOnShowListener {
+            input.requestFocus()
+            input.postDelayed({
+                (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            }, 150)
+        }
+        dialog.show()
+    }
+
+    /** Shows the channels matching [query] in the grid; a blank query goes back to the filter. */
+    private fun runLiveSearch(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            liveSearchQuery = null
+            selectLiveFilter(activeLiveFilter, animated = false)
+            return
+        }
+        liveSearchQuery = q
+        val shown = LiveTvRepository.search(q)
+        if (::liveAdapter.isInitialized) {
+            liveAdapter.submit(shown)
+            liveGrid.scrollToPosition(0)
+        }
+        liveStatusLabel.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
+        liveStatusLabel.text = if (LiveTvRepository.channels.isEmpty()) {
+            "Couldn't load channels. Check the internet, then press OK on a filter to try again."
+        } else {
+            "No channel named \"$q\". Try a shorter name."
+        }
+        liveHintLabel.text = if (shown.isEmpty()) "Search: $q" else "\"$q\": ${shown.size} channels  •  OK to play"
+        styleLiveSearchButton()
+        // The results take the focus, so the remote lands on the first match.
+        if (shown.isNotEmpty()) liveGrid.post { liveGrid.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus() }
+    }
+
     private fun selectLiveFilter(filter: LiveFilter, animated: Boolean) {
+        // Picking a filter ends a search.
+        liveSearchQuery = null
+        styleLiveSearchButton()
         activeLiveFilter = filter
         val all = LiveTvRepository.channels
         val shown = all.filter { filter.matches(it) }
@@ -3672,6 +3786,10 @@ class MainActivity : android.app.Activity() {
         val row = rowOf(current) ?: return false
         val next = current.focusSearch(direction)
         if (next != null && isInside(next, row)) return false
+        // RIGHT from the last Live TV filter goes on to the Search button beside the filters.
+        if (direction == View.FOCUS_RIGHT && ::liveSearchButton.isInitialized &&
+            current === liveFilterButtons[LiveFilter.values().last()]
+        ) return liveSearchButton.requestFocus()
         val atEdge = if (row is RecyclerView) {
             var item: View = current
             while (item.parent !== row) item = item.parent as? View ?: return false
