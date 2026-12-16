@@ -57,13 +57,15 @@ class LiveChannelAdapter(
                 }
             }
         }
+        // Channels without a logo: their initials on a coloured disc, not bare letters.
         val initials = TextView(ctx).apply {
             textSize = 20f
             gravity = Gravity.CENTER
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(LiquidTheme.TEXT_SECONDARY)
+            setTextColor(Color.WHITE)
         }
-        card.addView(initials, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val disc = LiquidTheme.dp(ctx, 60f)
+        card.addView(initials, FrameLayout.LayoutParams(disc, disc, Gravity.CENTER))
         val logo = ImageView(ctx).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             val p = LiquidTheme.dp(ctx, 12f)
@@ -71,7 +73,7 @@ class LiveChannelAdapter(
         }
         card.addView(logo, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val badge = TextView(ctx).apply {
-            textSize = 9f
+            textSize = 12f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
             background = LiquidTheme.solidPill(ctx, 0xB0000000.toInt(), 7f)
@@ -86,7 +88,7 @@ class LiveChannelAdapter(
         root.addView(card, LinearLayout.LayoutParams(w, h))
 
         val label = TextView(ctx).apply {
-            textSize = 11.5f
+            textSize = 13f
             setTextColor(LiquidTheme.TEXT_SECONDARY)
             gravity = Gravity.CENTER
             maxLines = 1
@@ -131,6 +133,10 @@ class LiveChannelAdapter(
         holder.label.text = ch.name
         holder.card.contentDescription = ch.name
         holder.initials.text = ch.name.split(' ').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }
+        holder.initials.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(DISC_COLORS[Math.floorMod(ch.name.hashCode(), DISC_COLORS.size)])
+        }
         bindBadge(holder, ch)
 
         holder.logo.setImageDrawable(null)
@@ -142,6 +148,7 @@ class LiveChannelAdapter(
             scope.launch {
                 val bmp = LiveTvRepository.loadLogo(ch.logoUrl, w, h, ctx)
                 if (bmp != null && holder.logo.tag == ch.logoUrl) {
+                    fitLogo(holder, bmp)
                     holder.logo.setImageBitmap(bmp)
                     holder.initials.visibility = View.GONE
                 }
@@ -172,7 +179,38 @@ class LiveChannelAdapter(
         val label: TextView
     ) : RecyclerView.ViewHolder(root)
 
+    /**
+     * Gives every logo about the same visual area: a wide logo used to fill the card's width
+     * and a square one its height, so some looked twice as big as others.
+     */
+    private fun fitLogo(holder: Holder, bmp: android.graphics.Bitmap) {
+        val view = holder.logo
+        val apply = {
+            val w = holder.card.width
+            val h = holder.card.height
+            if (w > 0 && h > 0 && bmp.width > 0 && bmp.height > 0) {
+                val aspect = bmp.width.toFloat() / bmp.height
+                // Target: 40% of the card's area, never more than 78% wide or 70% high.
+                var lw = Math.sqrt(0.40 * w * h * aspect).toFloat()
+                var lh = lw / aspect
+                val maxW = w * 0.78f
+                val maxH = h * 0.70f
+                if (lw > maxW) { lw = maxW; lh = lw / aspect }
+                if (lh > maxH) { lh = maxH; lw = lh * aspect }
+                val padX = ((w - lw) / 2f).toInt().coerceAtLeast(0)
+                val padY = ((h - lh) / 2f).toInt().coerceAtLeast(0)
+                view.setPadding(padX, padY, padX, padY)
+            }
+        }
+        if (holder.card.width > 0) apply() else holder.card.post { apply() }
+    }
+
     companion object {
+        /** Muted disc colours for channels without a logo. */
+        private val DISC_COLORS = intArrayOf(
+            0xFF0E7490.toInt(), 0xFF7C3AED.toInt(), 0xFFB45309.toInt(), 0xFF047857.toInt(),
+            0xFFBE123C.toInt(), 0xFF1D4ED8.toInt(), 0xFF4D7C0F.toInt(), 0xFF9D174D.toInt()
+        )
         private const val PAYLOAD_BADGE = "badge"
         const val CARD_W_DP = 166f
         const val CARD_H_DP = 84f

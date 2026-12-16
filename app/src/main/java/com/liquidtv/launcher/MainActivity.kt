@@ -46,6 +46,7 @@ import com.liquidtv.launcher.data.GenreBucket
 import com.liquidtv.launcher.data.GoogleWallpaperController
 import com.liquidtv.launcher.data.LiveChannel
 import com.liquidtv.launcher.data.LiveFilter
+import com.liquidtv.launcher.data.LiveScope
 import com.liquidtv.launcher.data.LiveTvRepository
 import com.liquidtv.launcher.data.MediaItem
 import com.liquidtv.launcher.data.Platform
@@ -146,7 +147,10 @@ class MainActivity : android.app.Activity() {
     private lateinit var appsPage: LinearLayout
     private lateinit var livePage: LinearLayout
     private val liveFilterButtons = mutableMapOf<LiveFilter, TextView>()
-    private var activeLiveFilter = LiveFilter.HINDI
+    private var activeLiveFilter = LiveFilter.ALL
+    /** Hindi / All India / India + World: which channels every Live TV filter looks at. */
+    private var activeLiveScope = LiveScope.HINDI
+    private lateinit var liveScopeButton: TextView
     private lateinit var slidingLivePill: View
     private lateinit var liveAdapter: LiveChannelAdapter
     private lateinit var liveGrid: RecyclerView
@@ -158,6 +162,7 @@ class MainActivity : android.app.Activity() {
     /** The Live TV search shown in the grid, or null when a filter is shown. */
     private var liveSearchQuery: String? = null
     private lateinit var liveSearchButton: TextView
+    private lateinit var uninstallAppsButton: TextView
 
     // Hero & Trending Spotlight widgets
     private lateinit var heroStage: SpotlightStage
@@ -675,7 +680,7 @@ class MainActivity : android.app.Activity() {
                     action == "UNINSTALL_APPS" -> {
                         selectTab(Tab.APPS, animated = true)
                         selectAppCategory(AppCategory.UNINSTALL, animated = true)
-                        appCatButtons[AppCategory.UNINSTALL]?.requestFocus()
+                        if (::uninstallAppsButton.isInitialized) uninstallAppsButton.requestFocus()
                     }
                     action == "WATCHLIST" -> {
                         selectTab(Tab.FOR_YOU, animated = true)
@@ -798,7 +803,7 @@ class MainActivity : android.app.Activity() {
             isClickable = true
             // Same glass as the tab capsule, so Gemini reads as part of the same top bar.
             background = LiquidTheme.focusStateBackground(
-                LiquidTheme.glassDrawable(context, 22f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0x8C else 0xB4),
+                LiquidTheme.glassDrawable(context, 22f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8),
                 LiquidTheme.glassDrawable(context, 22f, true, LiquidTheme.FOCUS_PRIMARY)
             )
             setPadding(LiquidTheme.dp(context, 9f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 15f), LiquidTheme.dp(context, 6f))
@@ -888,7 +893,7 @@ class MainActivity : android.app.Activity() {
         // Theme Section Pill right next to For You • Trending • Apps
         themeBtn = TextView(this).apply {
             text = LiquidTheme.preset.pillText
-            textSize = 11f
+            textSize = 12f
             maxLines = 1
             isSingleLine = true
             setTextColor(LiquidTheme.TEXT_PRIMARY)
@@ -1166,6 +1171,7 @@ class MainActivity : android.app.Activity() {
             livePage.post {
                 styleLiveFilterButtons()
                 styleLiveSearchButton()
+                styleLiveScopeButton()
                 liveFilterButtons[activeLiveFilter]?.let { slideCapsulePill(slidingLivePill, it, 200L, animated = false) }
             }
         }
@@ -1288,7 +1294,8 @@ class MainActivity : android.app.Activity() {
             textSize = 18f
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setShadowLayer(8f, 0f, 2f, 0xB0000000.toInt())
+            // A strong shadow: this line sits on the wallpaper itself, which can be a bright photo.
+            setShadowLayer(12f, 0f, 2f, 0xF0000000.toInt())
             text = greetingLine()
         }
         col.addView(greetingText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -1436,7 +1443,7 @@ class MainActivity : android.app.Activity() {
             }
             val btn = TextView(this).apply {
                 text = flt.label
-                textSize = 11.5f
+                textSize = 13f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 isFocusable = true
                 isClickable = true
@@ -1536,13 +1543,13 @@ class MainActivity : android.app.Activity() {
         }
         val badges = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val platformPill = TextView(this).apply {
-            textSize = 10.5f
+            textSize = 12f
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f))
         }
         val matchPill = TextView(this).apply {
-            textSize = 11f
+            textSize = 12f
             // Light green on a solid dark-green pill (green on translucent green was hard to read).
             setTextColor(if (LiquidTheme.isJetBlack) 0xFF6EE7B7.toInt() else 0xFF065F46.toInt())
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -1725,7 +1732,7 @@ class MainActivity : android.app.Activity() {
         val catCapsule = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0x8C else 0xB4)
+            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
             val p = LiquidTheme.dp(context, 4f)
             setPadding(p, p, p, p)
         }
@@ -1746,9 +1753,12 @@ class MainActivity : android.app.Activity() {
             translationZ = 24f
         }
         for (cat in AppCategory.values()) {
+            // Uninstall is a mode, not a filter: it gets its own button at the far right, so
+            // moving along the filters never lands in it by accident.
+            if (cat == AppCategory.UNINSTALL) continue
             val btn = TextView(this).apply {
                 text = cat.label
-                textSize = 11.5f
+                textSize = 13f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 isFocusable = true
                 isClickable = true
@@ -1783,6 +1793,31 @@ class MainActivity : android.app.Activity() {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
         headerRow.addView(appsHintLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        uninstallAppsButton = TextView(this).apply {
+            text = "Uninstall Apps"
+            textSize = 13f
+            maxLines = 1
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isFocusable = true
+            isClickable = true
+            gravity = Gravity.CENTER
+            setPadding(LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 10f))
+            setOnFocusChangeListener { _, _ -> styleUninstallButton() }
+            // OK turns the mode on; OK again (now "Done") goes back to All Apps.
+            setOnClickListener {
+                if (activeAppCategory == AppCategory.UNINSTALL) selectAppCategory(AppCategory.ALL, animated = true)
+                else selectAppCategory(AppCategory.UNINSTALL, animated = true)
+            }
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode != KeyEvent.KEYCODE_DPAD_UP) return@setOnKeyListener false
+                if (event.action == KeyEvent.ACTION_DOWN) tabButtons[Tab.APPS]?.requestFocus()
+                true
+            }
+        }
+        styleUninstallButton()
+        headerRow.addView(uninstallAppsButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = LiquidTheme.dp(this@MainActivity, 12f)
+        })
         page.addView(headerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // 2. 5-Column Smooth Glass App Grid
@@ -1826,7 +1861,7 @@ class MainActivity : android.app.Activity() {
 
     /**
      * Live TV: free channels from the iptv-org lists (github.com/iptv-org/iptv). Filters along the
-     * top (Hindi channels by type, or every Indian channel), a grid of channel logos below; OK
+     * top (a language button, then type filters that scroll, then Search), a grid of logos below; OK
      * plays the channel in VLC (or any installed player).
      */
     private fun buildLiveTvPage(): LinearLayout {
@@ -1846,7 +1881,7 @@ class MainActivity : android.app.Activity() {
         val capsule = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0x8C else 0xB4)
+            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
             val p = LiquidTheme.dp(context, 4f)
             setPadding(p, p, p, p)
         }
@@ -1868,7 +1903,7 @@ class MainActivity : android.app.Activity() {
         for (f in LiveFilter.values()) {
             val btn = TextView(this).apply {
                 text = f.label
-                textSize = 11.5f
+                textSize = 13f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 isFocusable = true
                 isClickable = true
@@ -1891,12 +1926,56 @@ class MainActivity : android.app.Activity() {
             filterRow.addView(btn)
         }
         capsule.addView(filterRow)
-        headerRow.addView(capsule, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // Language / country choice, apart from the type filters: OK cycles Hindi → All India →
+        // India + World, and every filter follows it.
+        liveScopeButton = TextView(this).apply {
+            maxLines = 1
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isFocusable = true
+            isClickable = true
+            gravity = Gravity.CENTER
+            setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 10f))
+            setOnFocusChangeListener { _, _ -> styleLiveScopeButton() }
+            setOnClickListener {
+                activeLiveScope = activeLiveScope.next()
+                styleLiveScopeButton()
+                selectLiveFilter(activeLiveFilter, animated = false)
+            }
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode != KeyEvent.KEYCODE_DPAD_UP) return@setOnKeyListener false
+                if (event.action == KeyEvent.ACTION_DOWN) tabButtons[Tab.LIVE]?.requestFocus()
+                true
+            }
+        }
+        styleLiveScopeButton()
+        headerRow.addView(liveScopeButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = LiquidTheme.dp(this@MainActivity, 10f)
+        })
+        // The filters scroll sideways with the remote, so a new type never pushes Search off screen.
+        val filterScroller = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFocusable = false
+            // Clipped to its own bounds (filters must not show under the Search button); the
+            // padding leaves room for a focused filter's grow.
+            clipChildren = true
+            clipToPadding = false
+            val v = LiquidTheme.dp(context, 6f)
+            setPadding(LiquidTheme.dp(context, 6f), v, LiquidTheme.dp(context, 6f), v)
+            addView(capsule)
+        }
+        // headerRow lets focused buttons grow past their bounds, which also let scrolled filters
+        // draw over the language and Search buttons: this frame clips them to the filter area.
+        val filterClip = FrameLayout(this).apply {
+            clipChildren = true
+            addView(filterScroller)
+        }
+        headerRow.addView(filterClip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         // Search every channel (Indian and the world's sports and knowledge channels) by name.
         liveSearchButton = TextView(this).apply {
             text = "🔍 Search"
             maxLines = 1
-            textSize = 11.5f
+            textSize = 13f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
             isClickable = true
@@ -1973,6 +2052,17 @@ class MainActivity : android.app.Activity() {
         }
     }
 
+    private fun styleLiveScopeButton() {
+        if (!::liveScopeButton.isInitialized) return
+        val b = liveScopeButton
+        b.text = "🌐 ${activeLiveScope.label}"
+        b.background = LiquidTheme.glassDrawable(this, 18f, b.hasFocus(), LiquidTheme.ACCENT_CYAN,
+            if (b.hasFocus()) 0xE6 else if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
+        b.setTextColor(if (b.hasFocus() && !LiquidTheme.isJetBlack) 0xFF000000.toInt() else LiquidTheme.TEXT_PRIMARY)
+        b.scaleX = if (b.hasFocus()) 1.06f else 1f
+        b.scaleY = b.scaleX
+    }
+
     private fun styleLiveSearchButton() {
         if (!::liveSearchButton.isInitialized) return
         val b = liveSearchButton
@@ -1982,7 +2072,7 @@ class MainActivity : android.app.Activity() {
         b.background = if (lit) {
             LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_CYAN, if (b.hasFocus()) 0xE6 else 0x8C)
         } else {
-            LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0x8C else 0xB4)
+            LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
         }
         b.setTextColor(if (b.hasFocus() && !LiquidTheme.isJetBlack) 0xFF000000.toInt() else LiquidTheme.TEXT_PRIMARY)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
@@ -2061,7 +2151,7 @@ class MainActivity : android.app.Activity() {
         styleLiveSearchButton()
         activeLiveFilter = filter
         val all = LiveTvRepository.channels
-        val shown = all.filter { filter.matches(it) }
+        val shown = all.filter { filter.matches(it, activeLiveScope) }
         if (::liveAdapter.isInitialized) {
             liveAdapter.submit(shown)
             liveGrid.scrollToPosition(0)
@@ -2161,6 +2251,24 @@ class MainActivity : android.app.Activity() {
 
     private fun styleCatButtons() {
         styleSlidingGroup(appCatButtons, activeAppCategory, slidingCatPill, 14f, LiquidTheme.ACCENT_CYAN)
+        // In uninstall mode no filter is selected: the pill hides instead of marking the last one.
+        if (::slidingCatPill.isInitialized) {
+            slidingCatPill.visibility = if (activeAppCategory == AppCategory.UNINSTALL) View.INVISIBLE else View.VISIBLE
+        }
+        styleUninstallButton()
+    }
+
+    /** Rose-coloured, apart from the filters: it switches the grid into a mode that removes apps. */
+    private fun styleUninstallButton() {
+        if (!::uninstallAppsButton.isInitialized) return
+        val b = uninstallAppsButton
+        val on = activeAppCategory == AppCategory.UNINSTALL
+        b.text = if (on) "✓ Done" else "Uninstall Apps"
+        b.background = LiquidTheme.glassDrawable(this, 18f, b.hasFocus() || on, LiquidTheme.ACCENT_ROSE,
+            if (b.hasFocus()) 0xF0 else if (on) 0xA0 else 0x70)
+        b.setTextColor(if (b.hasFocus()) Color.WHITE else if (on) Color.WHITE else LiquidTheme.ACCENT_ROSE)
+        b.scaleX = if (b.hasFocus()) 1.06f else 1f
+        b.scaleY = b.scaleX
     }
 
     private fun sectionHeader(text: String, icon: Int? = null): TextView {
@@ -2250,6 +2358,8 @@ class MainActivity : android.app.Activity() {
         stage.meta.text = "${item.year}  •  ★ ${item.rating}  •  ${item.runtimeOrSeasons}  •  ${item.tags.joinToString(" • ")}"
         stage.synopsis.text = item.synopsis
         stage.watchlistBtn.text = if (prefs.isInWatchlist(item.id)) "✓  Saved" else "＋  Watchlist"
+        stage.poster.scaleType = ImageView.ScaleType.CENTER_CROP
+        stage.poster.background = null
         stage.poster.setImageDrawable(
             GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
@@ -2260,9 +2370,28 @@ class MainActivity : android.app.Activity() {
         stage.artJob = scope.launch {
             val bmp = artworkLoader.loadArtwork(item, 480, 300)
             if (bmp != null && stage.currentItem?.id == item.id) {
-                stage.poster.setImageBitmap(bmp)
+                showHeroArt(stage.poster, bmp)
             }
         }
+    }
+
+    /**
+     * Wide art fills the hero's wide frame. A tall poster cropped into it left only a dark slice
+     * (a face, a letter), so a tall one is shown whole, over a soft blurred copy of itself.
+     */
+    private fun showHeroArt(view: ImageView, bmp: android.graphics.Bitmap) {
+        if (bmp.height > bmp.width) {
+            val tiny = android.graphics.Bitmap.createScaledBitmap(bmp, 12, 18, true)
+            val blur = android.graphics.drawable.BitmapDrawable(resources, tiny).apply { isFilterBitmap = true }
+            view.background = android.graphics.drawable.LayerDrawable(
+                arrayOf(blur, android.graphics.drawable.ColorDrawable(0x8C000000.toInt()))
+            )
+            view.scaleType = ImageView.ScaleType.FIT_CENTER
+        } else {
+            view.background = null
+            view.scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        view.setImageBitmap(bmp)
     }
 
     private fun refreshPersonalizedData() {
@@ -3434,7 +3563,7 @@ class MainActivity : android.app.Activity() {
         fun sectionLabel(host: LinearLayout, text: String, topDp: Float) {
             host.addView(TextView(this).apply {
                 this.text = text
-                textSize = 11f
+                textSize = 12f
                 letterSpacing = 0.12f
                 setTextColor(LiquidTheme.ACCENT_CYAN)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -3790,6 +3919,14 @@ class MainActivity : android.app.Activity() {
         if (direction == View.FOCUS_RIGHT && ::liveSearchButton.isInitialized &&
             current === liveFilterButtons[LiveFilter.values().last()]
         ) return liveSearchButton.requestFocus()
+        // LEFT from the first Live TV filter reaches the language button.
+        if (direction == View.FOCUS_LEFT && ::liveScopeButton.isInitialized &&
+            current === liveFilterButtons[LiveFilter.values().first()]
+        ) return liveScopeButton.requestFocus()
+        // RIGHT from the last app filter reaches the Uninstall Apps button at the far right.
+        if (direction == View.FOCUS_RIGHT && ::uninstallAppsButton.isInitialized &&
+            current === appCatButtons[AppCategory.TOOLS]
+        ) return uninstallAppsButton.requestFocus()
         val atEdge = if (row is RecyclerView) {
             var item: View = current
             while (item.parent !== row) item = item.parent as? View ?: return false
@@ -3905,7 +4042,7 @@ class MainActivity : android.app.Activity() {
         private const val VLC_PKG = "org.videolan.vlc"
         private const val LIVE_PRELOAD_DELAY_MS = 6000L
         private const val UNDO_SECONDS = 5
-        private const val WATCHED_LABEL = "✓  Watched"
+        private const val WATCHED_LABEL = "✓  Mark watched"
         private const val ICON_BUTTON_DP = 34f
         private const val ICON_DP = 17f
         private const val RAM_BOOST_ANIM_MS = 1400L

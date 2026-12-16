@@ -92,13 +92,13 @@ class MediaCardAdapter(
             setPadding(pad, pad, pad, 0)
         }
         val platformPill = TextView(ctx).apply {
-            textSize = 11f
+            textSize = 12f
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
         }
         val matchText = TextView(ctx).apply {
-            textSize = 11f
+            textSize = 12f
             setTextColor(0xFF6EE7B7.toInt())
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
@@ -153,6 +153,8 @@ class MediaCardAdapter(
         holder.matchText.visibility = if (expired || match < TOP_MATCH_PERCENT) View.GONE else View.VISIBLE
         holder.container.alpha = if (expired) 0.72f else 1f
         holder.title.text = item.title
+        // The poster is the whole card for TalkBack: read its title (the title text only shows on focus).
+        holder.itemView.contentDescription = item.title
         val normalSub = "${item.year} • ★ ${item.rating} • ${item.tags.firstOrNull() ?: ""}"
         val reason = DailyPicks.reasonFor(item.id)
         holder.sub.text = normalSub
@@ -324,7 +326,7 @@ class AppTileAdapter(
         card.addView(sheen, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val uninstallBadge = TextView(ctx).apply {
             text = "✕"
-            textSize = 10f
+            textSize = 12f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
             background = LiquidTheme.solidPill(ctx, 0xE6E11D48.toInt(), 9f)
@@ -336,7 +338,7 @@ class AppTileAdapter(
             marginEnd = LiquidTheme.dp(ctx, 7f)
         })
         val expiryBadge = TextView(ctx).apply {
-            textSize = 9.5f
+            textSize = 12f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
             setPadding(LiquidTheme.dp(ctx, 6f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 6f), LiquidTheme.dp(ctx, 2f))

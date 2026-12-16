@@ -483,7 +483,10 @@ object TvGuardianAgent {
         val out = planned.toMutableSet()
         out.add("ENABLE_ADBLOCK")
         val animatorScale = try { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) } catch (_: Exception) { 1f }
-        if (diag.animScale > 0.25f || animatorScale < 0.2f || animatorScale > 0.55f) out.add("SET_ANIM_SNAPPY")
+        // A scale of 0 means "Remove animations" was turned on (often in Accessibility, for people
+        // bothered by motion): leave it alone. Only slow, default-like scales are sped up.
+        val animationsOff = diag.animScale == 0f || animatorScale == 0f
+        if (!animationsOff && (diag.animScale > 0.25f || animatorScale > 0.55f)) out.add("SET_ANIM_SNAPPY")
         if (diag.staleCacheFiles > 0) out.add("SWEEP_STALE_CACHE")
         val trimBelow = AgentBrain.policy(context, AgentBrain.Tunable.RAM_TRIM_THRESHOLD_MB)
         if (diag.availMb < trimBelow || diag.lowMemory) out.add("TRIM_RAM_SOFT")
@@ -515,7 +518,14 @@ object TvGuardianAgent {
             executed.add("AdBlock: ${AdBlockController.currentLabel(context)}")
         }
 
-        if ("SET_ANIM_TURBO" in actions) {
+        // Never undo "Remove animations" (scale 0), even when Gemini's plan asks for a speed-up.
+        val userTurnedAnimationsOff = try {
+            Settings.Global.getFloat(cr, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f ||
+                Settings.Global.getFloat(cr, Settings.Global.WINDOW_ANIMATION_SCALE, 1f) == 0f
+        } catch (_: Exception) { false }
+        if (userTurnedAnimationsOff) {
+            // Leave the user's setting as it is.
+        } else if ("SET_ANIM_TURBO" in actions) {
             try {
                 Settings.Global.putFloat(cr, Settings.Global.WINDOW_ANIMATION_SCALE, 0.25f)
                 Settings.Global.putFloat(cr, Settings.Global.TRANSITION_ANIMATION_SCALE, 0.25f)

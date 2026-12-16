@@ -475,7 +475,7 @@ class GeminiOverlay(
 
         statusLabel.apply {
             text = "GEMINI READY"
-            textSize = 11.5f
+            textSize = 13f
             letterSpacing = 0.14f
             setTextColor(GeminiColors.ACCENT)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -692,7 +692,7 @@ class GeminiOverlay(
     private fun makeMiniChip(label: String, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 11.5f
+            textSize = 13f
             setTextColor(GeminiColors.ON_SURFACE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true

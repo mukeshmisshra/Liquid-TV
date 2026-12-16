@@ -32,12 +32,31 @@ data class LiveChannel(
     val country: String = ""
 )
 
+/** Which channels the Live TV filters look at; chosen with its own button beside the filters. */
+enum class LiveScope(val label: String) {
+    HINDI("Hindi"),
+    INDIA("All India"),
+    WORLD("India + World");
+
+    fun next(): LiveScope = values()[(ordinal + 1) % values().size]
+
+    fun includes(c: LiveChannel): Boolean {
+        val world = c.worldSports || c.worldKnowledge
+        return when (this) {
+            HINDI -> c.isHindi && !world
+            INDIA -> !world
+            WORLD -> true
+        }
+    }
+}
+
 /**
- * The Live TV tab's filters. Sports and Knowledge show channels from every country; All India every
- * Indian channel; the rest Hindi channels only.
+ * The Live TV tab's filters, by type only. The language / country choice is [LiveScope], so every
+ * filter follows the same rule (Sports used to show the world's channels while News showed Hindi
+ * ones only).
  */
 enum class LiveFilter(val label: String) {
-    HINDI("Hindi"),
+    ALL("All"),
     NEWS("News"),
     SPORTS("Sports"),
     ENTERTAINMENT("Entertainment"),
@@ -45,18 +64,13 @@ enum class LiveFilter(val label: String) {
     MUSIC("Music"),
     DEVOTIONAL("Devotional"),
     KNOWLEDGE("Knowledge"),
-    MORE("Kids & More"),
-    ALL_INDIA("All India");
+    MORE("Kids & More");
 
-    fun matches(c: LiveChannel): Boolean {
+    fun matches(c: LiveChannel, scope: LiveScope): Boolean {
+        if (!scope.includes(c)) return false
         val g = c.group.lowercase()
-        if (this == SPORTS) return "sports" in g
-        if (this == KNOWLEDGE) return c.worldKnowledge || (!c.worldSports && isKnowledgeGroup(g))
-        if (c.worldSports || c.worldKnowledge) return false
-        if (this == ALL_INDIA) return true
-        if (!c.isHindi) return false
         return when (this) {
-            HINDI -> true
+            ALL -> true
             NEWS -> "news" in g || "business" in g
             SPORTS -> "sports" in g
             ENTERTAINMENT -> "entertainment" in g || "general" in g || "comedy" in g
@@ -65,7 +79,6 @@ enum class LiveFilter(val label: String) {
             DEVOTIONAL -> "religious" in g || "culture" in g
             KNOWLEDGE -> isKnowledgeGroup(g)
             MORE -> listOf("kids", "animation", "lifestyle").any { it in g }
-            ALL_INDIA -> true
         }
     }
 

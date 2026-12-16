@@ -49,7 +49,7 @@ object LiquidTheme {
         get() = if (isJetBlack) 0xFFD4D4D8.toInt() else 0xFF1E293B.toInt()
 
     val TEXT_MUTED: Int
-        get() = if (isJetBlack) 0xFF8E929B.toInt() else 0xFF475569.toInt()
+        get() = if (isJetBlack) 0xFFA1A1AA.toInt() else 0xFF475569.toInt()
 
     val ACCENT_CYAN: Int
         get() = when (preset) {
