@@ -26,7 +26,7 @@ class ArtworkLoader(context: Context) {
     suspend fun loadArtwork(item: MediaItem, widthPx: Int = 360, heightPx: Int = 220): Bitmap? =
         withContext(Dispatchers.IO) {
             // Version key includes year/season/posterUrl so updating a show to a newer season or sequel replaces stale posters.
-            val ver = "${item.year}_${item.runtimeOrSeasons}_${item.posterUrl.orEmpty()}".hashCode().toUInt().toString(16)
+            val ver = "m2_${item.year}_${item.runtimeOrSeasons}_${item.posterUrl.orEmpty()}".hashCode().toUInt().toString(16)
             val cacheKey = "${item.id}_${ver}_${widthPx}x${heightPx}"
             memoryCache.get(cacheKey)?.let { return@withContext it }
 
@@ -64,8 +64,8 @@ class ArtworkLoader(context: Context) {
         val cacheKey = "bg_${item.id}_${widthPx}x$heightPx"
         memoryCache.get(cacheKey)?.let { return@withContext it }
         // The year is in the name: a movie updated to its sequel must not reuse the first film's frame.
-        val diskFile = File(cacheDir, "${item.id}_${item.year}_bg.jpg")
-        val missFile = File(cacheDir, "${item.id}_${item.year}_bg.miss")
+        val diskFile = File(cacheDir, "${item.id}_${item.year}_bg2.jpg")
+        val missFile = File(cacheDir, "${item.id}_${item.year}_bg2.miss")
         if (diskFile.exists() && diskFile.length() > 1024) {
             decodeSampledFile(diskFile.absolutePath, widthPx, heightPx)?.let { memoryCache.put(cacheKey, it); return@withContext it }
         }
@@ -96,8 +96,7 @@ class ArtworkLoader(context: Context) {
 
     /** The show's background image URL; "" when TVMaze answered without one; null when it could not be reached. */
     private fun tvMazeBackgroundUrl(item: MediaItem): String? = try {
-        val encoded = URLEncoder.encode(item.artworkTerm, "UTF-8")
-        val show = downloadText("https://api.tvmaze.com/singlesearch/shows?q=$encoded")?.let { JSONObject(it) }
+        val show = tvMazeShow(item)
         val id = show?.optInt("id", 0) ?: 0
         if (id <= 0) null else {
             val imagesText = downloadText("https://api.tvmaze.com/shows/$id/images")
@@ -113,14 +112,32 @@ class ArtworkLoader(context: Context) {
         null
     }
 
+    /**
+     * The TVMaze show this item really is. A search by name alone took the best-known show of
+     * that name: the 2001 BBC "Messiah" got the 2020 Netflix one's picture. A TVMaze title uses
+     * its own id; otherwise the first match that had started by the item's year is taken (an item's
+     * year can be its latest season's), and none rather than a show from later years.
+     */
+    private fun tvMazeShow(item: MediaItem): JSONObject? = try {
+        val tvId = item.id.removePrefix("live_tv_").toIntOrNull()?.takeIf { item.id.startsWith("live_tv_") }
+        if (tvId != null) {
+            downloadText("https://api.tvmaze.com/shows/$tvId")?.let { JSONObject(it) }
+        } else {
+            val encoded = URLEncoder.encode(item.artworkTerm, "UTF-8")
+            val arr = downloadText("https://api.tvmaze.com/search/shows?q=$encoded")?.let { JSONArray(it) }
+            pickTvMazeMatch(arr, item.year)
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     private fun fetchArtworkUrl(item: MediaItem): String? {
         val encoded = URLEncoder.encode(item.artworkTerm, "UTF-8")
         // Use TVMaze for shows, iTunes Search for movies (no API key required)
         if (!item.isMovie) {
             try {
-                val json = downloadText("https://api.tvmaze.com/singlesearch/shows?q=$encoded")
-                if (json != null) {
-                    val obj = JSONObject(json)
+                val obj = tvMazeShow(item)
+                if (obj != null) {
                     val img = obj.optJSONObject("image")
                     val url = img?.optString("medium")?.takeIf { it.isNotBlank() }
                         ?: img?.optString("original")?.takeIf { it.isNotBlank() }
@@ -267,7 +284,25 @@ class ArtworkLoader(context: Context) {
         }
     }
 
+    /** The show in a TVMaze search answer ([{score, show}]) that fits [year]; see [chooseTvMazeMatch]. */
+    private fun pickTvMazeMatch(arr: JSONArray?, year: Int): JSONObject? {
+        if (arr == null) return null
+        val shows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optJSONObject("show") }
+        val idx = chooseTvMazeMatch(shows.map { it.optString("premiered").take(4).toIntOrNull() }, year) ?: return null
+        return shows[idx]
+    }
+
     companion object {
+        /**
+         * Index of the first search result that had premiered by [year] + 1 (a show listed by its
+         * latest season still matches), or null: a show that started years later is another show.
+         * A result with no premiere date counts only if nothing dated fits.
+         */
+        fun chooseTvMazeMatch(premieredYears: List<Int?>, year: Int): Int? {
+            premieredYears.forEachIndexed { i, y -> if (y != null && y <= year + 1) return i }
+            return premieredYears.indexOfFirst { it == null }.takeIf { it >= 0 }
+        }
+
         /** An older cached poster of [id] ("<id>_<version>.jpg"), not a backdrop and not another id's poster. */
         fun isOldPosterOf(id: String, fileName: String): Boolean {
             if (!fileName.startsWith("${id}_") || !fileName.endsWith(".jpg") || fileName.endsWith("_bg.jpg")) return false

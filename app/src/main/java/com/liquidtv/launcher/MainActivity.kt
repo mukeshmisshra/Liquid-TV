@@ -593,7 +593,7 @@ class MainActivity : android.app.Activity() {
             val scrim = View(this).apply {
                 background = GradientDrawable(
                     GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(0xB3000000.toInt(), 0x40000000, 0x59000000, 0xB3000000.toInt())
+                    intArrayOf(0xB3000000.toInt(), 0x59000000, 0x73000000, 0xB3000000.toInt())
                 )
             }
             rootFrame.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -622,6 +622,18 @@ class MainActivity : android.app.Activity() {
         pageHost.addView(trendingPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         pageHost.addView(appsPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         pageHost.addView(livePage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // A soft shade under the top bar: rows scrolling up fade out under it instead of being cut
+        // off in a hard line (a cut-off hero read as a broken layout). Cheaper than a fading edge.
+        val underBarShade = View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                if (LiquidTheme.isJetBlack) intArrayOf(0x73000000, 0x00000000)
+                else intArrayOf(0x73F2F5FA, 0x00F2F5FA)
+            )
+            isFocusable = false
+            isClickable = false
+        }
+        pageHost.addView(underBarShade, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 26f), Gravity.TOP))
 
         mainCol.addView(pageHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         rootFrame.addView(mainCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -992,7 +1004,7 @@ class MainActivity : android.app.Activity() {
     private fun showStatusSheet() {
         val blocked = lastAdBlockResult?.let { "  (${it.blockedCount}/${it.totalTested} blocked)" } ?: ""
         val rows = listOf(
-            Triple(R.drawable.ic_line_tune, "Picture & sound modes") {
+            Triple(R.drawable.ic_line_tune, "Picture & sound modes   ›") {
                 if (!RemoteButtonService.showPictureModePopup()) showGlassActionSheet(
                     heading = "Picture modes need Accessibility ON",
                     accent = LiquidTheme.FOCUS_PRIMARY,
@@ -1000,10 +1012,11 @@ class MainActivity : android.app.Activity() {
                     actions = listOf("Open Accessibility" to { appRepo.openSettingsSection("SETTINGS_ACCESSIBILITY") }, "Close" to {})
                 )
             },
-            Triple(R.drawable.ic_line_shield, "Ad blocking: ${AdBlockController.currentLabel(this)}$blocked") { showAdBlockSheet() },
-            Triple(R.drawable.ic_line_movie, "Motion: ${cinemaBtn.text}   ›") { toggleCinemaMode() },
+            // "›" = opens another sheet; Motion switches in place, so it says that instead.
+            Triple(R.drawable.ic_line_shield, "Ad blocking: ${AdBlockController.currentLabel(this)}$blocked   ›") { showAdBlockSheet() },
+            Triple(R.drawable.ic_line_movie, "Motion: ${cinemaBtn.text}  (OK to switch)") { toggleCinemaMode() },
             Triple(R.drawable.ic_line_palette, "Theme: ${LiquidTheme.preset.label}   ›") { showThemeChooser() },
-            Triple(R.drawable.ic_line_notes, "Jarvis & Friday notes") { showAgentNotebookSheet() },
+            Triple(R.drawable.ic_line_notes, "Jarvis & Friday: what they did   ›") { showAgentNotebookSheet() },
             Triple(R.drawable.ic_line_close, "Close") {}
         )
         showGlassActionSheet(
@@ -1080,6 +1093,12 @@ class MainActivity : android.app.Activity() {
             tip.translationX = x.toFloat()
             tip.translationY = (a[1] - r[1] + anchor.height + LiquidTheme.dp(this, 8f)).toFloat()
             tip.animate().alpha(1f).setDuration(140L).start()
+            // The name is a reminder, not a fixture: it fades after a second (owner's request).
+            tip.postDelayed({
+                if (tip.tag === anchor) tip.animate().alpha(0f).setDuration(180L).withEndAction {
+                    if (tip.tag === anchor) { tip.tag = null; tip.visibility = View.GONE }
+                }.start()
+            }, ICON_TIP_VISIBLE_MS)
         }
     }
 
@@ -1426,7 +1445,7 @@ class MainActivity : android.app.Activity() {
         setLineIcon(subscriptionsPill, R.drawable.ic_line_ticket)
         // Jarvis & Friday notes moved to the Status sheet (they aren't about pinned apps).
         pinnedHeaderRow.addView(subscriptionsPill)
-        // Full width, so "Plans" sits at the right end instead of right after the heading.
+        // Full width, so "Subscriptions" sits at the right end instead of right after the heading.
         col.addView(pinnedHeaderRow, sectionHeaderParams(14f).apply { width = ViewGroup.LayoutParams.MATCH_PARENT })
 
         val dockRv = horizontalRecycler()
@@ -1499,7 +1518,7 @@ class MainActivity : android.app.Activity() {
         }
 
         // 1. Trending Now Liquid Glass Spotlight
-        val (spotCard, spotRefs) = buildSpotlightCard(matchPrefix = "% TRENDING NOW", accentStroke = 0xFF818CF8.toInt())
+        val (spotCard, spotRefs) = buildSpotlightCard(matchPrefix = "TRENDING_NOW", accentStroke = 0xFF818CF8.toInt())
         trendingStage = spotRefs
         col.addView(spotCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 198f)))
 
@@ -2407,6 +2426,8 @@ class MainActivity : android.app.Activity() {
             letterSpacing = 0.01f
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
+            // Headings sit straight on the wallpaper: the same strong shadow as the greeting.
+            if (LiquidTheme.isJetBlack) setShadowLayer(12f, 0f, 2f, 0xF0000000.toInt()) else LiquidTheme.legible(this)
             setLineIcon(this, icon, 17f)
         }
     }
@@ -2485,12 +2506,15 @@ class MainActivity : android.app.Activity() {
             }
             stage.matchPill.text = "$tagPrefix  •  ${catalog.computeMatchPercent(item)}% MATCH"
             setLineIcon(stage.matchPill, tagIcon, 13f)
+        } else if (suffix == "TRENDING_NOW") {
+            // Same form as the home hero: "why  •  NN% MATCH".
+            stage.matchPill.text = "TRENDING NOW  •  ${catalog.computeMatchPercent(item)}% MATCH"
         } else {
             stage.matchPill.text = "${catalog.computeMatchPercent(item)}$suffix"
         }
         stage.title.text = item.title
         stage.meta.text = "${item.year}  •  ★ ${item.rating}  •  ${item.runtimeOrSeasons}  •  ${item.tags.joinToString(" • ")}"
-        stage.synopsis.text = item.synopsis
+        stage.synopsis.text = com.liquidtv.launcher.data.fixSentenceSpacing(item.synopsis)
         stage.watchlistBtn.text = if (prefs.isInWatchlist(item.id)) "✓  Saved" else "＋  Watchlist"
         stage.poster.scaleType = ImageView.ScaleType.CENTER_CROP
         stage.poster.background = null
@@ -3001,7 +3025,8 @@ class MainActivity : android.app.Activity() {
             isClickable = true
             clipChildren = false
             clipToPadding = false
-            background = LiquidTheme.glassDrawable(context, 24f, true, accent, 0xF5)
+            // Every sheet looks the same (accent is no longer a panel colour): see sheetDrawable.
+            background = LiquidTheme.sheetDrawable(context)
             val pad = LiquidTheme.dp(context, 22f)
             setPadding(pad, pad, pad, pad)
         }
@@ -3919,29 +3944,31 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun showClockAndSleepSheet() {
-        val nowLabel = SimpleDateFormat("EEE, MMM d • hh:mm a", Locale.getDefault()).format(Date())
-        val actions = mutableListOf<Pair<String, () -> Unit>>(
-            "Google TV Ambient Wallpaper" to {
-                if (!GoogleWallpaperController.launchGoogleAmbient(this)) {
-                    GoogleWallpaperController.openGoogleAmbientSettings(this)
-                }
-            },
-            "StandBy Ambient Clock (OLED)" to { openStandbyClock(sleepBlackout = false) },
-            "Sleep TV in 15 minutes" to { startSleepTimer(15) },
-            "Sleep TV in 30 minutes" to { startSleepTimer(30) },
-            "Sleep TV in 60 minutes" to { startSleepTimer(60) }
-        )
-        if (sleepRemainingSec > 0) {
+        // A running timer comes first (with how long is left), then the two groups, each named:
+        // screensavers and sleep timers used to be one mixed list.
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        val icons = mutableListOf<Int?>()
+        fun add(icon: Int?, label: String, fn: () -> Unit) { actions.add(label to fn); icons.add(icon) }
+        val heading = if (sleepRemainingSec > 0) {
             val mins = (sleepRemainingSec + 59) / 60
-            actions.add("Cancel Sleep Timer (${mins}m left)" to { cancelSleepTimer() })
+            add(R.drawable.ic_line_close, "Cancel sleep timer") { cancelSleepTimer() }
+            "Clock & Sleep Timer  •  TV sleeps in $mins min"
+        } else "Clock & Sleep Timer"
+        add(R.drawable.ic_line_palette, "Screensaver: Google TV wallpaper") {
+            if (!GoogleWallpaperController.launchGoogleAmbient(this)) {
+                GoogleWallpaperController.openGoogleAmbientSettings(this)
+            }
         }
-        actions.add("Close" to {})
+        add(R.drawable.ic_line_history, "Screensaver: StandBy clock") { openStandbyClock(sleepBlackout = false) }
+        for (m in listOf(15, 30, 60)) add(R.drawable.ic_line_moon, "Sleep in $m minutes") { startSleepTimer(m) }
+        add(R.drawable.ic_line_close, "Close") {}
 
         showGlassActionSheet(
-            heading = "Clock & Sleep Timer  •  $nowLabel",
-            accent = LiquidTheme.ACCENT_GOLD,
+            heading = heading,
+            accent = LiquidTheme.FOCUS_PRIMARY,
             returnFocus = clockText,
-            actions = actions
+            actions = actions,
+            icons = icons
         )
     }
 
@@ -4321,8 +4348,10 @@ class MainActivity : android.app.Activity() {
     companion object {
         private const val REQ_MIC = 101
         private const val MANAGE_PINS_PKG = "__liquidtv_manage_pins__"
-        private const val SUBSCRIPTIONS_PILL_TEXT = "Plans"
+        private const val SUBSCRIPTIONS_PILL_TEXT = "Subscriptions"
         private const val TAB_SWITCH_DELAY_MS = 450L
+        /** How long a top-bar icon's name stays under it (Wi-Fi, Settings, Boost RAM, Inputs). */
+        private const val ICON_TIP_VISIBLE_MS = 1000L
         /** Side margin of the bar and pages: TV safe area (~5% of the 960dp-wide screen). */
         private const val PAGE_SIDE_DP = 48f
         private const val VLC_PKG = "org.videolan.vlc"

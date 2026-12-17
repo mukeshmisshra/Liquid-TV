@@ -25,6 +25,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+/** Titles in a row, each once (first one kept), compared without case and outer spaces. */
+internal fun distinctTitles(list: List<MediaItem>): List<MediaItem> = list.distinctBy { it.title.trim().lowercase() }
+
 /** Cards show their match % only at or above this; the hero always shows it. */
 private const val TOP_MATCH_PERCENT = 90
 
@@ -39,7 +42,10 @@ class MediaCardAdapter(
 
     private var items: List<MediaItem> = emptyList()
 
-    fun submit(list: List<MediaItem>) {
+    fun submit(incoming: List<MediaItem>) {
+        // One title once per row: the same show from two sources ("The Mentalist" on Prime and on
+        // Netflix) showed up twice side by side.
+        val list = distinctTitles(incoming)
         if (items.size == list.size && items.indices.all { items[it].id == list[it].id }) {
             items = list
             return
@@ -154,7 +160,7 @@ class MediaCardAdapter(
         holder.platformPill.background = LiquidTheme.solidPill(ctx, if (expired) 0xE6475569.toInt() else item.platform.badgeColor, 8f)
         // Match % only on strong matches; a number on every card stops meaning anything.
         val match = catalog.computeMatchPercent(item)
-        holder.matchText.text = "$match% match"
+        holder.matchText.text = "$match% MATCH"
         holder.matchText.visibility = if (expired || match < TOP_MATCH_PERCENT) View.GONE else View.VISIBLE
         holder.container.alpha = if (expired) 0.72f else 1f
         holder.title.text = item.title
@@ -171,12 +177,13 @@ class MediaCardAdapter(
         holder.image.setImageDrawable(fallback)
         holder.hasArt = false
 
-        // Posters usually carry their own title, so the card's title and meta show only on focus
-        // (or when there is no artwork yet), instead of printing the name twice.
+        // The title is always written on the card: many posters carry no readable name from the
+        // sofa. The year / rating line joins it on focus (or while there is no artwork yet).
         val showText = { focused: Boolean ->
-            val show = focused || !holder.hasArt
-            holder.textBlock.visibility = if (show) View.VISIBLE else View.INVISIBLE
-            holder.scrim.alpha = if (show) 1f else 0.35f
+            val full = focused || !holder.hasArt
+            holder.textBlock.visibility = View.VISIBLE
+            holder.sub.visibility = if (full) View.VISIBLE else View.GONE
+            holder.scrim.alpha = if (full) 1f else 0.8f
         }
 
         holder.artJob?.cancel()

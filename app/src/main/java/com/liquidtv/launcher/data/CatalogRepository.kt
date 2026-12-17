@@ -926,7 +926,7 @@ class CatalogRepository {
 
     suspend fun refreshLiveCatalog(context: Context, force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val todayKey = currentDayKey()
-        val cacheFile = File(context.cacheDir, "discover_cache_v4.json")
+        val cacheFile = File(context.cacheDir, "discover_cache_v5.json")
         var cachedDay = ""
         if (cacheFile.exists() && cacheFile.length() > 100) {
             try {
@@ -963,62 +963,9 @@ class CatalogRepository {
             fetched.addAll(curateDailyMoviesWithGemini(apiKey, todayKey, existingTitles, liveBuzz))
         }
 
-        // 1. Live Apple India Top Trending Movies RSS
-        try {
-            val raw = fetchUrl("https://rss.applemarketingtools.com/api/v2/in/movies/top-free/20/movies.json")
-            if (raw != null) {
-                val results = JSONObject(raw).optJSONObject("feed")?.optJSONArray("results")
-                if (results != null) {
-                    for (i in 0 until results.length()) {
-                        if (fetched.size >= 26) break
-                        val obj = results.getJSONObject(i)
-                        val title = obj.optString("name")
-                        if (title.isBlank() || existingTitles.contains(title.lowercase())) continue
-                        val genresArr = obj.optJSONArray("genres")
-                        val genres = if (genresArr != null) {
-                            (0 until genresArr.length()).mapNotNull { genresArr.optJSONObject(it)?.optString("name") }
-                        } else emptyList()
-                        val genreText = genres.joinToString(" ").lowercase()
-                        val bucket = when {
-                            genreText.contains("sci-fi") || genreText.contains("science") -> GenreBucket.SCIFI_MYSTERY
-                            genreText.contains("thriller") || genreText.contains("mystery") -> GenreBucket.THRILLER
-                            else -> GenreBucket.ACTION_HERO
-                        }
-                        val poster = obj.optString("artworkUrl100")
-                            .replace("100x100bb", "600x900bb")
-                            .replace("200x200bb", "600x900bb")
-                            .ifBlank { null }
-                        val year = obj.optString("releaseDate").take(4).toIntOrNull() ?: 2024
-                        val platform = when (fetched.size % 3) {
-                            0 -> Platform.PRIME
-                            1 -> Platform.NETFLIX
-                            else -> Platform.HOTSTAR
-                        }
-                        existingTitles.add(title.lowercase())
-                        fetched.add(
-                            MediaItem(
-                                id = "live_top_${obj.optString("id")}",
-                                title = title,
-                                year = year,
-                                rating = "8.4",
-                                runtimeOrSeasons = "Trending Movie",
-                                primaryBucket = bucket,
-                                tags = genres.take(3).ifEmpty { listOf("Trending", "Movie") },
-                                platform = platform,
-                                directUri = null,
-                                synopsis = "Top trending movie on Apple Charts India (${genres.joinToString(" • ").ifBlank { "Featured" }}).",
-                                accentColor = if (bucket == GenreBucket.SCIFI_MYSTERY) 0xFF38BDF8.toInt() else if (bucket == GenreBucket.THRILLER) 0xFF8B5CF6.toInt() else 0xFFF97316.toInt(),
-                                secondaryColor = 0xFF0F172A.toInt(),
-                                isMovie = true,
-                                isTrending = true,
-                                posterUrl = poster
-                            )
-                        )
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
+        // Apple's top-movie chart and iTunes searches used to fill this list too, with a platform
+        // picked at random (and a made-up 8.3 rating for the iTunes ones): Play then opened an app
+        // that does not carry the film. Only sources that know where a title streams are used now.
 
         // 2. Daily-Rotating TVMaze Shows (page rotates every day so series update daily)
         val tvmazePageA = dayIdx % 16
@@ -1045,13 +992,11 @@ class CatalogRepository {
                         genres.contains("Mystery") || genres.contains("Thriller") || genres.contains("Crime") -> GenreBucket.THRILLER
                         else -> GenreBucket.ACTION_HERO
                     }
-                    val platform = when (fetched.size % 3) {
-                        0 -> Platform.NETFLIX
-                        1 -> Platform.PRIME
-                        else -> Platform.HOTSTAR
-                    }
+                    // Where it really streams (TVMaze's web channel or network). A show on none of the
+                    // owner's services is left out instead of being given a random one.
+                    val platform = platformFromTvMaze(obj) ?: continue
                     val summary = obj.optString("summary")
-                        .replace(Regex("<[^>]*>"), "")
+                        .let(::plainSummary)
                         .trim()
                         .ifBlank { "Top-rated ${genres.joinToString(" / ")} series." }
                     val premiered = obj.optString("premiered").take(4).toIntOrNull() ?: 2023
@@ -1075,64 +1020,6 @@ class CatalogRepository {
                             accentColor = if (bucket == GenreBucket.SCIFI_MYSTERY) 0xFF38BDF8.toInt() else if (bucket == GenreBucket.THRILLER) 0xFF8B5CF6.toInt() else 0xFFF97316.toInt(),
                             secondaryColor = 0xFF0F172A.toInt(),
                             isMovie = false,
-                            isTrending = true,
-                            posterUrl = poster
-                        )
-                    )
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        // 3. Daily-Rotating Live iTunes Genre Searches across Sci-Fi, Indian, Mystery & Superhero/Action
-        val sciFiTerm = listOf("sci fi", "space", "time travel", "cyberpunk", "multiverse", "alien")[dayIdx % 6]
-        val indianTerm = listOf("hindi", "bollywood", "india", "mumbai", "south indian", "patna")[dayIdx % 6]
-        val thrillerTerm = listOf("mystery", "thriller", "detective", "suspense", "crime", "heist")[dayIdx % 6]
-        val actionTerm = listOf("superhero", "marvel", "batman", "action adventure", "mission", "avengers")[dayIdx % 6]
-        val dailyTerms = listOf(
-            Triple(sciFiTerm, GenreBucket.SCIFI_MYSTERY, "Sci-Fi"),
-            Triple(indianTerm, GenreBucket.INDIAN, "Indian"),
-            Triple(thrillerTerm, GenreBucket.THRILLER, "Thriller"),
-            Triple(actionTerm, GenreBucket.ACTION_HERO, "Action")
-        )
-        for ((term, fixedBucket, tagLabel) in dailyTerms) {
-            try {
-                val enc = URLEncoder.encode(term, "UTF-8")
-                val raw = fetchUrl("https://itunes.apple.com/search?term=$enc&country=US&entity=movie&limit=6") ?: continue
-                val results = JSONObject(raw).optJSONArray("results") ?: continue
-                for (i in 0 until results.length()) {
-                    val obj = results.getJSONObject(i)
-                    val title = obj.optString("trackName")
-                    if (title.isBlank() || existingTitles.contains(title.lowercase())) continue
-                    val year = obj.optString("releaseDate").take(4).toIntOrNull() ?: 2024
-                    val desc = obj.optString("shortDescription").ifBlank {
-                        obj.optString("longDescription").take(140)
-                    }.ifBlank { "Daily $tagLabel pick." }
-                    val poster = obj.optString("artworkUrl100")
-                        .replace("100x100bb", "600x900bb")
-                        .ifBlank { null }
-                    val platform = when (fetched.size % 4) {
-                        0 -> Platform.PRIME
-                        1 -> Platform.NETFLIX
-                        2 -> Platform.HOTSTAR
-                        else -> Platform.SONYLIV
-                    }
-                    existingTitles.add(title.lowercase())
-                    fetched.add(
-                        MediaItem(
-                            id = "live_mv_${obj.optLong("trackId")}",
-                            title = title,
-                            year = year,
-                            rating = "8.3",
-                            runtimeOrSeasons = "Movie",
-                            primaryBucket = fixedBucket,
-                            tags = if (fixedBucket == GenreBucket.INDIAN) listOf("Indian", "Hindi", tagLabel) else listOf(tagLabel, "Daily Pick"),
-                            platform = platform,
-                            directUri = null,
-                            synopsis = desc,
-                            accentColor = 0xFF22D3EE.toInt(),
-                            secondaryColor = 0xFF0F172A.toInt(),
-                            isMovie = true,
                             isTrending = true,
                             posterUrl = poster
                         )
@@ -2613,7 +2500,7 @@ class CatalogRepository {
                     val genres = if (genresArr != null) (0 until genresArr.length()).map { genresArr.getString(it) } else listOf("Series")
                     val rating = obj.optJSONObject("rating")?.optDouble("average", 8.0) ?: 8.0
                     val premiered = obj.optString("premiered").take(4).toIntOrNull() ?: 2023
-                    val summary = obj.optString("summary").replace(Regex("<[^>]*>"), "").trim()
+                    val summary = obj.optString("summary").let(::plainSummary).trim()
                         .ifBlank { "Live match found by Gemini via TVMaze." }
                     val imgObj = obj.optJSONObject("image")
                     val poster = imgObj?.optString("medium")?.ifBlank { imgObj.optString("original") }?.ifBlank { null }
@@ -2907,3 +2794,30 @@ class CatalogRepository {
         }
     }
 }
+
+/** The owner's service a TVMaze show streams on, from its web channel or network; null if none. */
+internal fun platformFromTvMaze(show: JSONObject): Platform? {
+    val names = listOfNotNull(
+        show.optJSONObject("webChannel")?.optString("name"),
+        show.optJSONObject("network")?.optString("name")
+    ).map { it.lowercase() }
+    for (n in names) {
+        when {
+            "netflix" in n -> return Platform.NETFLIX
+            "prime" in n || "amazon" in n -> return Platform.PRIME
+            "hotstar" in n || "disney" in n || "jiocinema" in n -> return Platform.HOTSTAR
+            "sonyliv" in n || "sony liv" in n -> return Platform.SONYLIV
+        }
+    }
+    return null
+}
+
+/**
+ * Story text from HTML (TVMaze): tags become spaces, so paragraphs don't run together ("carried
+ * out.A fast-tracked…"), and a missing space after a sentence's full stop is put back.
+ */
+internal fun plainSummary(html: String): String =
+    fixSentenceSpacing(html.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim())
+
+/** "out.A fast" -> "out. A fast"; abbreviations like "U.S.A" (capital before the dot) are left alone. */
+internal fun fixSentenceSpacing(text: String): String = text.replace(Regex("([a-z][.!?])([A-Z])"), "$1 $2")

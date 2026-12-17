@@ -184,6 +184,29 @@ object LiquidTheme {
     }
 
     /**
+     * The one panel every popup sheet uses (Status, Clock & Sleep, app actions…): a nearly opaque,
+     * even fill with no white sheen, so the white title on top stays readable (the focused glass
+     * it used before was light at the top: about 2.7:1 under the title). One colour for all
+     * sheets, with the theme's focus colour as the rim.
+     */
+    fun sheetDrawable(context: Context): Drawable {
+        val r = dpF(context, 24f)
+        val (top, bottom) = if (isJetBlack) {
+            when (preset) {
+                ThemePreset.MIDNIGHT_OCEAN -> 0xF20A1628.toInt() to 0xF5050C18.toInt()
+                ThemePreset.WARM_CINEMA -> 0xF21C120C.toInt() to 0xF5100A06.toInt()
+                else -> 0xF2141A24.toInt() to 0xF50A0E15.toInt()
+            }
+        } else {
+            0xFAFFFFFF.toInt() to 0xFAF1F5F9.toInt()
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(top, bottom)).apply {
+            cornerRadius = r
+            setStroke(dp(context, 2f), FOCUS_PRIMARY)
+        }
+    }
+
+    /**
      * Two-layer glowing border for media posters and app tiles (unfocused thin glass rim vs
      * high-contrast outer accent ring + crisp icy inner rim when focused on TV).
      */
@@ -378,6 +401,9 @@ object LiquidTheme {
             val isBold = view.typeface?.isBold == true
             val sp = view.textSize / (ctx.resources.configuration.fontScale * ctx.resources.displayMetrics.density).coerceAtLeast(1f)
             when {
+                // Buttons, tabs and menu rows (anything the remote lands on) in sans: thin serif
+                // strokes at button size are hard to read from the sofa. Titles stay serif.
+                view.isFocusable && sp < 18f -> view.typeface = labelFont(bold = isBold)
                 sp >= 18f -> {
                     view.typeface = fontLargeBold(ctx)
                     view.letterSpacing = -0.02f
