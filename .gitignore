@@ -20,3 +20,6 @@ tools/tvpicture/data/backups/
 # macOS
 .DS_Store
 .superpowers/
+
+# Local Claude Code MCP config (has this Mac's paths)
+.mcp.json
