@@ -1,1 +1,57 @@
-# Liquid-TV
+# LiquidTV
+
+A home-screen launcher for Android TV / Google TV (Android 8+, built and tested on a 1 GB RAM Android 14 TV).
+
+- **For You / Trending / Apps / Live TV** home, with Play that opens the show inside Netflix, Prime Video, JioHotstar or SonyLIV
+- **Jarvis & Friday**: two background helpers that keep the TV fast (memory clean-ups, Wi-Fi reconnect, internet health)
+- **Ad blocking** through the TV's Private DNS (HaGeZi lists via ControlD's free resolvers)
+- **Picture & sound modes** popup on the remote's ☰ button, automatic picture mode per app
+- **Gemini assistant** (bring your own API key), clock, sleep timer, screensaver
+
+## Install
+
+1. Download `LiquidTV-<version>.apk` from [Releases](../../releases/latest).
+2. Copy it to the TV (USB stick, a file-sharing app such as LocalSend / Send Files to TV, or `adb install`).
+3. Allow installing from unknown sources for the app you open it with, then install it.
+4. Press **HOME** on the remote and choose **LiquidTV** as the home app (always).
+5. When LiquidTV asks, allow location (weather), microphone (voice) and notifications.
+
+That gives the launcher, content rows, Play, apps and the assistant.
+
+## Full setup (same as the developer's TV)
+
+Ad blocking, the remote's ☰ picture popup, Jarvis & Friday's fixes and "what's playing" need a few
+permissions that Android TV only lets a computer grant, once, over ADB.
+
+On the TV: **Settings → Device Preferences → About → Build** (press OK 7 times) to turn on Developer options,
+then **Developer options → USB debugging / Wireless debugging → On**. On a computer with
+[platform-tools](https://developer.android.com/tools/releases/platform-tools):
+
+```bash
+adb connect <TV-IP>:<port>          # or: adb pair <TV-IP>:<pair-port> for wireless debugging
+adb shell pm grant com.liquidtv.launcher android.permission.WRITE_SECURE_SETTINGS
+adb shell appops set com.liquidtv.launcher SYSTEM_ALERT_WINDOW allow
+adb shell appops set com.liquidtv.launcher WRITE_SETTINGS allow
+adb shell settings put secure enabled_accessibility_services com.liquidtv.launcher/com.liquidtv.launcher.RemoteButtonService
+adb shell settings put secure accessibility_enabled 1
+adb shell cmd notification allow_listener com.liquidtv.launcher/com.liquidtv.launcher.MediaWatchService
+```
+
+Then restart LiquidTV (press HOME). With `WRITE_SECURE_SETTINGS` it keeps the remote helper and the
+"what's playing" listener switched on by itself after updates and reboots.
+
+**Ad blocking:** open **Status → Ad blocking** in LiquidTV and pick *HaGeZi Pro++* (recommended) or *Ultimate*.
+
+**Gemini assistant:** open Gemini on the top bar and add your own key with the 🔑 Key button
+(free key from [Google AI Studio](https://aistudio.google.com/apikey)). No key ships with the app.
+
+## Notes
+
+- Picture/sound modes and the Inputs panel use TV-maker settings; on other TV brands some of these may do nothing.
+- Signed with a development (debug) certificate. Updating keeps your settings; a reinstall resets them.
+- `tools/tvpicture` is an optional computer-side tool to read and tune the picture over ADB (see its README).
+
+## Build
+
+JDK 17, the Android SDK and Gradle 8.9: `gradle assembleRelease`, output in
+`app/build/outputs/apk/release/`.
