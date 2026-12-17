@@ -369,8 +369,6 @@ class MainActivity : android.app.Activity() {
         liveInstance = java.lang.ref.WeakReference(this)
 
         prefs = PrefsManager(this)
-        // The owner's own TV Browser goes into the pinned row once, when it is installed.
-        if (runCatching { packageManager.getPackageInfo("com.tvbrowser", 0) }.isSuccess) prefs.pinOnce("com.tvbrowser")
         TasteProfile.init(this)
         if (!prefs.isGoogleWallpaperSeeded()) {
             prefs.markGoogleWallpaperSeeded()
