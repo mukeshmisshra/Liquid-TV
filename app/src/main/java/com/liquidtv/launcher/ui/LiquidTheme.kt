@@ -116,70 +116,39 @@ object LiquidTheme {
         }
     ): Drawable {
         val r = dpF(context, cornerDp)
-        val baseColor: Int
-        val baseBottom: Int
+        // Flat and opaque: one gradient with a rim, nothing see-through. The old clear "liquid
+        // glass" was three stacked layers (see-through fill, white sheen, inner rim) over the
+        // backdrop on every pill and panel, which this TV's small GPU paid for on every frame.
+        // fillAlpha still orders panels: a denser panel is a little lighter than a plain one.
+        val lift = ((fillAlpha - 0xA8) / 6).coerceIn(-6, 10)
+        val top: Int
+        val bottom: Int
         val strokeColor: Int
-        val specTop: Int
-
         if (isJetBlack) {
-            // Clear "liquid glass": the backdrop shows through. A thin dark tint keeps text
-            // readable, a white sheen and a bright rim give the glass its edge (the old fill was
-            // at least 58% opaque, which looked like smoked plastic). Callers' fillAlpha still
-            // orders panels (a denser panel stays a little denser) but on a much clearer scale.
-            val tint = (fillAlpha * 0.30f).toInt().coerceIn(0x16, 0x50)
-            val (tr, tg, tb) = when (preset) {
-                ThemePreset.MIDNIGHT_OCEAN -> Triple(6, 18, 36)
-                ThemePreset.WARM_CINEMA -> Triple(22, 10, 8)
-                else -> Triple(8, 10, 16)
+            if (focused) {
+                val ar = Color.red(accentColor)
+                val ag = Color.green(accentColor)
+                val ab = Color.blue(accentColor)
+                top = Color.rgb(ar * 3 / 10, ag * 3 / 10, ab * 3 / 10)
+                bottom = Color.rgb(ar / 5, ag / 5, ab / 5)
+            } else {
+                val (tr, tg, tb) = when (preset) {
+                    ThemePreset.MIDNIGHT_OCEAN -> Triple(14, 28, 50)
+                    ThemePreset.WARM_CINEMA -> Triple(34, 18, 14)
+                    else -> Triple(22, 26, 34)
+                }
+                top = Color.rgb(tr + lift, tg + lift, tb + lift)
+                bottom = Color.rgb((tr - 6 + lift).coerceAtLeast(0), (tg - 7 + lift).coerceAtLeast(0), (tb - 8 + lift).coerceAtLeast(0))
             }
-            val ar = Color.red(accentColor)
-            val ag = Color.green(accentColor)
-            val ab = Color.blue(accentColor)
-            baseColor = if (focused) Color.argb(0x8C, ar / 2, ag / 2, ab / 2) else Color.argb(tint + 0x0C, tr, tg, tb)
-            baseBottom = if (focused) Color.argb(0x70, ar / 3, ag / 3, ab / 3) else Color.argb(tint, tr, tg, tb)
-            strokeColor = if (focused) accentColor else 0x70FFFFFF
-            specTop = if (focused) 0x8CFFFFFF.toInt() else 0x33FFFFFF
+            strokeColor = if (focused) accentColor else Color.rgb(70, 76, 88)
         } else {
-            val alphaTop = if (focused) 0xF2 else (fillAlpha * 0.55f).toInt().coerceIn(0x50, 0x9C)
-            val alphaBot = if (focused) 0xE6 else (alphaTop - 0x18).coerceAtLeast(0x3C)
-            baseColor = if (focused) Color.argb(alphaTop, 224, 242, 254) else Color.argb(alphaTop, 255, 255, 255)
-            baseBottom = if (focused) Color.argb(alphaBot, 165, 216, 255) else Color.argb(alphaBot, 240, 246, 252)
-            strokeColor = if (focused) accentColor else 0x99FFFFFF.toInt()
-            specTop = if (focused) 0xFAFFFFFF.toInt() else 0xB3FFFFFF.toInt()
+            top = if (focused) Color.rgb(224, 242, 254) else Color.rgb(255, 255, 255)
+            bottom = if (focused) Color.rgb(165, 216, 255) else Color.rgb(240, 246, 252)
+            strokeColor = if (focused) accentColor else Color.rgb(203, 213, 225)
         }
-
-        val body = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(baseColor, baseBottom)
-        ).apply {
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(top, bottom)).apply {
             cornerRadius = r
             setStroke(dp(context, if (focused) 3.6f else 1.2f), strokeColor)
-        }
-
-        // Light caught on the upper part of the glass, fading out by the middle.
-        val specular = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(specTop, 0x00FFFFFF)
-        ).apply {
-            cornerRadius = r
-        }
-
-        val innerRim = GradientDrawable().apply {
-            setColor(Color.TRANSPARENT)
-            cornerRadius = (r - dpF(context, 2.2f)).coerceAtLeast(4f)
-            setStroke(
-                dp(context, if (focused) 1.3f else 0.8f),
-                if (focused) (if (isJetBlack) 0xD8FFFFFF.toInt() else 0xFFFFFFFF.toInt())
-                else 0x1FFFFFFF
-            )
-        }
-        return LayerDrawable(arrayOf(body, specular, innerRim)).apply {
-            val inset = dp(context, 1.5f)
-            // The sheen covers the top ~45%: an inset from the bottom proportional to height is
-            // not possible here, so a fixed one keeps it on the top half of pills and cards.
-            setLayerInset(1, inset, inset, inset, if (focused) dp(context, 10f) else dp(context, 14f))
-            val rimInset = dp(context, 2.6f)
-            setLayerInset(2, rimInset, rimInset, rimInset, rimInset)
         }
     }
 

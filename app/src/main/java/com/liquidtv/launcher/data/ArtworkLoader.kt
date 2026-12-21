@@ -23,6 +23,11 @@ class ArtworkLoader(context: Context) {
         memoryCache.trimToSize(1024 * 1024)
     }
 
+    /** Memory is getting low while the launcher is in front: halve the poster cache. */
+    fun trimToHalf() {
+        memoryCache.trimToSize(memoryCache.size() / 2)
+    }
+
     suspend fun loadArtwork(item: MediaItem, widthPx: Int = 360, heightPx: Int = 220): Bitmap? =
         withContext(Dispatchers.IO) {
             // Version key includes year/season/posterUrl so updating a show to a newer season or sequel replaces stale posters.
@@ -248,6 +253,22 @@ class ArtworkLoader(context: Context) {
         }
     }
 
+    /**
+     * inSampleSize only halves, so a 1920x1080 backdrop asked for at 640x360 came out 960x540
+     * (2.25x the pixels). Scales such an image down to just cover [reqW]x[reqH] (the views crop to
+     * fill); images already close to that size are kept as they are.
+     */
+    private fun fitToCover(bmp: Bitmap, reqW: Int, reqH: Int): Bitmap {
+        if (reqW <= 0 || reqH <= 0 || bmp.width <= 0 || bmp.height <= 0) return bmp
+        val scale = maxOf(reqW.toFloat() / bmp.width, reqH.toFloat() / bmp.height)
+        if (scale >= 0.8f) return bmp
+        val w = (bmp.width * scale).toInt().coerceAtLeast(1)
+        val h = (bmp.height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
+        if (scaled !== bmp) bmp.recycle()
+        return scaled
+    }
+
     private fun decodeSampledFile(path: String, reqW: Int, reqH: Int): Bitmap? {
         return try {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -260,7 +281,7 @@ class ArtworkLoader(context: Context) {
                 inSampleSize = inSample
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
-            BitmapFactory.decodeFile(path, finalOpts)
+            BitmapFactory.decodeFile(path, finalOpts)?.let { fitToCover(it, reqW, reqH) }
         } catch (_: Exception) {
             null
         }
@@ -278,7 +299,7 @@ class ArtworkLoader(context: Context) {
                 inSampleSize = inSample
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, finalOpts)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, finalOpts)?.let { fitToCover(it, reqW, reqH) }
         } catch (_: Exception) {
             null
         }

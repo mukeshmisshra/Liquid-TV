@@ -11,6 +11,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.liquidtv.launcher.data.LiveChannel
 import com.liquidtv.launcher.data.LiveTvRepository
@@ -21,25 +23,25 @@ import kotlinx.coroutines.launch
 class LiveChannelAdapter(
     private val scope: CoroutineScope,
     private val onPlay: (LiveChannel, View) -> Unit
-) : RecyclerView.Adapter<LiveChannelAdapter.Holder>() {
+) : ListAdapter<LiveChannel?, LiveChannelAdapter.Holder>(CHANNEL_DIFF) {
 
+    /** The last list asked for (the shown one can lag behind while DiffUtil runs in the background). */
     private var channels: List<LiveChannel> = emptyList()
-    private var skeleton = 0
 
-    fun submit(list: List<LiveChannel>) {
+    /**
+     * New channel list. DiffUtil (off the main thread) re-binds only the cards that changed;
+     * [onShown] runs once the new list is on screen (e.g. to scroll back to the start).
+     */
+    fun submit(list: List<LiveChannel>, onShown: (() -> Unit)? = null) {
         channels = list
-        skeleton = 0
-        notifyDataSetChanged()
+        submitList(list, onShown?.let { Runnable { it() } })
     }
 
-    /** Empty glass cards while the list loads, so the page never looks stuck. */
+    /** Empty cards (null items) while the list loads, so the page never looks stuck. */
     fun showSkeleton(count: Int) {
         if (channels.isNotEmpty()) return
-        skeleton = count
-        notifyDataSetChanged()
+        submitList(List(count) { null })
     }
-
-    override fun getItemCount(): Int = if (channels.isEmpty()) skeleton else channels.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val ctx = parent.context
@@ -115,13 +117,13 @@ class LiveChannelAdapter(
      * remote's focus stays on the channel (a full refresh rebuilt every card and reloaded every logo).
      */
     fun refreshBadges() {
-        if (channels.isNotEmpty()) notifyItemRangeChanged(0, channels.size, PAYLOAD_BADGE)
+        if (itemCount > 0) notifyItemRangeChanged(0, itemCount, PAYLOAD_BADGE)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
-        if (position >= channels.size) return bindSkeleton(holder)
+        val ch = getItem(position) ?: return bindSkeleton(holder)
         if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_BADGE }) {
-            bindBadge(holder, channels[position])
+            bindBadge(holder, ch)
         } else {
             onBindViewHolder(holder, position)
         }
@@ -152,10 +154,9 @@ class LiveChannelAdapter(
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
-        if (position >= channels.size) return bindSkeleton(holder)
+        val ch = getItem(position) ?: return bindSkeleton(holder)
         holder.root.alpha = 1f
         holder.card.isFocusable = true
-        val ch = channels[position]
         val ctx = holder.card.context
         holder.label.text = ch.name
         holder.card.contentDescription = ch.name
@@ -197,6 +198,13 @@ class LiveChannelAdapter(
         applyFocus(holder.card.hasFocus())
         holder.card.setOnFocusChangeListener { _, focused -> applyFocus(focused) }
         holder.card.setOnClickListener { onPlay(ch, holder.card) }
+    }
+
+    override fun onViewRecycled(holder: Holder) {
+        // A card in the pool keeps no logo bitmap; the tag check stops a late load from landing.
+        holder.logo.tag = null
+        holder.logo.setImageDrawable(null)
+        super.onViewRecycled(holder)
     }
 
     class Holder(
@@ -249,6 +257,12 @@ class LiveChannelAdapter(
             0xFFBE123C.toInt(), 0xFF1D4ED8.toInt(), 0xFF4D7C0F.toInt(), 0xFF9D174D.toInt()
         )
         private const val PAYLOAD_BADGE = "badge"
+
+        private val CHANNEL_DIFF = object : DiffUtil.ItemCallback<LiveChannel?>() {
+            // Null items are loading placeholders: AsyncListDiffer pairs them up by itself.
+            override fun areItemsTheSame(oldItem: LiveChannel, newItem: LiveChannel) = oldItem.streamUrl == newItem.streamUrl
+            override fun areContentsTheSame(oldItem: LiveChannel, newItem: LiveChannel) = oldItem == newItem
+        }
         const val CARD_W_DP = 166f
         const val CARD_H_DP = 84f
     }

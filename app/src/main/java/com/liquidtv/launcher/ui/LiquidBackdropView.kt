@@ -69,6 +69,24 @@ class LiquidBackdropView(context: Context) : View(context) {
         c.drawRect(0f, 0f, bw.toFloat(), bh.toFloat(), p)
     }
 
+    /**
+     * Darker behind the top bar and the lower rows, lighter in the middle so the wallpaper still
+     * shows (dark themes only). Baked into the backdrop once, instead of a full-screen see-through
+     * view the GPU had to paint over the whole screen on every frame.
+     */
+    private fun drawReadabilityScrim(c: Canvas, bw: Int, bh: Int) {
+        if (!LiquidTheme.isJetBlack) return
+        val p = Paint().apply {
+            shader = LinearGradient(
+                0f, 0f, 0f, bh.toFloat(),
+                intArrayOf(0xB3000000.toInt(), 0x59000000, 0x73000000, 0xB3000000.toInt()),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        c.drawRect(0f, 0f, bw.toFloat(), bh.toFloat(), p)
+    }
+
     private fun ensureBakedWallpaper(wp: Bitmap, w: Int, h: Int): Bitmap {
         bakedWallpaper?.takeIf { !it.isRecycled }?.let { return it }
         val bw = 640
@@ -98,6 +116,7 @@ class LiquidBackdropView(context: Context) : View(context) {
         }
         c.drawRect(0f, 0f, bw.toFloat(), bh.toFloat(), scrim)
         drawAccentTint(c, bw, bh)
+        drawReadabilityScrim(c, bw, bh)
         bakedWallpaper = out
         return out
     }
@@ -189,6 +208,7 @@ class LiquidBackdropView(context: Context) : View(context) {
             }
         }
         drawAccentTint(c, bw, bh)
+        drawReadabilityScrim(c, bw, bh)
         cachedBitmap = bmp
     }
 

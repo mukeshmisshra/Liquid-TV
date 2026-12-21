@@ -194,10 +194,13 @@ class MainActivity : android.app.Activity() {
     }
     private var lastTopPickId: String? = null
     private var picksJob: kotlinx.coroutines.Job? = null
-    private lateinit var scifiAdapter: MediaCardAdapter
-    private lateinit var indianAdapter: MediaCardAdapter
-    private lateinit var thrillerAdapter: MediaCardAdapter
-    private lateinit var actionAdapter: MediaCardAdapter
+    /** One pool of poster cards for every poster row: rows hand cards to each other instead of each keeping its own. */
+    private val posterPool = RecyclerView.RecycledViewPool().apply {
+        setMaxRecycledViews(MediaCardAdapter.VIEW_TYPE_POSTER, 16)
+    }
+    /** The pages besides For You are built the first time their tab opens. */
+    private lateinit var pageHost: FrameLayout
+    private var lastResumeChecksMs = 0L
 
     // Trending Adapters & Filter
     private lateinit var trendingMoviesAdapter: MediaCardAdapter
@@ -316,6 +319,7 @@ class MainActivity : android.app.Activity() {
                     }
                 }
             }
+            checkMemoryPressure()
             val msToNextMin = 60_000L - (System.currentTimeMillis() % 60_000L)
             clockHandler.postDelayed(this, msToNextMin.coerceAtLeast(1000L))
         }
@@ -396,41 +400,51 @@ class MainActivity : android.app.Activity() {
         updateHero(personalHero())
         updateTrendingSpotlight(catalog.getTrendingSpotlight())
 
-        scope.launch {
-            catalog.prewarmNetworkAndLocation(this@MainActivity)
-        }
         TvGuardianAgent.register(this, catalog, artworkLoader, appRepo, prefs) { allApps }
         try {
             (getSystemService(android.content.Context.LAUNCHER_APPS_SERVICE) as android.content.pm.LauncherApps).registerCallback(launcherAppsCallback)
         } catch (_: Exception) {
         }
         WifiAutoReconnectManager.start(this)
+        // The start-up fetches run one after another, not side by side: on a 1 GB TV parallel
+        // downloads competed for memory and the link while the first screen was being drawn.
+        // A step that fails doesn't stop the ones after it.
         scope.launch {
-            val platformUpdated = catalog.refreshPlatformTrending(this@MainActivity)
-            val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.ownItems)
-            if (platformUpdated || latestChanged > 0) {
+            startupStep(Unit) { catalog.prewarmNetworkAndLocation(this@MainActivity) }
+            // Platform charts first and shown at once, as before; the longer research comes after.
+            if (startupStep(false) { catalog.refreshPlatformTrending(this@MainActivity) }) {
                 DailyPicks.invalidateCache()
                 refreshPersonalizedData()
                 updateHero(personalHero())
                 updateTrendingSpotlight(catalog.getTrendingSpotlight())
             }
-        }
-        scope.launch {
-            catalog.researchLiveTrendingShowsAndMovies(this@MainActivity)
-            val catalogUpdated = catalog.refreshLiveCatalog(this@MainActivity)
-            val latestChanged = com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.ownItems)
+            startupStep(Unit) { catalog.researchLiveTrendingShowsAndMovies(this@MainActivity) }
+            val catalogUpdated = startupStep(false) { catalog.refreshLiveCatalog(this@MainActivity) }
+            val latestChanged = startupStep(0) {
+                com.liquidtv.launcher.data.LatestRelease.refresh(this@MainActivity, catalog.ownItems)
+            }
             if (catalogUpdated || latestChanged > 0) {
                 DailyPicks.invalidateCache()
                 refreshPersonalizedData()
                 updateTrendingSpotlight(catalog.getTrendingSpotlight())
             }
             updateHero(personalHero())
-            catalog.prewarmTrailerIds()
+            startupStep(Unit) { catalog.prewarmTrailerIds() }
         }
 
         if (isVoiceTriggerIntent(intent)) {
             rootFrame.post { openGemini() }
         }
+    }
+
+    /** One start-up fetch: its result, or [fallback] if it failed (cancellation still stops the chain). */
+    private suspend fun <T> startupStep(fallback: T, block: suspend () -> T): T = try {
+        block()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        android.util.Log.w("LiquidTV", "Start-up step failed: ${e.message}")
+        fallback
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -489,11 +503,17 @@ class MainActivity : android.app.Activity() {
             }
             clockHandler.postDelayed(wallpaperRotateTick, wallpaperRotateDelayMs())
         }
-        scope.launch(Dispatchers.IO) {
-            WifiAutoReconnectManager.enforceAutoJoinSettings(this@MainActivity)
-            AdBlockController.ensureActiveIfPreferred(this@MainActivity, prefs)
-            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                refreshAdBlockStatus()
+        // Wi-Fi auto-join and ad-block settings: re-applied at most every few minutes, not on
+        // every return to Home (each pass reads and writes system settings).
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (lastResumeChecksMs == 0L || nowMs - lastResumeChecksMs >= RESUME_CHECKS_INTERVAL_MS) {
+            lastResumeChecksMs = nowMs
+            scope.launch(Dispatchers.IO) {
+                WifiAutoReconnectManager.enforceAutoJoinSettings(this@MainActivity)
+                AdBlockController.ensureActiveIfPreferred(this@MainActivity, prefs)
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    refreshAdBlockStatus()
+                }
             }
         }
         updateCinemaPill()
@@ -541,12 +561,31 @@ class MainActivity : android.app.Activity() {
         super.onStop()
     }
 
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_MODERATE) {
-            artworkLoader.trimForBackground()
-            LiveTvRepository.trimMemory()
+        when {
+            level >= TRIM_MEMORY_MODERATE -> {
+                artworkLoader.trimForBackground()
+                LiveTvRepository.trimMemory()
+            }
+            // In front but the TV is short of memory (Android 13 and older still send these).
+            level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_RUNNING_CRITICAL -> trimForLowMemory()
         }
+    }
+
+    /**
+     * Halves the poster cache when the TV runs low on memory while the launcher is in front.
+     * Android 14 (this TV) no longer sends the RUNNING_LOW signal, so the minute clock also
+     * checks the free memory itself (checkMemoryPressure).
+     */
+    private fun trimForLowMemory() {
+        artworkLoader.trimToHalf()
+        posterPool.clear()
+    }
+
+    private fun checkMemoryPressure() {
+        if (::appRepo.isInitialized && appRepo.isMemoryLow()) trimForLowMemory()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -574,7 +613,7 @@ class MainActivity : android.app.Activity() {
         if (::slidingTabPill.isInitialized) slidingTabPill.animate().cancel()
         if (::slidingTrendingPill.isInitialized) slidingTrendingPill.animate().cancel()
         if (::slidingCatPill.isInitialized) slidingCatPill.animate().cancel()
-        geminiOverlay.release()
+        if (::geminiOverlay.isInitialized) geminiOverlay.release()
         scope.cancel()
         super.onDestroy()
     }
@@ -587,17 +626,9 @@ class MainActivity : android.app.Activity() {
         backdropView = LiquidBackdropView(this)
         rootFrame.addView(backdropView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // Readability scrim over busy wallpapers: darker behind the top bar and the lower rows,
-        // lighter in the middle so the wallpaper still shows. Dark themes only.
-        if (LiquidTheme.isJetBlack) {
-            val scrim = View(this).apply {
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(0xB3000000.toInt(), 0x59000000, 0x73000000, 0xB3000000.toInt())
-                )
-            }
-            rootFrame.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        }
+        // The readability scrim (darker behind the top bar and the lower rows) is now baked into
+        // the backdrop bitmap itself: as a separate full-screen see-through view it made the GPU
+        // paint every pixel of the screen one more time on every frame.
 
         mainCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -613,15 +644,11 @@ class MainActivity : android.app.Activity() {
             clipChildren = true
             clipToPadding = true
         }
+        this.pageHost = pageHost
+        // Only For You is built now; Trending, Apps and Live TV are built when their tab first
+        // opens (ensurePage), so a 1 GB TV doesn't hold hundreds of views it may never show.
         forYouPage = buildForYouPage()
-        trendingPage = buildTrendingPage()
-        appsPage = buildAppsPage()
-        livePage = buildLiveTvPage()
-
         pageHost.addView(forYouPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        pageHost.addView(trendingPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        pageHost.addView(appsPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        pageHost.addView(livePage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // A soft shade under the top bar: rows scrolling up fade out under it instead of being cut
         // off in a hard line (a cut-off hero read as a broken layout). Cheaper than a fading edge.
         val underBarShade = View(this).apply {
@@ -638,7 +665,49 @@ class MainActivity : android.app.Activity() {
         mainCol.addView(pageHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         rootFrame.addView(mainCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        // Gemini Assistant Overlay
+        // Gemini's overlay is built the first time it opens: see gemini().
+
+        // App & Media Long-Press / Theme Chooser Overlay (blocks background D-pad focus leaks)
+        appActionOverlay = FrameLayout(this).apply {
+            setBackgroundColor(if (LiquidTheme.isJetBlack) 0xDA000000.toInt() else 0x9CE2E8F0.toInt())
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { hideActionOverlay() }
+        }
+        rootFrame.addView(appActionOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // Genie Warp Overlay on top of everything
+        genieOverlay = GenieOverlayView(this)
+        rootFrame.addView(genieOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // Pure-OLED StandBy Ambient Clock / Sleep Blackout Overlay
+        standbyOverlay = buildStandbyOverlay()
+        rootFrame.addView(standbyOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        LiquidTheme.applyNewYorkTree(rootFrame)
+        // The hero's meta line and synopsis in sans: easier to read small, from across the room.
+        useLabelFonts(heroStage)
+        val initialTab = Tab.values().getOrElse(savedInstanceState?.getInt("active_tab", 0) ?: 0) { Tab.FOR_YOU }
+        selectTab(initialTab, animated = false)
+        // Start on the active tab (For You on a fresh start), not on Wi-Fi, the first button in
+        // the top bar: a stray OK would open Wi-Fi settings.
+        rootFrame.post { tabButtons[activeTab]?.requestFocus() }
+        // Live TV channel list loads in the background (from disk, refreshed daily), so
+        // "Aaj Tak lagao" works by voice before the Live TV tab has been opened.
+        rootFrame.postDelayed({
+            if (LiveTvRepository.channels.isEmpty()) loadLiveChannels(forceRefresh = false)
+            else if (::liveAdapter.isInitialized && liveAdapter.itemCount == 0) selectLiveFilter(activeLiveFilter, animated = false)
+        }, LIVE_PRELOAD_DELAY_MS)
+    }
+
+    /**
+     * Gemini's overlay, built on first use: it is a large view tree (and loads the chat history),
+     * and many evenings it is never opened. It goes under the menus and the app-launch animation,
+     * where it was when it was built with the rest of the screen.
+     */
+    private fun gemini(): GeminiOverlay {
+        if (::geminiOverlay.isInitialized) return geminiOverlay
         geminiOverlay = GeminiOverlay(
             context = this,
             catalog = catalog,
@@ -783,44 +852,16 @@ class MainActivity : android.app.Activity() {
                 (overlayReturnFocus ?: tabButtons[activeTab])?.requestFocus()
             }
         )
-        rootFrame.addView(geminiOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-        // App & Media Long-Press / Theme Chooser Overlay (blocks background D-pad focus leaks)
-        appActionOverlay = FrameLayout(this).apply {
-            setBackgroundColor(if (LiquidTheme.isJetBlack) 0xDA000000.toInt() else 0x9CE2E8F0.toInt())
-            visibility = View.GONE
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { hideActionOverlay() }
-        }
-        rootFrame.addView(appActionOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-        // Genie Warp Overlay on top of everything
-        genieOverlay = GenieOverlayView(this)
-        rootFrame.addView(genieOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-        // Pure-OLED StandBy Ambient Clock / Sleep Blackout Overlay
-        standbyOverlay = buildStandbyOverlay()
-        rootFrame.addView(standbyOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-        LiquidTheme.applyNewYorkTree(rootFrame)
-        // The hero's meta line and synopsis in sans: easier to read small, from across the room.
-        listOf(heroStage, trendingStage).forEach { st ->
-            st.meta.typeface = LiquidTheme.labelFont(bold = true)
-            st.synopsis.typeface = LiquidTheme.labelFont()
-        }
-        val initialTab = Tab.values().getOrElse(savedInstanceState?.getInt("active_tab", 0) ?: 0) { Tab.FOR_YOU }
-        selectTab(initialTab, animated = false)
-        // Start on the active tab (For You on a fresh start), not on Wi-Fi, the first button in
-        // the top bar: a stray OK would open Wi-Fi settings.
-        rootFrame.post { tabButtons[activeTab]?.requestFocus() }
-        // Live TV channel list loads in the background (from disk, refreshed daily), so
-        // "Aaj Tak lagao" works by voice before the Live TV tab has been opened.
-        rootFrame.postDelayed({
-            if (LiveTvRepository.channels.isEmpty()) loadLiveChannels(forceRefresh = false)
-            else if (::liveAdapter.isInitialized && liveAdapter.itemCount == 0) selectLiveFilter(activeLiveFilter, animated = false)
-        }, LIVE_PRELOAD_DELAY_MS)
+        LiquidTheme.applyNewYorkTree(geminiOverlay)
+        rootFrame.addView(
+            geminiOverlay,
+            rootFrame.indexOfChild(appActionOverlay).takeIf { it >= 0 } ?: rootFrame.childCount,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        return geminiOverlay
     }
+
+    private fun isGeminiShowing(): Boolean = ::geminiOverlay.isInitialized && geminiOverlay.visibility == View.VISIBLE
 
     private fun buildTopBar(): FrameLayout {
         // Three clusters in a FrameLayout: the tabs stay centred on screen whatever the side
@@ -1076,7 +1117,6 @@ class MainActivity : android.app.Activity() {
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             background = LiquidTheme.glassDrawable(this@MainActivity, 10f, false, fillAlpha = 0xF0)
             setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 4f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 4f))
-            elevation = LiquidTheme.dpF(context, 8f)
             LiquidTheme.legible(this)
             rootFrame.addView(this, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             iconTip = this
@@ -1221,12 +1261,59 @@ class MainActivity : android.app.Activity() {
         Tab.LIVE -> livePage
     }
 
+    /** The pages built so far (For You always; the others once their tab has opened). */
+    private fun builtPages(): List<View> = buildList {
+        add(forYouPage)
+        if (::trendingPage.isInitialized) add(trendingPage)
+        if (::appsPage.isInitialized) add(appsPage)
+        if (::livePage.isInitialized) add(livePage)
+    }
+
+    /** Builds a tab's page the first time it is needed, filled with the data already loaded. */
+    private fun ensurePage(tab: Tab): View {
+        when (tab) {
+            Tab.FOR_YOU -> Unit
+            Tab.TRENDING -> if (!::trendingPage.isInitialized) {
+                trendingPage = buildTrendingPage()
+                attachLazyPage(trendingPage)
+                useLabelFonts(trendingStage)
+                // Not updateTrendingSpotlight(): opening the tab must not swap the wallpaper.
+                updateSpotlightStage(trendingStage, catalog.getTrendingSpotlight(), updateGlobalBackdrop = false)
+                fillTrendingRows()
+                selectTrendingFilter(activeTrendingFilter, animated = false)
+            }
+            Tab.APPS -> if (!::appsPage.isInitialized) {
+                appsPage = buildAppsPage()
+                attachLazyPage(appsPage)
+            }
+            Tab.LIVE -> if (!::livePage.isInitialized) {
+                livePage = buildLiveTvPage()
+                attachLazyPage(livePage)
+                if (LiveTvRepository.channels.isNotEmpty()) selectLiveFilter(activeLiveFilter, animated = false)
+            }
+        }
+        return pageFor(tab)
+    }
+
+    /** Adds a page built later under the shade below the top bar, styled like the rest. */
+    private fun attachLazyPage(page: View) {
+        page.visibility = View.GONE
+        LiquidTheme.applyNewYorkTree(page)
+        pageHost.addView(page, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    /** The hero's meta line and synopsis in sans: easier to read small, from across the room. */
+    private fun useLabelFonts(st: SpotlightStage) {
+        st.meta.typeface = LiquidTheme.labelFont(bold = true)
+        st.synopsis.typeface = LiquidTheme.labelFont()
+    }
+
     private fun selectTab(tab: Tab, animated: Boolean) {
         val prev = activeTab
         activeTab = tab
-        val incoming = pageFor(tab)
-        val outgoing = pageFor(prev)
-        val pages = listOf(forYouPage, trendingPage, appsPage, livePage)
+        val incoming = ensurePage(tab)
+        val outgoing = ensurePage(prev)
+        val pages = builtPages()
 
         if (!animated || prev == tab) {
             for (p in pages) {
@@ -1478,12 +1565,8 @@ class MainActivity : android.app.Activity() {
         col.addView(watchlistSection)
 
         // Genre rows were removed at the user's request: For You now shows only the hero,
-        // pinned apps, Gemini's daily picks and the watchlist. Adapters stay so other refresh
-        // code (Trending, agents) keeps working without being added to this page.
-        scifiAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
-        indianAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
-        thrillerAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
-        actionAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { updateHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        // pinned apps, Gemini's daily picks and the watchlist. (Their four hidden adapters, still
+        // filled on every refresh though never shown, are gone too.)
 
         scroll.addView(col)
         return scroll
@@ -1496,6 +1579,9 @@ class MainActivity : android.app.Activity() {
             clipToPadding = false
             addView(sectionHeader(title, icon), sectionHeaderParams(topDp))
             val rv = horizontalRecycler()
+            // Poster rows share one pool of cards and keep only a few spare cards each.
+            rv.setRecycledViewPool(posterPool)
+            rv.setItemViewCacheSize(3)
             rv.adapter = adapter
             addView(rv)
         }
@@ -1608,6 +1694,8 @@ class MainActivity : android.app.Activity() {
 
     private fun selectTrendingFilter(filter: TrendingFilter, animated: Boolean) {
         activeTrendingFilter = filter
+        // Not built yet: the filter is applied when the Trending page is built.
+        if (!::trendingSeriesSection.isInitialized) return
         val isPlatformMode = filter == TrendingFilter.INDIAN ||
             filter == TrendingFilter.NETFLIX ||
             filter == TrendingFilter.PRIME ||
@@ -1638,6 +1726,7 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun styleTrendingFilterButtons() {
+        if (!::slidingTrendingPill.isInitialized) return
         styleSlidingGroup(trendingFilterButtons, activeTrendingFilter, slidingTrendingPill, 14f, LiquidTheme.ACCENT_CYAN)
     }
 
@@ -2167,8 +2256,11 @@ class MainActivity : android.app.Activity() {
 
     private fun loadLiveChannels(forceRefresh: Boolean) {
         if (liveLoadJob?.isActive == true) return
-        liveStatusLabel.text = "Loading channels…"
-        liveStatusLabel.visibility = View.VISIBLE
+        // The list also loads before the Live TV page exists (for "Aaj Tak lagao" by voice).
+        if (::liveStatusLabel.isInitialized) {
+            liveStatusLabel.text = "Loading channels…"
+            liveStatusLabel.visibility = View.VISIBLE
+        }
         liveLoading = true
         if (::liveAdapter.isInitialized) liveAdapter.showSkeleton(15)
         liveLoadJob = scope.launch {
@@ -2272,9 +2364,13 @@ class MainActivity : android.app.Activity() {
         liveSearchQuery = q
         val shown = LiveTvRepository.search(q)
         if (::liveAdapter.isInitialized) {
-            liveAdapter.submit(shown)
-            liveGrid.scrollToPosition(0)
+            liveAdapter.submit(shown) {
+                liveGrid.scrollToPosition(0)
+                // The results take the focus, so the remote lands on the first match.
+                if (shown.isNotEmpty()) liveGrid.post { liveGrid.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus() }
+            }
         }
+        if (!::liveStatusLabel.isInitialized) return
         liveStatusLabel.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
         liveStatusLabel.text = if (LiveTvRepository.channels.isEmpty()) {
             "Couldn't load channels. Check the internet, then press OK on a filter to try again."
@@ -2283,8 +2379,6 @@ class MainActivity : android.app.Activity() {
         }
         liveHintLabel.text = if (shown.isEmpty()) "Search: $q" else "\"$q\": ${shown.size} channels  •  OK to play"
         styleLiveSearchButton()
-        // The results take the focus, so the remote lands on the first match.
-        if (shown.isNotEmpty()) liveGrid.post { liveGrid.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus() }
     }
 
     private fun selectLiveFilter(filter: LiveFilter, animated: Boolean) {
@@ -2295,9 +2389,8 @@ class MainActivity : android.app.Activity() {
         val all = LiveTvRepository.channels
         val shown = all.filter { filter.matches(it, activeLiveScope) }
         if (::liveAdapter.isInitialized) {
-            liveAdapter.submit(shown)
+            liveAdapter.submit(shown) { liveGrid.scrollToPosition(0) }
             if (liveLoading && all.isEmpty()) liveAdapter.showSkeleton(15)
-            liveGrid.scrollToPosition(0)
         }
         if (::liveStatusLabel.isInitialized) {
             liveStatusLabel.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
@@ -2393,11 +2486,11 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun styleCatButtons() {
+        // The Apps page is built when its tab first opens; until then there is nothing to style.
+        if (!::slidingCatPill.isInitialized) return
         styleSlidingGroup(appCatButtons, activeAppCategory, slidingCatPill, 14f, LiquidTheme.ACCENT_CYAN)
         // In uninstall mode no filter is selected: the pill hides instead of marking the last one.
-        if (::slidingCatPill.isInitialized) {
-            slidingCatPill.visibility = if (activeAppCategory == AppCategory.UNINSTALL) View.INVISIBLE else View.VISIBLE
-        }
+        slidingCatPill.visibility = if (activeAppCategory == AppCategory.UNINSTALL) View.INVISIBLE else View.VISIBLE
         styleUninstallButton()
     }
 
@@ -2459,7 +2552,10 @@ class MainActivity : android.app.Activity() {
     private fun horizontalRecycler(): RecyclerView {
         return RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
-            setHasFixedSize(true)
+            // Not a fixed size: the rows wrap their cards' height, and with DiffUtil's item-by-item
+            // updates a "fixed size" row never re-measured, so an empty row stayed flat and the
+            // cards spilled over the row below.
+            setHasFixedSize(false)
             setItemViewCacheSize(6)
             // No change animations: a badge refresh mid-scroll animated tiles out and in, and
             // the one with focus could be removed.
@@ -2479,7 +2575,11 @@ class MainActivity : android.app.Activity() {
         updateSpotlightStage(heroStage, item, updateGlobalBackdrop = true)
     }
 
-    private fun updateTrendingSpotlight(item: MediaItem) = updateSpotlightStage(trendingStage, item, updateGlobalBackdrop = activeTab == Tab.TRENDING)
+    private fun updateTrendingSpotlight(item: MediaItem) {
+        // The Trending page may not be built yet; it shows the current spotlight when it is.
+        if (!::trendingStage.isInitialized) return
+        updateSpotlightStage(trendingStage, item, updateGlobalBackdrop = activeTab == Tab.TRENDING)
+    }
 
     private fun updateSpotlightStage(stage: SpotlightStage, item: MediaItem, updateGlobalBackdrop: Boolean) {
         // A pending "Watched" on this hero is applied before the hero moves on to another title.
@@ -2558,11 +2658,11 @@ class MainActivity : android.app.Activity() {
     private fun refreshPersonalizedData() {
         refreshWatchlist()
         refreshDailyPicks(force = false)
-        scifiAdapter.submit(catalog.getPersonalizedForBucket(GenreBucket.SCIFI_MYSTERY))
-        indianAdapter.submit(catalog.getIndianPicks())
-        thrillerAdapter.submit(catalog.getPersonalizedForBucket(GenreBucket.THRILLER))
-        actionAdapter.submit(catalog.getPersonalizedForBucket(GenreBucket.ACTION_HERO))
+        if (::trendingSeriesAdapter.isInitialized) fillTrendingRows()
+    }
 
+    /** The Trending page's rows (only once that page has been built). */
+    private fun fillTrendingRows() {
         // The spotlight already shows the top trending series; don't repeat it as the row's first card.
         val spotlightId = catalog.getTrendingSpotlight().id
         trendingSeriesAdapter.submit(catalog.getTrendingSeries().filterNot { it.id == spotlightId })
@@ -2764,7 +2864,7 @@ class MainActivity : android.app.Activity() {
     /** Every few seconds, fade the hero to the next Gemini pick while the user is idle on For You. */
     private fun rotateHeroIfIdle() {
         if (activeTab != Tab.FOR_YOU || !::heroStage.isInitialized || heroCardView?.visibility != View.VISIBLE) return
-        if (appActionOverlay.visibility == View.VISIBLE || geminiOverlay.visibility == View.VISIBLE ||
+        if (appActionOverlay.visibility == View.VISIBLE || isGeminiShowing() ||
             (::standbyOverlay.isInitialized && standbyOverlay.visibility == View.VISIBLE)
         ) return
         if (System.currentTimeMillis() - lastUserHeroMs < HERO_IDLE_MS) return
@@ -3237,8 +3337,8 @@ class MainActivity : android.app.Activity() {
             background = LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_GREEN)
             setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 4f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 4f))
             alpha = 0f
-            translationZ = 40f
         }
+        // Added last, so it is on top without an elevation (and its shadow).
         rootFrame.addView(label, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         label.post {
             val a = IntArray(2)
@@ -3466,9 +3566,10 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun showVoicePickerSheet(focusIdx: Int = 0) {
-        geminiOverlay.warmUpTts()
-        val options = geminiOverlay.getVoiceOptions()
-        val activeId = geminiOverlay.currentVoiceId()
+        val gemini = gemini()
+        gemini.warmUpTts()
+        val options = gemini.getVoiceOptions()
+        val activeId = gemini.currentVoiceId()
         val rate = prefs.getGeminiSpeechRate()
         val nextRate = when {
             rate < 0.98f -> 1.0f
@@ -3485,14 +3586,14 @@ class MainActivity : android.app.Activity() {
         options.forEachIndexed { idx, opt ->
             val prefix = if (opt.id == activeId) "✓ " else ""
             actions.add("$prefix${opt.label}" to {
-                geminiOverlay.selectVoiceOption(opt, preview = true)
+                gemini().selectVoiceOption(opt, preview = true)
                 Toast.makeText(this, "Gemini Voice: ${opt.label.trim()}", Toast.LENGTH_SHORT).show()
                 showVoicePickerSheet(focusIdx = idx)
             })
         }
         val speedIdx = actions.size
         actions.add("Speed: $speedLabel  (Tap to switch)" to {
-            geminiOverlay.setSpeechRateOption(nextRate, preview = true)
+            gemini().setSpeechRateOption(nextRate, preview = true)
             showVoicePickerSheet(focusIdx = speedIdx)
         })
         actions.add("Done" to { openGemini() })
@@ -3508,14 +3609,14 @@ class MainActivity : android.app.Activity() {
 
     private fun openGemini() {
         val menuReturn = closeOverlaysForGemini()
-        if (geminiOverlay.visibility != View.VISIBLE) {
+        if (!isGeminiShowing()) {
             overlayReturnFocus = menuReturn ?: currentFocus ?: tabButtons[activeTab]
             mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             mainCol.clearFocus()
         }
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        geminiOverlay.openAndListen(granted)
+        gemini().openAndListen(granted)
         geminiOverlay.bringToFront()
     }
 
@@ -3524,7 +3625,7 @@ class MainActivity : android.app.Activity() {
         overlayReturnFocus = menuReturn ?: currentFocus ?: tabButtons[activeTab]
         mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         mainCol.clearFocus()
-        geminiOverlay.openWithQuery(query)
+        gemini().openWithQuery(query)
         geminiOverlay.bringToFront()
     }
 
@@ -3548,7 +3649,7 @@ class MainActivity : android.app.Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_MIC && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            if (geminiOverlay.visibility == View.VISIBLE) {
+            if (isGeminiShowing()) {
                 geminiOverlay.startListening(true)
             }
         }
@@ -4281,7 +4382,7 @@ class MainActivity : android.app.Activity() {
     /** HOME while already on the launcher: close sheets and go to the top of For You. */
     private fun goHomeTop() {
         if (appActionOverlay.visibility == View.VISIBLE) hideActionOverlay()
-        if (geminiOverlay.visibility == View.VISIBLE) geminiOverlay.dismiss()
+        if (isGeminiShowing()) geminiOverlay.dismiss()
         pendingTab = null
         if (activeTab != Tab.FOR_YOU) selectTab(Tab.FOR_YOU, animated = true)
         scrollPageToTopAndFocusTab()
@@ -4325,7 +4426,7 @@ class MainActivity : android.app.Activity() {
                 hideActionOverlay()
                 return true
             }
-            if (geminiOverlay.visibility == View.VISIBLE) {
+            if (isGeminiShowing()) {
                 geminiOverlay.dismiss()
                 return true
             }
@@ -4356,6 +4457,7 @@ class MainActivity : android.app.Activity() {
         private const val PAGE_SIDE_DP = 48f
         private const val VLC_PKG = "org.videolan.vlc"
         private const val LIVE_PRELOAD_DELAY_MS = 6000L
+        private const val RESUME_CHECKS_INTERVAL_MS = 5 * 60_000L
         private const val UNDO_SECONDS = 5
         private const val WATCHED_LABEL = "✓  Watched"
         private const val ICON_BUTTON_DP = 34f

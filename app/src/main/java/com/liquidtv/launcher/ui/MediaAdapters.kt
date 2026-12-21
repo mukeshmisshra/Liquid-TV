@@ -12,6 +12,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.liquidtv.launcher.data.AppEntry
 import com.liquidtv.launcher.data.ArtworkLoader
@@ -38,23 +40,17 @@ class MediaCardAdapter(
     private val onFocusItem: (MediaItem) -> Unit,
     private val onClickItem: (MediaItem, View) -> Unit,
     private val onLongClickItem: ((MediaItem) -> Unit)? = null
-) : RecyclerView.Adapter<MediaCardAdapter.Holder>() {
+) : ListAdapter<MediaItem, MediaCardAdapter.Holder>(MEDIA_DIFF) {
 
-    private var items: List<MediaItem> = emptyList()
-
+    /**
+     * New list for the row. DiffUtil (run off the main thread by ListAdapter) re-binds only the
+     * cards that changed, instead of every card in the row: the rest keep their poster and focus.
+     */
     fun submit(incoming: List<MediaItem>) {
         // One title once per row: the same show from two sources ("The Mentalist" on Prime and on
         // Netflix) showed up twice side by side.
-        val list = distinctTitles(incoming)
-        if (items.size == list.size && items.indices.all { items[it].id == list[it].id }) {
-            items = list
-            return
-        }
-        items = list
-        notifyDataSetChanged()
+        submitList(distinctTitles(incoming))
     }
-
-    override fun getItemCount(): Int = items.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val ctx = parent.context
@@ -81,13 +77,15 @@ class MediaCardAdapter(
         }
         container.addView(image, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
+        // Only behind the text at the bottom: a full-card see-through layer was drawn over every
+        // poster pixel (overdraw on the TV's small GPU), though its top half was nearly clear.
         val scrim = View(ctx).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0x0A000000, 0xE0020408.toInt())
+                intArrayOf(0x00020408, 0xE0020408.toInt())
             )
         }
-        container.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        container.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, LiquidTheme.dp(ctx, 76f), Gravity.BOTTOM))
 
         val sheen = LiquidSheenView(ctx)
         container.addView(sheen, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -152,7 +150,7 @@ class MediaCardAdapter(
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
-        val item = items[position]
+        val item = getItem(position)
         val ctx = holder.container.context
         holder.boundId = item.id
         val expired = PlatformAccess.isExpired(item.platform)
@@ -230,6 +228,11 @@ class MediaCardAdapter(
 
     override fun onViewRecycled(holder: Holder) {
         holder.artJob?.cancel()
+        // Let go of the poster: a card waiting in the shared pool must not keep its bitmap alive
+        // (the memory cache still has it if the card comes back).
+        holder.boundId = ""
+        holder.image.setImageDrawable(null)
+        holder.hasArt = false
         super.onViewRecycled(holder)
     }
 
@@ -249,6 +252,16 @@ class MediaCardAdapter(
         var artJob: Job? = null
         var hasArt = false
     }
+
+    companion object {
+        /** View type shared by every poster row, so they can share one RecycledViewPool. */
+        const val VIEW_TYPE_POSTER = 0
+
+        private val MEDIA_DIFF = object : DiffUtil.ItemCallback<MediaItem>() {
+            override fun areItemsTheSame(oldItem: MediaItem, newItem: MediaItem) = oldItem.id == newItem.id
+            override fun areContentsTheSame(oldItem: MediaItem, newItem: MediaItem) = oldItem == newItem
+        }
+    }
 }
 
 class AppTileAdapter(
@@ -257,28 +270,26 @@ class AppTileAdapter(
     private val onFocusApp: ((AppEntry) -> Unit)? = null,
     private val onClickApp: (AppEntry, View) -> Unit,
     private val onLongClickApp: (AppEntry) -> Unit
-) : RecyclerView.Adapter<AppTileAdapter.Holder>() {
+) : ListAdapter<AppEntry, AppTileAdapter.Holder>(APP_DIFF) {
 
-    private var apps: List<AppEntry> = emptyList()
     private var uninstallMode: Boolean = false
     /** The subscription badges the cards show now, to refresh them only when they change. */
     private var shownBadges: List<Pair<String, Int>?> = emptyList()
 
-    private fun badgesNow(): List<Pair<String, Int>?> =
-        apps.map { if (!uninstallMode) SubscriptionTracker.getBadgeForApp(prefs, it) else null }
+    private fun badgesNow(list: List<AppEntry> = currentList): List<Pair<String, Int>?> =
+        list.map { if (!uninstallMode) SubscriptionTracker.getBadgeForApp(prefs, it) else null }
 
+    /**
+     * New tiles. DiffUtil re-binds only the tiles that were added, removed or changed; switching
+     * Uninstall mode on or off changes how every tile looks, so then all of them are re-bound.
+     */
     fun submit(list: List<AppEntry>, uninstallMode: Boolean = false) {
-        if (this.uninstallMode == uninstallMode &&
-            apps.size == list.size &&
-            apps.indices.all { apps[it].packageName == list[it].packageName && apps[it].isFavorite == list[it].isFavorite }
-        ) {
-            apps = list
-            return
-        }
-        apps = list
+        val modeChanged = this.uninstallMode != uninstallMode
         this.uninstallMode = uninstallMode
-        shownBadges = badgesNow()
-        notifyDataSetChanged()
+        shownBadges = badgesNow(list)
+        submitList(list) {
+            if (modeChanged && itemCount > 0) notifyItemRangeChanged(0, itemCount)
+        }
     }
 
     /**
@@ -290,10 +301,8 @@ class AppTileAdapter(
         val now = badgesNow()
         if (now == shownBadges) return
         shownBadges = now
-        if (apps.isNotEmpty()) notifyItemRangeChanged(0, apps.size, PAYLOAD_BADGES)
+        if (itemCount > 0) notifyItemRangeChanged(0, itemCount, PAYLOAD_BADGES)
     }
-
-    override fun getItemCount(): Int = apps.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val ctx = parent.context
@@ -327,13 +336,6 @@ class AppTileAdapter(
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
         card.addView(image, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        val glareGuard = View(ctx).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0x16FFFFFF, 0x0A000000, 0x2E000000)
-            )
-        }
-        card.addView(glareGuard, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val sheen = LiquidSheenView(ctx)
         card.addView(sheen, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val uninstallBadge = TextView(ctx).apply {
@@ -394,11 +396,11 @@ class AppTileAdapter(
             topMargin = LiquidTheme.dp(ctx, 6f)
         })
 
-        return Holder(root, card, image, sheen, uninstallBadge, expiryBadge, focusRing, glareGuard, label, pinBadge)
+        return Holder(root, card, image, sheen, uninstallBadge, expiryBadge, focusRing, label, pinBadge)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
-        val app = apps[position]
+        val app = getItem(position)
         val ctx = holder.card.context
         holder.label.text = app.label
         holder.pinBadge.visibility = if (app.isFavorite && !compactDock && !uninstallMode) View.VISIBLE else View.GONE
@@ -425,7 +427,6 @@ class AppTileAdapter(
             holder.image.setPadding(p, p, p, p)
             holder.image.setImageDrawable(app.icon)
         }
-        holder.glareGuard.visibility = View.VISIBLE
 
         val clashingTile = app.packageName in brightSoftTiles || app.banner == null
         val normalStroke = if (LiquidTheme.isJetBlack) 0x2EFFFFFF else 0x4464748B
@@ -435,12 +436,16 @@ class AppTileAdapter(
             LiquidTheme.focusBorderDrawable(ctx, 16f, true, activeAccent, normalStroke)
         )
         val applyRing = { hasFocus: Boolean ->
-            holder.glareGuard.alpha = when {
-                hasFocus -> 0.04f
-                clashingTile && LiquidTheme.isJetBlack -> 0.85f
-                clashingTile -> 0.45f
-                else -> 0.30f
+            // Bright banners are dimmed a little on the image itself (a colour filter), not with
+            // a see-through layer over the whole tile: same look, one less layer for the GPU.
+            val dim = when {
+                hasFocus -> 0
+                clashingTile && LiquidTheme.isJetBlack -> 0x28
+                clashingTile -> 0x14
+                else -> 0x0E
             }
+            if (dim == 0) holder.image.clearColorFilter()
+            else holder.image.setColorFilter(Color.argb(dim, 0, 0, 0), android.graphics.PorterDuff.Mode.SRC_ATOP)
             holder.label.setTextColor(
                 if (hasFocus) activeAccent else LiquidTheme.TEXT_SECONDARY
             )
@@ -469,13 +474,19 @@ class AppTileAdapter(
         val uninstallBadge: TextView,
         val expiryBadge: TextView,
         val focusRing: View,
-        val glareGuard: View,
         val label: TextView,
         val pinBadge: TextView
     ) : RecyclerView.ViewHolder(root)
 
     companion object {
         private const val PAYLOAD_BADGES = "badges"
+
+        private val APP_DIFF = object : DiffUtil.ItemCallback<AppEntry>() {
+            override fun areItemsTheSame(oldItem: AppEntry, newItem: AppEntry) = oldItem.packageName == newItem.packageName
+            // Same fields the old "nothing changed" check used, plus the name.
+            override fun areContentsTheSame(oldItem: AppEntry, newItem: AppEntry) =
+                oldItem.isFavorite == newItem.isFavorite && oldItem.label == newItem.label
+        }
         private val brightSoftTiles = setOf(
             "com.gi.vpn",
             "org.smarttube.beta",
