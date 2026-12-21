@@ -32,7 +32,7 @@ class LiquidSheenView(context: Context) : View(context) {
         animate()
             .translationX(w * 0.92f)
             .alpha(0f)
-            .setDuration(220L)
+            .setDuration(LiquidTheme.Motion.NORMAL)
             .setInterpolator(ease)
             .withEndAction { visibility = GONE }
             .start()

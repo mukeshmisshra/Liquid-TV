@@ -453,7 +453,7 @@ class GeminiOverlay(
 
         val title = TextView(context).apply {
             text = "✦  GEMINI  TV ASSISTANT"
-            textSize = 13.5f
+            textSize = LiquidTheme.Type.BODY
             letterSpacing = 0.14f
             gravity = Gravity.CENTER
             setTextColor(GeminiColors.SPARK_BLUE)
@@ -475,7 +475,7 @@ class GeminiOverlay(
 
         statusLabel.apply {
             text = "GEMINI READY"
-            textSize = 13f
+            textSize = LiquidTheme.Type.LABEL
             letterSpacing = 0.14f
             setTextColor(GeminiColors.ACCENT)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -487,7 +487,7 @@ class GeminiOverlay(
 
         transcriptLabel.apply {
             text = "Speak via remote mic or type any movie, series, trailer, or command below"
-            textSize = 15f
+            textSize = LiquidTheme.Type.BODY_LARGE
             setTextColor(GeminiColors.ON_SURFACE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -499,7 +499,7 @@ class GeminiOverlay(
 
         answerLabel.apply {
             visibility = View.GONE
-            textSize = 12.5f
+            textSize = LiquidTheme.Type.LABEL
             setTextColor(GeminiColors.ON_SURFACE_VARIANT)
             gravity = Gravity.CENTER
             // No small line cap: the box below scrolls, and recipes/how-tos run past 24 lines
@@ -545,7 +545,7 @@ class GeminiOverlay(
             hint = "Ask Gemini: e.g. \"Play Dark\", \"Squid Game trailer\", \"Inception\"..."
             setHintTextColor(GeminiColors.HINT)
             setTextColor(GeminiColors.ON_SURFACE)
-            textSize = 13.5f
+            textSize = LiquidTheme.Type.BODY
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT
             imeOptions = EditorInfo.IME_ACTION_SEARCH
@@ -568,7 +568,7 @@ class GeminiOverlay(
         }
         askButton.apply {
             text = "✦ Ask"
-            textSize = 13f
+            textSize = LiquidTheme.Type.LABEL
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
@@ -598,7 +598,7 @@ class GeminiOverlay(
             visibility = View.GONE
         }
         resultButton.apply {
-            textSize = 13.5f
+            textSize = LiquidTheme.Type.BODY
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
@@ -618,7 +618,7 @@ class GeminiOverlay(
         }
         trailerButton.apply {
             text = "▶  YouTube Trailer"
-            textSize = 13.5f
+            textSize = LiquidTheme.Type.BODY
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
@@ -692,7 +692,7 @@ class GeminiOverlay(
     private fun makeMiniChip(label: String, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 13f
+            textSize = LiquidTheme.Type.LABEL
             setTextColor(GeminiColors.ON_SURFACE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true

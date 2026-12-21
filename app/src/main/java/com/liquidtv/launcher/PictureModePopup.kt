@@ -1,5 +1,6 @@
 package com.liquidtv.launcher
 
+import com.liquidtv.launcher.ui.LiquidTheme
 import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -90,7 +91,7 @@ class PictureModePopup(private val context: Context) {
             // focusIdx, so Android's automatic "focus the first row" can't move the highlight.
         }
         title = TextView(context).apply {
-            textSize = 13f
+            textSize = LiquidTheme.Type.LABEL
             setTextColor(0xFFFFFFFF.toInt())
             typeface = com.liquidtv.launcher.ui.LiquidTheme.fontSemibold(context)
             letterSpacing = 0.02f
@@ -103,7 +104,7 @@ class PictureModePopup(private val context: Context) {
         val count = modes.size + 2 // + tuning toggle + auto toggle
         for (i in 0 until count) {
             val row = TextView(context).apply {
-                textSize = 14f
+                textSize = LiquidTheme.Type.BODY
                 setTextColor(0xFFE2E8F0.toInt())
                 typeface = com.liquidtv.launcher.ui.LiquidTheme.fontRegular(context)
                 gravity = Gravity.CENTER
@@ -138,7 +139,7 @@ class PictureModePopup(private val context: Context) {
             previewed = false
             panel.alpha = 0f
             panel.translationY = dp(60).toFloat()
-            panel.animate().alpha(1f).translationY(0f).setDuration(220L)
+            panel.animate().alpha(1f).translationY(0f).setDuration(LiquidTheme.Motion.NORMAL)
                 .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
             val current = PictureTuning.currentMode(context)
             focusIdx = modes.indexOfFirst { it.value == PictureTuning.baseMode(current) }.coerceAtLeast(0)
@@ -158,7 +159,7 @@ class PictureModePopup(private val context: Context) {
         root?.let { v ->
             // Slide back down, then remove.
             v.animate().cancel()
-            v.animate().alpha(0f).translationY(dp(60).toFloat()).setDuration(180L)
+            v.animate().alpha(0f).translationY(dp(60).toFloat()).setDuration(LiquidTheme.Motion.FAST)
                 .setInterpolator(android.view.animation.AccelerateInterpolator())
                 .withEndAction {
                     try {

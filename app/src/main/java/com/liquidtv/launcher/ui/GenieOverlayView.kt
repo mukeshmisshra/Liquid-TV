@@ -59,7 +59,7 @@ class GenieOverlayView(context: Context) : View(context) {
 
         animator?.cancel()
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 220L
+            duration = LiquidTheme.Motion.NORMAL
             interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
             addUpdateListener {
                 progress = it.animatedValue as Float
@@ -90,7 +90,7 @@ class GenieOverlayView(context: Context) : View(context) {
 
         animator?.cancel()
         animator = ValueAnimator.ofFloat(1f, 0f).apply {
-            duration = 240L
+            duration = LiquidTheme.Motion.NORMAL
             interpolator = PathInterpolator(0.16f, 1f, 0.3f, 1f)
             addUpdateListener {
                 progress = it.animatedValue as Float

@@ -85,7 +85,7 @@ class MediaCardAdapter(
                 intArrayOf(0x00020408, 0xE0020408.toInt())
             )
         }
-        container.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, LiquidTheme.dp(ctx, 76f), Gravity.BOTTOM))
+        container.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, LiquidTheme.dp(ctx, SCRIM_DP), Gravity.BOTTOM))
 
         val sheen = LiquidSheenView(ctx)
         container.addView(sheen, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -96,17 +96,18 @@ class MediaCardAdapter(
             setPadding(pad, pad, pad, 0)
         }
         val platformPill = TextView(ctx).apply {
-            textSize = 12f
+            textSize = LiquidTheme.Type.CAPTION
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
+            setPadding(LiquidTheme.dp(ctx, 8f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 8f), LiquidTheme.dp(ctx, 2f))
         }
         val matchText = TextView(ctx).apply {
-            textSize = 12f
-            setTextColor(0xFF6EE7B7.toInt())
+            textSize = LiquidTheme.Type.CAPTION
+            // Info (match, trending) in the accent; green now means only "subscription OK".
+            setTextColor(LiquidTheme.INFO_TEXT)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
-            background = LiquidTheme.solidPill(ctx, 0xE6052E22.toInt(), 8f)
+            setPadding(LiquidTheme.dp(ctx, 8f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 8f), LiquidTheme.dp(ctx, 2f))
+            background = LiquidTheme.solidPill(ctx, LiquidTheme.INFO_FILL, 8f)
         }
         badgeRow.addView(platformPill)
         badgeRow.addView(matchText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -116,20 +117,21 @@ class MediaCardAdapter(
 
         val bottomCol = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = LiquidTheme.dp(ctx, 11f)
+            val pad = LiquidTheme.dp(ctx, 12f)
             setPadding(pad, 0, pad, pad)
         }
         val title = TextView(ctx).apply {
-            textSize = 15f
+            textSize = LiquidTheme.Type.BODY_LARGE
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         val sub = TextView(ctx).apply {
-            textSize = 12f
+            textSize = LiquidTheme.Type.CAPTION
             setTextColor(0xFFCBD5E1.toInt())
             maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
         bottomCol.addView(title)
         bottomCol.addView(sub)
@@ -145,7 +147,7 @@ class MediaCardAdapter(
         platformPill.typeface = LiquidTheme.labelFont(bold = true)
         matchText.typeface = LiquidTheme.labelFont(bold = true)
         sub.typeface = LiquidTheme.labelFont()
-        sub.textSize = 13f
+        sub.textSize = LiquidTheme.Type.LABEL
         return Holder(container, image, scrim, bottomCol, sheen, platformPill, matchText, title, sub, borderOverlay)
     }
 
@@ -182,6 +184,10 @@ class MediaCardAdapter(
             holder.textBlock.visibility = View.VISIBLE
             holder.sub.visibility = if (full) View.VISIBLE else View.GONE
             holder.scrim.alpha = if (full) 1f else 0.8f
+            // Two lines of text need a taller dark band: with only the title's 76dp, the second
+            // line sat on the poster's own lettering. Scaled from the bottom edge, no relayout.
+            holder.scrim.pivotY = LiquidTheme.dpF(ctx, SCRIM_DP)
+            holder.scrim.scaleY = if (full) SCRIM_FULL_DP / SCRIM_DP else 1f
         }
 
         holder.artJob?.cancel()
@@ -256,6 +262,10 @@ class MediaCardAdapter(
     companion object {
         /** View type shared by every poster row, so they can share one RecycledViewPool. */
         const val VIEW_TYPE_POSTER = 0
+
+        /** Dark band behind the card's text: title only, and title plus the focused second line. */
+        private const val SCRIM_DP = 76f
+        private const val SCRIM_FULL_DP = 118f
 
         private val MEDIA_DIFF = object : DiffUtil.ItemCallback<MediaItem>() {
             override fun areItemsTheSame(oldItem: MediaItem, newItem: MediaItem) = oldItem.id == newItem.id
@@ -340,19 +350,19 @@ class AppTileAdapter(
         card.addView(sheen, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val uninstallBadge = TextView(ctx).apply {
             text = "✕"
-            textSize = 12f
+            textSize = LiquidTheme.Type.CAPTION
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
             background = LiquidTheme.solidPill(ctx, 0xE6E11D48.toInt(), 9f)
-            setPadding(LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 7f), LiquidTheme.dp(ctx, 2f))
+            setPadding(LiquidTheme.dp(ctx, 8f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 8f), LiquidTheme.dp(ctx, 2f))
             visibility = View.GONE
         }
         card.addView(uninstallBadge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
-            topMargin = LiquidTheme.dp(ctx, 7f)
-            marginEnd = LiquidTheme.dp(ctx, 7f)
+            topMargin = LiquidTheme.dp(ctx, 8f)
+            marginEnd = LiquidTheme.dp(ctx, 8f)
         })
         val expiryBadge = TextView(ctx).apply {
-            textSize = 12f
+            textSize = LiquidTheme.Type.CAPTION
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
             setPadding(LiquidTheme.dp(ctx, 6f), LiquidTheme.dp(ctx, 2f), LiquidTheme.dp(ctx, 6f), LiquidTheme.dp(ctx, 2f))
@@ -368,14 +378,16 @@ class AppTileAdapter(
         card.addView(focusRing, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         root.addView(card, LinearLayout.LayoutParams(w, h))
 
-        // Pinned apps: a small mark on the tile's corner (a "★" before the name made the names ragged).
+        // Pinned apps: "★ Pinned" on the focused tile only. A star on every pinned tile (10 of 15)
+        // was noise rather than information.
         val pinBadge = TextView(ctx).apply {
-            text = "★"
-            textSize = 11f
+            text = "★ Pinned"
+            textSize = LiquidTheme.Type.CAPTION
+            typeface = LiquidTheme.labelFont(bold = true)
             setTextColor(0xFFFBBF24.toInt())
             gravity = Gravity.CENTER
             background = LiquidTheme.solidPill(ctx, 0xB0000000.toInt(), 9f)
-            setPadding(LiquidTheme.dp(ctx, 5f), LiquidTheme.dp(ctx, 1f), LiquidTheme.dp(ctx, 5f), LiquidTheme.dp(ctx, 1f))
+            setPadding(LiquidTheme.dp(ctx, 6f), LiquidTheme.dp(ctx, 1f), LiquidTheme.dp(ctx, 6f), LiquidTheme.dp(ctx, 1f))
             visibility = View.GONE
         }
         card.addView(pinBadge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
@@ -384,7 +396,7 @@ class AppTileAdapter(
         })
         expiryBadge.typeface = LiquidTheme.labelFont(bold = true)
         val label = TextView(ctx).apply {
-            textSize = 14.5f
+            textSize = LiquidTheme.Type.BODY
             typeface = LiquidTheme.labelFont()
             setTextColor(LiquidTheme.TEXT_SECONDARY)
             letterSpacing = 0.01f
@@ -403,7 +415,8 @@ class AppTileAdapter(
         val app = getItem(position)
         val ctx = holder.card.context
         holder.label.text = app.label
-        holder.pinBadge.visibility = if (app.isFavorite && !compactDock && !uninstallMode) View.VISIBLE else View.GONE
+        val pinned = app.isFavorite && !compactDock && !uninstallMode
+        holder.pinBadge.visibility = if (pinned && holder.card.hasFocus()) View.VISIBLE else View.GONE
         holder.uninstallBadge.visibility = if (uninstallMode) View.VISIBLE else View.GONE
         val badgeInfo = if (!uninstallMode) SubscriptionTracker.getBadgeForApp(prefs, app) else null
         // "Set Plan" (no expiry entered yet) only shows on the focused tile, so a row of
@@ -423,7 +436,7 @@ class AppTileAdapter(
             holder.image.setImageDrawable(app.banner)
         } else {
             holder.image.scaleType = ImageView.ScaleType.FIT_CENTER
-            val p = LiquidTheme.dp(ctx, 13f)
+            val p = LiquidTheme.dp(ctx, 12f)
             holder.image.setPadding(p, p, p, p)
             holder.image.setImageDrawable(app.icon)
         }
@@ -450,6 +463,7 @@ class AppTileAdapter(
                 if (hasFocus) activeAccent else LiquidTheme.TEXT_SECONDARY
             )
             if (setPlanOnly) holder.expiryBadge.visibility = if (hasFocus) View.VISIBLE else View.GONE
+            holder.pinBadge.visibility = if (pinned && hasFocus) View.VISIBLE else View.GONE
             LiquidTheme.applyFocusSpring(holder.root, hasFocus, 1.16f, 5f)
             if (hasFocus) holder.sheen.triggerSweep() else holder.sheen.clearSweep()
         }

@@ -299,6 +299,28 @@ class MainActivity : android.app.Activity() {
     private var sleepDriftTick: Int = 0
     private var allApps: List<AppEntry> = emptyList()
 
+    /** The Boost button doubles as a RAM gauge: re-read free memory every few seconds. */
+    private val ramGaugeTick = object : Runnable {
+        override fun run() {
+            refreshRamGauge()
+            clockHandler.postDelayed(this, RAM_GAUGE_INTERVAL_MS)
+        }
+    }
+    private var ramGaugeFill: android.graphics.drawable.ClipDrawable? = null
+    private var ramGaugeTrack: GradientDrawable? = null
+    private var ramGaugeLevel = -1
+    private val ramPulseHandler = Handler(Looper.getMainLooper())
+    private val ramPulseTick = object : Runnable {
+        override fun run() {
+            if (!::ramBoostBtn.isInitialized || ramGaugeLevel != RAM_LEVEL_FULL) return
+            val btn = ramBoostBtn
+            btn.animate().alpha(0.4f).setDuration(450L).withEndAction {
+                btn.animate().alpha(1f).setDuration(450L).start()
+            }.start()
+            ramPulseHandler.postDelayed(this, RAM_PULSE_EVERY_MS)
+        }
+    }
+
     private val clockTick = object : Runnable {
         override fun run() {
             updateClockUi()
@@ -496,6 +518,8 @@ class MainActivity : android.app.Activity() {
         refreshNetworkIcon()
         clockHandler.removeCallbacks(clockTick)
         clockHandler.post(clockTick)
+        clockHandler.removeCallbacks(ramGaugeTick)
+        clockHandler.post(ramGaugeTick)
         clockHandler.removeCallbacks(wallpaperRotateTick)
         if (LiquidTheme.preset == ThemePreset.GOOGLE_WALLPAPER) {
             if (!backdropView.hasWallpaper()) {
@@ -547,6 +571,8 @@ class MainActivity : android.app.Activity() {
         tabSwitchHandler.removeCallbacksAndMessages(null)
         pendingTab = null
         clockHandler.removeCallbacks(clockTick)
+        clockHandler.removeCallbacks(ramGaugeTick)
+        stopRamPulse()
         clockHandler.removeCallbacks(wallpaperRotateTick)
         geminiMiniOrb.stopAnimation()
         artworkLoader.trimForBackground()
@@ -897,7 +923,7 @@ class MainActivity : android.app.Activity() {
                 LiquidTheme.glassDrawable(context, 22f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8),
                 LiquidTheme.glassDrawable(context, 22f, true, LiquidTheme.FOCUS_PRIMARY)
             )
-            setPadding(LiquidTheme.dp(context, 9f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 15f), LiquidTheme.dp(context, 6f))
+            setPadding(LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 6f))
             setOnFocusChangeListener { v, f ->
                 LiquidTheme.applyFocusSpring(v, f, 1.13f, 2f)
                 if (f) geminiMiniOrb.startAnimation() else geminiMiniOrb.stopAnimation()
@@ -910,7 +936,7 @@ class MainActivity : android.app.Activity() {
         val geminiLabel = TextView(this).apply {
             // Written like the tabs ("For You", "Trending"): title case, same size and weight.
             text = "Gemini"
-            textSize = 14f
+            textSize = LiquidTheme.Type.BODY
             maxLines = 1
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -954,12 +980,12 @@ class MainActivity : android.app.Activity() {
         for (tab in Tab.values()) {
             val btn = TextView(this).apply {
                 text = tab.label
-                textSize = 14f
+                textSize = LiquidTheme.Type.BODY
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 isFocusable = true
                 isClickable = true
                 maxLines = 1
-                setPadding(LiquidTheme.dp(context, 13f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 13f), LiquidTheme.dp(context, 6f))
+                setPadding(LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f))
                 setOnFocusChangeListener { _, hasFocus ->
                     // Switch pages only once focus rests on a tab, so moving across the tabs to
                     // reach Status or the clock doesn't flip through every page on the way.
@@ -984,7 +1010,7 @@ class MainActivity : android.app.Activity() {
         // Theme Section Pill right next to For You • Trending • Apps
         themeBtn = TextView(this).apply {
             text = LiquidTheme.preset.pillText
-            textSize = 12f
+            textSize = LiquidTheme.Type.CAPTION
             maxLines = 1
             isSingleLine = true
             setTextColor(LiquidTheme.TEXT_PRIMARY)
@@ -995,7 +1021,7 @@ class MainActivity : android.app.Activity() {
                 LiquidTheme.glassDrawable(context, 22f, false, LiquidTheme.ACCENT_CYAN),
                 LiquidTheme.glassDrawable(context, 22f, true, LiquidTheme.FOCUS_PRIMARY)
             )
-            setPadding(LiquidTheme.dp(context, 11f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 11f), LiquidTheme.dp(context, 6f))
+            setPadding(LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f))
             setOnFocusChangeListener { v, f ->
                 LiquidTheme.applyFocusSpring(v, f, 1.14f, 2f)
             }
@@ -1027,15 +1053,18 @@ class MainActivity : android.app.Activity() {
         statusChip = makeTopIconButton("Status", LiquidTheme.ACCENT_GREEN) { showStatusSheet() }
         setLineIcon(statusChip, R.drawable.ic_line_shield)
 
-        clockText = makeTopIconButton("10:30 AM", LiquidTheme.ACCENT_GOLD) { showClockAndSleepSheet() }
+        // The clock is the same pill as Status (owner's choice): same shape, fill and type.
+        clockText = makeTopIconButton("10:30 AM", LiquidTheme.ACCENT_GREEN) { showClockAndSleepSheet() }
 
-        // RAM Boost and Inputs (HDMI / TV) have their own small icon buttons, Inputs beside the clock.
+        // The two round icon buttons sit together: RAM Boost, then Inputs (HDMI / TV), then the
+        // Status and clock pills.
         ramBoostBtn = makeTopIconOnlyButton(R.drawable.ic_line_zap, "Boost RAM") { boostRam() }
-        rightCluster.addView(ramBoostBtn, iconButtonParams(6f))
-        rightCluster.addView(statusChip, marginEndParams(6f))
-        rightCluster.addView(clockText, marginEndParams(6f))
+        installRamGauge(ramBoostBtn)
         val inputsBtn = makeTopIconOnlyButton(R.drawable.ic_line_input, "Inputs (HDMI / TV)") { appRepo.openInputs() }
-        rightCluster.addView(inputsBtn, iconButtonParams(0f))
+        rightCluster.addView(ramBoostBtn, iconButtonParams(6f))
+        rightCluster.addView(inputsBtn, iconButtonParams(8f))
+        rightCluster.addView(statusChip, marginEndParams(6f))
+        rightCluster.addView(clockText)
         bar.addView(rightCluster, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END or Gravity.CENTER_VERTICAL))
 
         return bar
@@ -1072,7 +1101,7 @@ class MainActivity : android.app.Activity() {
     private fun makeTopIconButton(label: String, accent: Int, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
-            textSize = 12.5f
+            textSize = LiquidTheme.Type.LABEL
             maxLines = 1
             isSingleLine = true
             setTextColor(LiquidTheme.TEXT_PRIMARY)
@@ -1080,7 +1109,7 @@ class MainActivity : android.app.Activity() {
             isFocusable = true
             isClickable = true
             background = topButtonBackground(accent)
-            setPadding(LiquidTheme.dp(context, 11f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 11f), LiquidTheme.dp(context, 6f))
+            setPadding(LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f))
             setOnFocusChangeListener { v, f ->
                 LiquidTheme.applyFocusSpring(v, f, 1.15f, 2f)
             }
@@ -1112,7 +1141,7 @@ class MainActivity : android.app.Activity() {
     private fun showIconTip(anchor: View) {
         val label = anchor.contentDescription?.toString()?.takeIf { it.isNotBlank() } ?: return
         val tip = iconTip ?: TextView(this).apply {
-            textSize = 13f
+            textSize = LiquidTheme.Type.LABEL
             typeface = LiquidTheme.labelFont(bold = true)
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             background = LiquidTheme.glassDrawable(this@MainActivity, 10f, false, fillAlpha = 0xF0)
@@ -1132,10 +1161,10 @@ class MainActivity : android.app.Activity() {
             val x = (a[0] - r[0] + anchor.width / 2 - tip.width / 2).coerceIn(LiquidTheme.dp(this, 8f), rootFrame.width - tip.width - LiquidTheme.dp(this, 8f))
             tip.translationX = x.toFloat()
             tip.translationY = (a[1] - r[1] + anchor.height + LiquidTheme.dp(this, 8f)).toFloat()
-            tip.animate().alpha(1f).setDuration(140L).start()
+            tip.animate().alpha(1f).setDuration(LiquidTheme.Motion.FAST).start()
             // The name is a reminder, not a fixture: it fades after a second (owner's request).
             tip.postDelayed({
-                if (tip.tag === anchor) tip.animate().alpha(0f).setDuration(180L).withEndAction {
+                if (tip.tag === anchor) tip.animate().alpha(0f).setDuration(LiquidTheme.Motion.FAST).withEndAction {
                     if (tip.tag === anchor) { tip.tag = null; tip.visibility = View.GONE }
                 }.start()
             }, ICON_TIP_VISIBLE_MS)
@@ -1235,7 +1264,7 @@ class MainActivity : android.app.Activity() {
             GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(if (adOff) LiquidTheme.ACCENT_ROSE else LiquidTheme.ACCENT_GOLD)
-                val d = LiquidTheme.dp(this@MainActivity, 7f)
+                val d = LiquidTheme.dp(this@MainActivity, 8f)
                 setBounds(0, 0, d, d)
             }
         } else null
@@ -1345,7 +1374,7 @@ class MainActivity : android.app.Activity() {
             incoming.translationX = dir * shift
             incoming.animate()
                 .translationX(0f)
-                .setDuration(150L)
+                .setDuration(LiquidTheme.Motion.FAST)
                 .setInterpolator(appleEase)
                 .start()
         }
@@ -1437,16 +1466,15 @@ class MainActivity : android.app.Activity() {
                     else -> LiquidTheme.TEXT_MUTED
                 }
             )
+            btn.setTypeface(LiquidTheme.labelFont(bold = selected || focused))
             LiquidTheme.applyFocusSpring(btn, focused, 1.16f, 2f)
             LiquidTheme.legible(btn)
         }
         // Keep the sliding backdrop pill strictly underneath the text row so labels never vanish
         slidingPill.translationZ = 0f
-        slidingPill.background = if (LiquidTheme.isJetBlack) {
-            LiquidTheme.glassDrawable(this, cornerDp, false, accent, 0xB8)
-        } else {
-            LiquidTheme.glassDrawable(this, cornerDp, false, 0xFFFFFFFF.toInt(), 0xF0)
-        }
+        // The open page / filter keeps a solid accent fill, so it stays obvious after focus moves
+        // down into the page (it used to be the same plain glass as every other button).
+        slidingPill.background = LiquidTheme.selectedPill(this, cornerDp)
     }
 
     /** Selects the tab that focus is resting on, if its delayed switch hasn't run yet. */
@@ -1492,7 +1520,7 @@ class MainActivity : android.app.Activity() {
 
         // 0. Personal greeting line
         greetingText = TextView(this).apply {
-            textSize = 18f
+            textSize = LiquidTheme.Type.TITLE
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             // A strong shadow: this line sits on the wallpaper itself, which can be a bright photo.
@@ -1546,6 +1574,12 @@ class MainActivity : android.app.Activity() {
         )
         dockRv.adapter = dockAdapter
         col.addView(dockRv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // Down from the hero's buttons lands on the pinned apps right below, not on the
+        // "Subscriptions" pill at the far right (the nearest view by distance, so focus jumped across).
+        dockRv.id = View.generateViewId()
+        (heroStage.playBtn.parent as? ViewGroup)?.let { row ->
+            for (i in 0 until row.childCount) row.getChildAt(i).nextFocusDownId = dockRv.id
+        }
 
         // 2.5 Gemini's daily picks, learned from what the user actually watches
         picksAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { userFocusHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
@@ -1644,11 +1678,11 @@ class MainActivity : android.app.Activity() {
             }
             val btn = TextView(this).apply {
                 text = flt.label
-                textSize = 13f
+                textSize = LiquidTheme.Type.LABEL
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 isFocusable = true
                 isClickable = true
-                setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 5f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 5f))
+                setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f))
                 setOnFocusChangeListener { _, hasFocus ->
                     if (hasFocus && activeTrendingFilter != flt) {
                         selectTrendingFilter(flt, animated = true)
@@ -1747,18 +1781,18 @@ class MainActivity : android.app.Activity() {
         }
         val badges = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val platformPill = TextView(this).apply {
-            textSize = 12f
+            textSize = LiquidTheme.Type.CAPTION
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f))
         }
         val matchPill = TextView(this).apply {
-            textSize = 12f
-            // Light green on a solid dark-green pill (green on translucent green was hard to read).
-            setTextColor(if (LiquidTheme.isJetBlack) 0xFF6EE7B7.toInt() else 0xFF065F46.toInt())
+            textSize = LiquidTheme.Type.CAPTION
+            // Info (trending, match) in the accent; green is kept for "subscription OK" only.
+            setTextColor(LiquidTheme.INFO_TEXT)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f))
-            background = LiquidTheme.solidPill(context, if (LiquidTheme.isJetBlack) 0xE6052E22.toInt() else 0x33059669, 10f)
+            background = LiquidTheme.solidPill(context, LiquidTheme.INFO_FILL, 10f)
             tag = matchPrefix
         }
         badges.addView(platformPill)
@@ -1766,7 +1800,7 @@ class MainActivity : android.app.Activity() {
         leftInfo.addView(badges)
 
         val title = TextView(this).apply {
-            textSize = 27f
+            textSize = LiquidTheme.Type.DISPLAY
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             LiquidTheme.legible(this)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -1778,7 +1812,7 @@ class MainActivity : android.app.Activity() {
         })
 
         val meta = TextView(this).apply {
-            textSize = 13f
+            textSize = LiquidTheme.Type.LABEL
             // Neutral, so blue stays the colour of focus and buttons.
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             LiquidTheme.legible(this)
@@ -1789,7 +1823,7 @@ class MainActivity : android.app.Activity() {
         })
 
         val synopsis = TextView(this).apply {
-            textSize = 13.5f
+            textSize = LiquidTheme.Type.BODY
             setTextColor(if (LiquidTheme.isJetBlack) 0xFFE9EAF0.toInt() else LiquidTheme.TEXT_SECONDARY)
             LiquidTheme.legible(this)
             maxLines = 2
@@ -1834,7 +1868,7 @@ class MainActivity : android.app.Activity() {
         // Five buttons on one line: a little less padding each, never wrapped.
         listOf(playBtn, detailsBtn, trailerBtn, watchlistBtn, geminiShortcutBtn).forEach { b ->
             b.maxLines = 1
-            b.setPadding(LiquidTheme.dp(this, 11f), b.paddingTop, LiquidTheme.dp(this, 11f), b.paddingBottom)
+            b.setPadding(LiquidTheme.dp(this, 12f), b.paddingTop, LiquidTheme.dp(this, 12f), b.paddingBottom)
         }
         actionRow.addView(playBtn, marginEndParams(6f))
         actionRow.addView(detailsBtn, marginEndParams(6f))
@@ -1893,12 +1927,17 @@ class MainActivity : android.app.Activity() {
         scaleTarget: Float = 1.14f,
         onClick: () -> Unit
     ): TextView {
-        val primaryRestBg = if (LiquidTheme.isJetBlack) Color.WHITE else 0xFF0F172A.toInt()
-        val primaryFocusBg = LiquidTheme.FOCUS_CTA_FILL
-        val primaryText = if (LiquidTheme.isJetBlack) 0xFF000000.toInt() else Color.WHITE
+        // The brightest thing on a TV screen reads as "selected". The main button used to rest in
+        // white, so it looked focused while focus was elsewhere: now it rests in a deep accent tint
+        // and turns white (dark themes) or full accent (light theme) only when the remote is on it.
+        val primaryRestBg = if (LiquidTheme.isJetBlack) LiquidTheme.mix(LiquidTheme.FOCUS_CTA_FILL, 0xFF0B1220.toInt(), 0.55f)
+            else LiquidTheme.mix(LiquidTheme.FOCUS_CTA_FILL, Color.WHITE, 0.82f)
+        val primaryFocusBg = if (LiquidTheme.isJetBlack) Color.WHITE else LiquidTheme.FOCUS_CTA_FILL
+        val primaryText = if (LiquidTheme.isJetBlack) Color.WHITE else 0xFF0F172A.toInt()
+        val primaryFocusText = if (LiquidTheme.isJetBlack) 0xFF000000.toInt() else Color.WHITE
         return TextView(this).apply {
             text = label
-            textSize = 12.5f
+            textSize = LiquidTheme.Type.LABEL
             setTextColor(if (primary) primaryText else LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
@@ -1906,7 +1945,7 @@ class MainActivity : android.app.Activity() {
             background = if (primary) {
                 LiquidTheme.focusStateBackground(
                     LiquidTheme.solidPill(context, primaryRestBg, 14f, focused = false),
-                    LiquidTheme.solidPill(context, primaryFocusBg, 14f, focused = true)
+                    LiquidTheme.solidPill(context, primaryFocusBg, 14f, focused = true, focusRingColor = LiquidTheme.FOCUS_PRIMARY)
                 )
             } else {
                 LiquidTheme.focusStateBackground(
@@ -1918,7 +1957,7 @@ class MainActivity : android.app.Activity() {
             setOnFocusChangeListener { v, f ->
                 val tv = v as TextView
                 if (primary) {
-                    tv.setTextColor(if (f) Color.WHITE else primaryText)
+                    tv.setTextColor(if (f) primaryFocusText else primaryText)
                 } else {
                     tv.setTextColor(if (f) (if (LiquidTheme.isJetBlack) Color.WHITE else 0xFF0F172A.toInt()) else LiquidTheme.TEXT_PRIMARY)
                 }
@@ -1977,7 +2016,7 @@ class MainActivity : android.app.Activity() {
             if (cat == AppCategory.UNINSTALL) continue
             val btn = TextView(this).apply {
                 text = cat.label
-                textSize = 13f
+                textSize = LiquidTheme.Type.LABEL
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 isFocusable = true
                 isClickable = true
@@ -2006,7 +2045,7 @@ class MainActivity : android.app.Activity() {
 
         appsHintLabel = TextView(this).apply {
             text = APPS_HINT_TEXT
-            textSize = 12.5f
+            textSize = LiquidTheme.Type.LABEL
             setTextColor(LiquidTheme.TEXT_SECONDARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -2014,7 +2053,7 @@ class MainActivity : android.app.Activity() {
         headerRow.addView(appsHintLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         uninstallAppsButton = TextView(this).apply {
             text = "Uninstall Apps"
-            textSize = 13f
+            textSize = LiquidTheme.Type.LABEL
             maxLines = 1
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
@@ -2065,7 +2104,7 @@ class MainActivity : android.app.Activity() {
 
         appsEmptyLabel = TextView(this).apply {
             text = "No apps found in this section"
-            textSize = 14f
+            textSize = LiquidTheme.Type.BODY
             setTextColor(LiquidTheme.TEXT_MUTED)
             gravity = Gravity.CENTER
             visibility = View.GONE
@@ -2121,7 +2160,7 @@ class MainActivity : android.app.Activity() {
         for (f in LiveFilter.values()) {
             val btn = TextView(this).apply {
                 text = f.label
-                textSize = 12.2f
+                textSize = LiquidTheme.Type.CAPTION
                 maxLines = 1
                 isSingleLine = true
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -2150,7 +2189,7 @@ class MainActivity : android.app.Activity() {
         // India + World, and every filter follows it.
         liveScopeButton = TextView(this).apply {
             maxLines = 1
-            textSize = 12.5f
+            textSize = LiquidTheme.Type.LABEL
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
             isClickable = true
@@ -2199,7 +2238,7 @@ class MainActivity : android.app.Activity() {
         liveSearchButton = TextView(this).apply {
             text = "🔍 Search"
             maxLines = 1
-            textSize = 12.5f
+            textSize = LiquidTheme.Type.LABEL
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
             isClickable = true
@@ -2219,7 +2258,7 @@ class MainActivity : android.app.Activity() {
         })
         liveHintLabel = TextView(this).apply {
             text = "OK to play"
-            textSize = 12.5f
+            textSize = LiquidTheme.Type.LABEL
             setTextColor(LiquidTheme.TEXT_SECONDARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -2244,7 +2283,7 @@ class MainActivity : android.app.Activity() {
         })
         liveStatusLabel = TextView(this).apply {
             text = "Loading channels…"
-            textSize = 14f
+            textSize = LiquidTheme.Type.BODY
             setTextColor(LiquidTheme.TEXT_MUTED)
             gravity = Gravity.CENTER
         }
@@ -2515,7 +2554,7 @@ class MainActivity : android.app.Activity() {
     private fun sectionHeader(text: String, icon: Int? = null): TextView {
         return TextView(this).apply {
             this.text = text
-            textSize = 14.5f
+            textSize = LiquidTheme.Type.BODY
             letterSpacing = 0.01f
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -3132,7 +3171,7 @@ class MainActivity : android.app.Activity() {
         }
         val title = TextView(this).apply {
             text = heading
-            textSize = 17f
+            textSize = LiquidTheme.Type.TITLE
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             maxLines = 2
@@ -3145,7 +3184,7 @@ class MainActivity : android.app.Activity() {
             // Long text (a show's full story) to read: large, sans, never cut.
             val bodyView = TextView(this).apply {
                 text = body
-                textSize = 16f
+                textSize = LiquidTheme.Type.BODY_LARGE
                 typeface = LiquidTheme.labelFont()
                 setLineSpacing(0f, 1.25f)
                 setTextColor(LiquidTheme.TEXT_PRIMARY)
@@ -3331,7 +3370,7 @@ class MainActivity : android.app.Activity() {
     private fun showBoostResultLabel(anchor: View, text: String): TextView {
         val label = TextView(this).apply {
             this.text = text
-            textSize = 12f
+            textSize = LiquidTheme.Type.CAPTION
             setTextColor(LiquidTheme.ACCENT_GREEN)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             background = LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_GREEN)
@@ -3366,6 +3405,7 @@ class MainActivity : android.app.Activity() {
             return
         }
         ramBoostRunning = true
+        stopRamPulse()
         val btn = ramBoostBtn
         val restBackground = btn.background
         val before = appRepo.availMemMb()
@@ -3410,11 +3450,87 @@ class MainActivity : android.app.Activity() {
             kotlinx.coroutines.delay(RAM_BOOST_RESULT_MS)
             label.animate().alpha(0f).setDuration(250).withEndAction { rootFrame.removeView(label) }.start()
             btn.background = restBackground
-            btn.setTextColor(LiquidTheme.TEXT_PRIMARY)
-            setIconOnly(btn, R.drawable.ic_line_zap)
             btn.scaleX = restScale()
             btn.scaleY = restScale()
             ramBoostRunning = false
+            ramGaugeLevel = -1
+            refreshRamGauge(after)
+        }
+    }
+
+    /**
+     * The Boost button as a RAM gauge (owner's spec): the icon's colour follows free memory, and a
+     * small battery-style bar under the icon fills as memory gets used.
+     *  > 300 MB free  blue    (fine, no boost needed)
+     *  150-300 MB     yellow  (filling up)
+     *  75-150 MB      orange  (heavy: a boost helps)
+     *  < 75 MB        red, slowly pulsing (boost now)
+     */
+    private fun installRamGauge(btn: TextView) {
+        val size = LiquidTheme.dp(this, ICON_BUTTON_DP)
+        val barW = LiquidTheme.dp(this, 16f)
+        val barH = LiquidTheme.dp(this, 3f)
+        val sideInset = (size - barW) / 2
+        val bottomInset = LiquidTheme.dp(this, 5f)
+        val topInset = size - bottomInset - barH
+        val track = GradientDrawable().apply {
+            cornerRadius = barH / 2f
+            setColor(if (LiquidTheme.isJetBlack) 0x40FFFFFF else 0x400F172A)
+        }
+        val fillShape = GradientDrawable().apply { cornerRadius = barH / 2f }
+        val fill = android.graphics.drawable.ClipDrawable(fillShape, Gravity.START, android.graphics.drawable.ClipDrawable.HORIZONTAL)
+        val layers = android.graphics.drawable.LayerDrawable(arrayOf(btn.background, track, fill))
+        for (i in 1..2) layers.setLayerInset(i, sideInset, topInset, sideInset, bottomInset)
+        btn.background = layers
+        ramGaugeTrack = track
+        ramGaugeFill = fill
+        refreshRamGauge()
+    }
+
+    private fun refreshRamGauge(knownAvailMb: Long? = null) {
+        if (!::ramBoostBtn.isInitialized || ramBoostRunning) return
+        val mi = android.app.ActivityManager.MemoryInfo()
+        (getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mi)
+        val availMb = knownAvailMb ?: (mi.availMem / (1024 * 1024))
+        val totalMb = (mi.totalMem / (1024 * 1024)).coerceAtLeast(1)
+        val level = when {
+            availMb > 300 -> RAM_LEVEL_OK
+            availMb >= 150 -> RAM_LEVEL_FILLING
+            availMb >= 75 -> RAM_LEVEL_HEAVY
+            else -> RAM_LEVEL_FULL
+        }
+        val color = when (level) {
+            RAM_LEVEL_OK -> LiquidTheme.FOCUS_PRIMARY
+            RAM_LEVEL_FILLING -> 0xFFFACC15.toInt()
+            RAM_LEVEL_HEAVY -> 0xFFF97316.toInt()
+            else -> 0xFFEF4444.toInt()
+        }
+        val btn = ramBoostBtn
+        val usedFraction = (1f - availMb.toFloat() / totalMb).coerceIn(0.05f, 1f)
+        (ramGaugeFill?.drawable as? GradientDrawable)?.setColor(color)
+        ramGaugeFill?.level = (usedFraction * 10_000).toInt()
+        // The focus tip under the button says the number too.
+        btn.contentDescription = "Boost RAM  •  ${availMb}MB free"
+        if (level != ramGaugeLevel) {
+            ramGaugeLevel = level
+            btn.setTextColor(color)
+            setIconOnly(btn, R.drawable.ic_line_zap)
+            // Icon nudged up a little so the bar fits under it inside the circle.
+            btn.setPadding(btn.paddingLeft, 0, btn.paddingRight, LiquidTheme.dp(this, 5f))
+            if (level == RAM_LEVEL_FULL) startRamPulse() else stopRamPulse()
+        }
+    }
+
+    private fun startRamPulse() {
+        ramPulseHandler.removeCallbacks(ramPulseTick)
+        ramPulseHandler.post(ramPulseTick)
+    }
+
+    private fun stopRamPulse() {
+        ramPulseHandler.removeCallbacks(ramPulseTick)
+        if (::ramBoostBtn.isInitialized) {
+            ramBoostBtn.animate().cancel()
+            ramBoostBtn.alpha = 1f
         }
     }
 
@@ -3669,7 +3785,7 @@ class MainActivity : android.app.Activity() {
             setPadding(LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 32f), LiquidTheme.dp(context, 16f))
         }
         standbyTimeText = TextView(this).apply {
-            textSize = 56f
+            textSize = LiquidTheme.Type.DISPLAY_XL
             setTextColor(0xFFF8FAFC.toInt())
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             letterSpacing = -0.02f
@@ -3677,12 +3793,12 @@ class MainActivity : android.app.Activity() {
             gravity = Gravity.CENTER
         }
         standbyDateText = TextView(this).apply {
-            textSize = 16f
+            textSize = LiquidTheme.Type.BODY_LARGE
             setTextColor(0xFF94A3B8.toInt())
             gravity = Gravity.CENTER
         }
         standbyStatusText = TextView(this).apply {
-            textSize = 13f
+            textSize = LiquidTheme.Type.LABEL
             setTextColor(LiquidTheme.ACCENT_CYAN)
             gravity = Gravity.CENTER
             setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f))
@@ -3857,13 +3973,13 @@ class MainActivity : android.app.Activity() {
         }
         panel.addView(TextView(this).apply {
             text = "Jarvis & Friday Notes"
-            textSize = 17f
+            textSize = LiquidTheme.Type.TITLE
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         val subtitle = TextView(this).apply {
             text = statusLine ?: "Updated ${snap.updatedAt}"
-            textSize = 12.5f
+            textSize = LiquidTheme.Type.LABEL
             setTextColor(LiquidTheme.TEXT_SECONDARY)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -3891,7 +4007,7 @@ class MainActivity : android.app.Activity() {
         fun sectionLabel(host: LinearLayout, text: String, topDp: Float) {
             host.addView(TextView(this).apply {
                 this.text = text
-                textSize = 12f
+                textSize = LiquidTheme.Type.CAPTION
                 letterSpacing = 0.12f
                 setTextColor(LiquidTheme.ACCENT_CYAN)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -3904,7 +4020,7 @@ class MainActivity : android.app.Activity() {
             if (text.isBlank()) return
             right.addView(TextView(this).apply {
                 this.text = text
-                textSize = 13f
+                textSize = LiquidTheme.Type.LABEL
                 setTextColor(color)
                 maxLines = lines
                 ellipsize = TextUtils.TruncateAt.END
@@ -4086,7 +4202,7 @@ class MainActivity : android.app.Activity() {
         standbyOverlay.alpha = 0f
         standbyOverlay.visibility = View.VISIBLE
         standbyOverlay.bringToFront()
-        standbyOverlay.animate().alpha(1f).setDuration(260L).start()
+        standbyOverlay.animate().alpha(1f).setDuration(LiquidTheme.Motion.NORMAL).start()
         standbyOverlay.requestFocus()
     }
 
@@ -4229,6 +4345,18 @@ class MainActivity : android.app.Activity() {
         val current = currentFocus ?: return false
         if (!isInside(current, mainCol)) return false
         // Moving down inside the same row (the apps grid) keeps the normal behaviour.
+        // A row named with nextFocusDownId wins (the hero's buttons name the pinned apps, so DOWN
+        // doesn't stop on the "Subscriptions" pill, which is nearer but at the far right).
+        if (current.nextFocusDownId != View.NO_ID) {
+            val named = mainCol.findViewById<View>(current.nextFocusDownId)
+            if (named is RecyclerView && named.isShown && (named.adapter?.itemCount ?: 0) > 0) {
+                val lm = named.layoutManager
+                lm?.findViewByPosition(0)?.let { return it.requestFocus() }
+                named.scrollToPosition(0)
+                named.post { (lm?.findViewByPosition(0) ?: named.getChildAt(0))?.requestFocus() }
+                return true
+            }
+        }
         val currentRow: View = rowOf(current) ?: (current.parent as? View ?: return false)
         val next = current.focusSearch(View.FOCUS_DOWN)
         if (next != null && isInside(next, currentRow)) return false
@@ -4461,6 +4589,12 @@ class MainActivity : android.app.Activity() {
         private const val UNDO_SECONDS = 5
         private const val WATCHED_LABEL = "✓  Watched"
         private const val ICON_BUTTON_DP = 34f
+        private const val RAM_GAUGE_INTERVAL_MS = 10_000L
+        private const val RAM_PULSE_EVERY_MS = 1_800L
+        private const val RAM_LEVEL_OK = 0
+        private const val RAM_LEVEL_FILLING = 1
+        private const val RAM_LEVEL_HEAVY = 2
+        private const val RAM_LEVEL_FULL = 3
         private const val ICON_DP = 17f
         private const val RAM_BOOST_ANIM_MS = 1400L
         private const val RAM_BOOST_RESULT_MS = 2600L

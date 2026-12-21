@@ -70,7 +70,7 @@ class LiveChannelAdapter(
         }
         // Channels without a logo: their initials on a coloured disc, not bare letters.
         val initials = TextView(ctx).apply {
-            textSize = 20f
+            textSize = LiquidTheme.Type.HEADLINE
             gravity = Gravity.CENTER
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -84,22 +84,22 @@ class LiveChannelAdapter(
         }
         card.addView(logo, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val badge = TextView(ctx).apply {
-            textSize = 12.5f
+            textSize = LiquidTheme.Type.LABEL
             typeface = LiquidTheme.labelFont(bold = true)
             setTextColor(Color.WHITE)
             background = LiquidTheme.solidPill(ctx, 0xB0000000.toInt(), 7f)
-            setPadding(LiquidTheme.dp(ctx, 5f), LiquidTheme.dp(ctx, 1f), LiquidTheme.dp(ctx, 5f), LiquidTheme.dp(ctx, 1f))
+            setPadding(LiquidTheme.dp(ctx, 6f), LiquidTheme.dp(ctx, 1f), LiquidTheme.dp(ctx, 6f), LiquidTheme.dp(ctx, 1f))
         }
         card.addView(badge, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
-            bottomMargin = LiquidTheme.dp(ctx, 5f)
-            marginEnd = LiquidTheme.dp(ctx, 5f)
+            bottomMargin = LiquidTheme.dp(ctx, 6f)
+            marginEnd = LiquidTheme.dp(ctx, 6f)
         })
         val ring = View(ctx).apply { isDuplicateParentStateEnabled = true }
         card.addView(ring, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         root.addView(card, LinearLayout.LayoutParams(w, h))
 
         val label = TextView(ctx).apply {
-            textSize = 15f
+            textSize = LiquidTheme.Type.BODY_LARGE
             typeface = LiquidTheme.labelFont()
             setTextColor(LiquidTheme.TEXT_SECONDARY)
             gravity = Gravity.CENTER
@@ -107,7 +107,7 @@ class LiveChannelAdapter(
             ellipsize = TextUtils.TruncateAt.END
         }
         root.addView(label, LinearLayout.LayoutParams(w, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = LiquidTheme.dp(ctx, 5f)
+            topMargin = LiquidTheme.dp(ctx, 6f)
         })
         return Holder(root, card, logo, initials, badge, ring, label)
     }
@@ -130,14 +130,21 @@ class LiveChannelAdapter(
     }
 
     private fun bindBadge(holder: Holder, ch: LiveChannel) {
-        val badgeText = when {
+        val warning = when {
             LiveTvRepository.isMarkedDead(ch.streamUrl) -> "Offline"
             ch.notAlwaysOn -> "Not 24/7"
-            ch.quality.isNotBlank() -> ch.quality
             else -> ""
         }
-        holder.badge.text = badgeText
-        holder.badge.visibility = if (badgeText.isEmpty()) View.GONE else View.VISIBLE
+        holder.badge.text = warning.ifEmpty { ch.quality }
+        // Warnings always show; the picture quality (1080p, 720p...) only on the focused card,
+        // so the grid isn't a wall of identical badges.
+        holder.qualityOnly = warning.isEmpty()
+        showBadge(holder, holder.card.hasFocus())
+    }
+
+    private fun showBadge(holder: Holder, focused: Boolean) {
+        val shown = holder.badge.text.isNotEmpty() && (!holder.qualityOnly || focused)
+        holder.badge.visibility = if (shown) View.VISIBLE else View.GONE
     }
 
     private fun bindSkeleton(holder: Holder) {
@@ -179,8 +186,14 @@ class LiveChannelAdapter(
                 if (bmp != null && holder.logo.tag == ch.logoUrl) {
                     fitLogo(holder, bmp)
                     holder.logo.setImageBitmap(bmp)
-                    holder.logo.background = if (LiquidTheme.isJetBlack && LiquidTheme.isDarkLogo(bmp))
-                        logoPlate(ctx) else null
+                    // Logos drawn on their own solid box (white, red...) get a plate of that same
+                    // colour, so every such tile shows one even rounded plate instead of a hard box.
+                    val boxColor = solidCornerColor(bmp)
+                    holder.logo.background = when {
+                        boxColor != null -> logoPlate(ctx, boxColor)
+                        LiquidTheme.isJetBlack && LiquidTheme.isDarkLogo(bmp) -> logoPlate(ctx, 0xE6F1F5F9.toInt())
+                        else -> null
+                    }
                     holder.initials.visibility = View.GONE
                 }
             }
@@ -194,6 +207,7 @@ class LiveChannelAdapter(
         val applyFocus = { focused: Boolean ->
             holder.label.setTextColor(if (focused) LiquidTheme.FOCUS_PRIMARY else LiquidTheme.TEXT_SECONDARY)
             LiquidTheme.applyFocusSpring(holder.root, focused, 1.12f, 5f)
+            showBadge(holder, focused)
         }
         applyFocus(holder.card.hasFocus())
         holder.card.setOnFocusChangeListener { _, focused -> applyFocus(focused) }
@@ -215,17 +229,36 @@ class LiveChannelAdapter(
         val badge: TextView,
         val ring: View,
         val label: TextView
-    ) : RecyclerView.ViewHolder(root)
+    ) : RecyclerView.ViewHolder(root) {
+        var qualityOnly = true
+    }
 
     /**
      * Gives every logo about the same visual area: a wide logo used to fill the card's width
      * and a square one its height, so some looked twice as big as others.
      */
-    /** A soft light plate behind a dark logo, inset like the logo itself. */
-    private fun logoPlate(ctx: android.content.Context): android.graphics.drawable.Drawable {
+    /** A plate behind the logo, inset like the logo itself. */
+    private fun logoPlate(ctx: android.content.Context, color: Int): android.graphics.drawable.Drawable {
         val inset = LiquidTheme.dp(ctx, 8f)
         return android.graphics.drawable.InsetDrawable(
-            LiquidTheme.solidPill(ctx, 0xE6F1F5F9.toInt(), 10f), inset, inset, inset, inset)
+            LiquidTheme.solidPill(ctx, color, 10f), inset, inset, inset, inset)
+    }
+
+    /** The logo's own background colour when all four corners are the same opaque colour, else null. */
+    private fun solidCornerColor(bmp: android.graphics.Bitmap): Int? {
+        if (bmp.width < 4 || bmp.height < 4) return null
+        val m = 1
+        val corners = try {
+            listOf(bmp.getPixel(m, m), bmp.getPixel(bmp.width - 1 - m, m),
+                bmp.getPixel(m, bmp.height - 1 - m), bmp.getPixel(bmp.width - 1 - m, bmp.height - 1 - m))
+        } catch (_: Exception) { return null }
+        if (corners.any { Color.alpha(it) < 250 }) return null
+        val c0 = corners[0]
+        val same = corners.all {
+            Math.abs(Color.red(it) - Color.red(c0)) < 18 && Math.abs(Color.green(it) - Color.green(c0)) < 18 &&
+                Math.abs(Color.blue(it) - Color.blue(c0)) < 18
+        }
+        return if (same) c0 else null
     }
 
     private fun fitLogo(holder: Holder, bmp: android.graphics.Bitmap) {

@@ -24,6 +24,46 @@ enum class ThemePreset(val id: Int, val label: String, val pillText: String) {
 }
 
 object LiquidTheme {
+    // ---- Design tokens. New UI uses these instead of raw numbers. ----
+
+    /** Type scale, in sp. Seven steps for the UI plus one for the standby clock. */
+    object Type {
+        const val CAPTION = 12f      // badges, small meta
+        const val LABEL = 13f        // buttons, chips, tabs' secondary text
+        const val BODY = 14f         // synopsis, rows in sheets
+        const val BODY_LARGE = 16f   // card titles, channel names
+        const val TITLE = 18f        // section and sheet headings (serif from here up)
+        const val HEADLINE = 20f
+        const val DISPLAY = 28f      // hero title
+        const val DISPLAY_XL = 56f   // standby clock
+    }
+
+    /** Spacing scale, in dp: a 4-step grid (2 for hairline gaps). */
+    object Space {
+        const val XXS = 2f
+        const val XS = 4f
+        const val S = 8f
+        const val M = 12f
+        const val L = 16f
+        const val XL = 24f
+        const val XXL = 32f
+    }
+
+    /** Corner radius, in dp. */
+    object Radius {
+        const val BADGE = 8f
+        const val CONTROL = 14f      // buttons, chips, channel tiles
+        const val CARD = 18f         // posters, hero, app tiles
+        const val SHEET = 24f
+    }
+
+    /** Animation lengths, in ms. */
+    object Motion {
+        const val FAST = 150L        // focus in/out, tips
+        const val NORMAL = 220L      // sliding pills, sheets
+        const val SLOW = 360L
+    }
+
     /** Active theme preset (Jet Black default, Midnight Ocean, Warm Cinema, Light, or Google TV Wallpapers). */
     var preset: ThemePreset = ThemePreset.JET_BLACK
 
@@ -83,8 +123,21 @@ object LiquidTheme {
     val ACCENT_GREEN: Int
         get() = if (isJetBlack) 0xFF10B981.toInt() else 0xFF059669.toInt()
 
+    /** Information pills (trending, % match): accent-tinted. Green means only "subscription OK". */
+    val INFO_TEXT: Int
+        get() = if (isJetBlack) mix(ACCENT_CYAN, Color.WHITE, 0.45f) else 0xFF075985.toInt()
+
+    val INFO_FILL: Int
+        get() = if (isJetBlack) mix(ACCENT_CYAN, 0xFF0B1220.toInt(), 0.78f) else mix(ACCENT_CYAN, Color.WHITE, 0.85f)
+
     val ACCENT_ROSE: Int
         get() = if (isJetBlack) 0xFFF43F5E.toInt() else 0xFFE11D48.toInt()
+
+    /** [a] blended toward [b] by [t] (0 = a, 1 = b), fully opaque: flat fills instead of see-through layers. */
+    fun mix(a: Int, b: Int, t: Float): Int {
+        fun ch(x: Int, y: Int) = (x + (y - x) * t).toInt().coerceIn(0, 255)
+        return Color.rgb(ch(Color.red(a), Color.red(b)), ch(Color.green(a), Color.green(b)), ch(Color.blue(a), Color.blue(b)))
+    }
 
     fun dp(context: Context, value: Float): Int =
         (value * context.resources.displayMetrics.density + 0.5f).toInt()
@@ -231,6 +284,18 @@ object LiquidTheme {
         return LayerDrawable(arrayOf(base, gloss)).apply {
             val inset = dp(context, 2f)
             setLayerInset(1, inset, inset, inset, dp(context, 8f))
+        }
+    }
+
+    /** "This one is open": the selected tab or filter. A solid accent tint, never white (white = focus). */
+    fun selectedPill(context: Context, cornerDp: Float): Drawable = GradientDrawable().apply {
+        cornerRadius = dpF(context, cornerDp)
+        if (isJetBlack) {
+            setColor(mix(FOCUS_CTA_FILL, 0xFF0B1220.toInt(), 0.35f))
+            setStroke(dp(context, 1.5f), mix(ACCENT_CYAN, 0xFF0B1220.toInt(), 0.2f))
+        } else {
+            setColor(mix(FOCUS_CTA_FILL, Color.WHITE, 0.78f))
+            setStroke(dp(context, 1.5f), FOCUS_CTA_FILL)
         }
     }
 
