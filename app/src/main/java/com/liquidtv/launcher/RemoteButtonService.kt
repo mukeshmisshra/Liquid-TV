@@ -181,10 +181,32 @@ class RemoteButtonService : AccessibilityService() {
         if (pendingPowerTarget != null && System.currentTimeMillis() < pendingPowerDeadline) {
             tryClickPendingPowerNode()
         }
+        // Own-TV setup the owner started: read the Wireless debugging pairing code off the Settings screen.
+        if (pkg != null && pkg.contains("settings") && com.liquidtv.launcher.data.SelfSetup.isWaiting()) {
+            readSetupScreen()
+        }
         if (pkg == KATNISS_PKG && evt.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             openGeminiVoice()
             return
         }
+    }
+
+    /** All text on screen (every window: the pairing dialog can sit above Settings). */
+    private fun readSetupScreen() {
+        val texts = ArrayList<String>()
+        fun walk(n: android.view.accessibility.AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 40 || texts.size > 400) return
+            n.text?.toString()?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
+            n.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        try {
+            val wins = windows
+            if (wins.isNullOrEmpty()) walk(rootInActiveWindow, 0) else wins.forEach { walk(it.root, 0) }
+        } catch (_: Exception) {
+            return
+        }
+        com.liquidtv.launcher.data.SelfSetup.onScreenText(this, texts)
     }
 
     override fun onInterrupt() = Unit

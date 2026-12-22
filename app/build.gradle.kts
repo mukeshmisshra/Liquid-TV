@@ -11,8 +11,15 @@ android {
         applicationId = "com.liquidtv.launcher"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.6.0"
+        versionCode = 9
+        versionName = "1.7.0"
+        // TVs are ARM. Leaving out x86 keeps Conscrypt's native library from doubling the APK.
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
+    }
+
+    packaging {
+        // BouncyCastle is only used to make one X.509 certificate; its post-quantum tables are dead weight.
+        resources.excludes += listOf("org/bouncycastle/pqc/**", "org/bouncycastle/x509/**")
     }
 
     buildTypes {
@@ -48,4 +55,8 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
+    // Own-TV setup: pair with the TV's Wireless debugging and grant LiquidTV's permissions (Apache-2.0).
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
 }

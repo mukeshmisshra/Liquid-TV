@@ -506,6 +506,10 @@ class MainActivity : android.app.Activity() {
         launcherResumed = true
         greetingText?.text = greetingLine()
         reviveRemoteServiceIfDead()
+        // A new TV (no full control yet): open "Set up this TV" once, by itself.
+        if (!prefs.isSetupSeen() && !com.liquidtv.launcher.data.SelfSetup.hasFullControl(this)) {
+            startActivity(Intent(this, SetupActivity::class.java))
+        }
         showNewDailyReport()
         scope.launch {
             val w = catalog.fetchShortWeather(this@MainActivity)
@@ -1087,6 +1091,7 @@ class MainActivity : android.app.Activity() {
             Triple(R.drawable.ic_line_movie, "Motion: ${cinemaBtn.text}  (OK to switch)") { toggleCinemaMode() },
             Triple(R.drawable.ic_line_palette, "Theme: ${LiquidTheme.preset.label}   ›") { showThemeChooser() },
             Triple(R.drawable.ic_line_notes, "Jarvis & Friday: what they did   ›") { showAgentNotebookSheet() },
+            Triple(R.drawable.ic_line_settings, "Set up this TV   ›") { startActivity(Intent(this, SetupActivity::class.java)) },
             Triple(R.drawable.ic_line_close, "Close") {}
         )
         showGlassActionSheet(

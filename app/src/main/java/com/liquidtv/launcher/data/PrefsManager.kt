@@ -108,6 +108,13 @@ class PrefsManager(context: Context) {
         setThemePreset(if (jetBlack) ThemePreset.JET_BLACK else ThemePreset.LIGHT)
     }
 
+    /** The "Set up this TV" screen was shown once (it opens by itself only the first time). */
+    fun isSetupSeen(): Boolean = prefs.getBoolean("setup_seen", false)
+
+    fun setSetupSeen() {
+        prefs.edit().putBoolean("setup_seen", true).apply()
+    }
+
     fun getGeminiApiKey(): String = prefs.getString(KEY_GEMINI_KEY, "") ?: ""
 
     fun setGeminiApiKey(key: String) {

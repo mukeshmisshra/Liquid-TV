@@ -21,7 +21,25 @@ That gives the launcher, content rows, Play, apps and the assistant.
 ## Full setup (same as the developer's TV)
 
 Ad blocking, the remote's ☰ picture popup, Jarvis & Friday's fixes and "what's playing" need a few
-permissions that Android TV only lets a computer grant, once, over ADB.
+permissions that Android TV normally only lets a computer grant, once, over ADB.
+
+### On the TV itself, no computer (Android 11 and newer)
+
+LiquidTV opens **Set up this TV** the first time it starts (later: **Status → Set up this TV**).
+Press OK on each row, top to bottom:
+
+1. **Home app**, then **Weather, voice and alerts** (location, microphone, notifications).
+2. **Remote helper**: turn on LiquidTV under Accessibility. LiquidTV needs it to read the pairing code in the next step.
+3. **Full control**: turn on Developer options if asked (**About → Build**, press OK 7 times), then
+   **Developer options → Wireless debugging → On → Pair device with pairing code**. Leave that dialog open:
+   LiquidTV reads the code, pairs with its own TV, gives itself the permissions below, switches
+   Wireless debugging off again and comes back by itself. It reads the screen only during these 10 minutes,
+   after you pressed Full control.
+4. **Ad blocking** (HaGeZi Pro++), and optionally your own **Gemini** key.
+
+If a TV refuses, or it runs Android 10 or older, use a computer once instead:
+
+### With a computer
 
 On the TV: **Settings → Device Preferences → About → Build** (press OK 7 times) to turn on Developer options,
 then **Developer options → USB debugging / Wireless debugging → On**. On a computer with
