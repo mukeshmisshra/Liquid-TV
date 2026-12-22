@@ -394,10 +394,17 @@ class AppRepository(
         return mi.lowMemory || (mi.totalMem > 0 && mi.availMem * 5 < mi.totalMem)
     }
 
-    fun killBackgroundProcesses(apps: List<AppEntry>): String {
+    /**
+     * Closes background apps. Never the ones the owner said to keep. [gentle] (the agents, on their
+     * own): not the app used last or ones that were opened again right after being closed either.
+     */
+    fun killBackgroundProcesses(apps: List<AppEntry>, gentle: Boolean = false): String {
+        if (!TvSenses.canCloseApps) return freeMemorySummary()
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val keep = OwnerRules.keptApps(context) + if (gentle) SelfRegret.leaveAlone(context) + setOfNotNull(AppWatch.lastUsedPkg) else emptySet()
+        if (gentle) SelfRegret.onClosed(apps.map { it.packageName }.toSet() - keep)
         for (app in apps) {
-            if (app.packageName != context.packageName) {
+            if (app.packageName != context.packageName && app.packageName !in keep) {
                 try {
                     am.killBackgroundProcesses(app.packageName)
                 } catch (_: Exception) {

@@ -1121,6 +1121,23 @@ class GeminiOverlay(
         activeJob?.cancel()
         orbView.setOrbState(GeminiSparkleView.State.THINKING)
 
+        // 0. The owner's standing rules ("raat 10 baje ke baad awaaz kam rakhna", "mere niyam batao"):
+        // first, or the volume block below would only turn it down now.
+        val aboutAgents = com.liquidtv.launcher.data.OwnerRules.answer(context, rawText) { findAppForRule(it) }
+            ?: if (com.liquidtv.launcher.data.AppWatch.asksForSlowApp(q)) com.liquidtv.launcher.data.AppWatch.answer(context)
+            else if (com.liquidtv.launcher.data.TeamRules.asksForRecord(q)) com.liquidtv.launcher.data.TrustRecord.describe(com.liquidtv.launcher.data.TrustRecord.current(context))
+            else null
+        if (aboutAgents != null) {
+            playChime(ToneGenerator.TONE_PROP_ACK)
+            orbView.setOrbState(GeminiSparkleView.State.STANDBY)
+            statusLabel.text = "✦ JARVIS & FRIDAY"
+            answerLabel.text = aboutAgents
+            answerLabel.visibility = View.VISIBLE
+            recordConversationTurn(rawText, aboutAgents)
+            speakOut(aboutAgents, listenForFollowUp = true)
+            return
+        }
+
         // 1. Hardware Volume / Mute / Unmute. Whole words only ("on" is not "song", "sound" is not
         // "soundtrack"), and the last direction word wins: "awaaz zyada hai, kam karo" turns it down.
         val volumeTalk = hasWord(q, "volume", "awaaz", "awaz", "aawaz", "sound", "audio", "आवाज़", "आवाज") &&
@@ -1253,6 +1270,19 @@ class GeminiOverlay(
                 answerLabel.visibility = View.VISIBLE
                 speakOut(weatherReply, listenForFollowUp = true)
             }
+            return
+        }
+
+        // 4.4 "Jarvis ne kya kiya?", "TV ki report batao": the agents' own report, not a guess by Gemini.
+        if (com.liquidtv.launcher.data.TeamRules.asksForReport(q)) {
+            val report = com.liquidtv.launcher.data.DailyReport.current(context, prefs)
+            playChime(ToneGenerator.TONE_PROP_ACK)
+            orbView.setOrbState(GeminiSparkleView.State.STANDBY)
+            statusLabel.text = "✦ JARVIS & FRIDAY"
+            answerLabel.text = report
+            answerLabel.visibility = View.VISIBLE
+            recordConversationTurn(rawText, report)
+            speakOut(com.liquidtv.launcher.data.DailyReport.spoken(report), listenForFollowUp = true)
             return
         }
 
@@ -1699,7 +1729,7 @@ class GeminiOverlay(
                 if (visibility == View.VISIBLE && aiResp != null) {
                     val (taggedAiText, picks) = aiResp
                     // Gemini decides what to remember about the user; strip those tags from speech.
-                    val rawAiText = AssistantMemory.applyTags(context, taggedAiText)
+                    val rawAiText = com.liquidtv.launcher.data.OwnerRules.applyTags(context, AssistantMemory.applyTags(context, taggedAiText)) { findAppForRule(it) }
                     val actionMatch = Regex("\\[ACTION:([A-Z0-9_]+)\\]").find(rawAiText)
                     val extraMatch = Regex("\\[(PLAY|SEARCH|OPEN_APP|WATCHLIST_ADD):([^\\]]+)\\]").find(rawAiText)
                     val actionTag = actionMatch?.groupValues?.getOrNull(1)
@@ -2110,6 +2140,7 @@ class GeminiOverlay(
             append(PlatformAccess.summaryForPrompt()).append(" ")
             append("Watchlist: ${watchlist.ifBlank { "empty" }}. ")
             append("Viewing taste: ${TasteProfile.summaryForPrompt()}. ")
+            append(com.liquidtv.launcher.data.TvHealth.line(context)).append(" ")
             val trendIntel = catalog.liveTrendingSummary.ifBlank { AgentNotebook.readSnapshot(context).webIntel }
             if (trendIntel.isNotBlank()) {
                 append("Live Google/Web Trending Shows & Movies (Jarvis & Friday): $trendIntel")
@@ -2201,6 +2232,21 @@ class GeminiOverlay(
         return q.replace(Regex("\\b(open|launch|start|run|kholo|khol|chalu|chalao|lagao|karo|karna|kar|do|please|pls|plz|bhai|app|application|ko|the|my|tv)\\b"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+    }
+
+    /**
+     * The app a spoken rule names, as package and label. Only a clear match: a rule runs by itself
+     * later, so "9 baje ka match" must not end up as some app with "match" in its name.
+     */
+    private fun findAppForRule(name: String): Pair<String, String>? {
+        val spoken = mapOf("यूट्यूब" to "youtube", "नेटफ्लिक्स" to "netflix", "हॉटस्टार" to "hotstar", "प्राइम वीडियो" to "prime video", "प्राइम" to "prime",
+            "स्मार्टट्यूब" to "smarttube", "स्मार्ट ट्यूब" to "smarttube", "सोनी लिव" to "sony liv", "सोनी" to "sony", "वीएलसी" to "vlc", "लाइव टीवी" to "live tv", "यूट्यूब म्यूजिक" to "youtube music")
+        val n = name.trim().lowercase().let { spoken[it] ?: it }
+        if (n.length < 2) return null
+        val app = findBestAppFromCleaned(n, installedAppsProvider()) ?: return null
+        val label = app.label.lowercase()
+        val clear = label == n || label.replace(" ", "") == n.replace(" ", "") || (n.length >= 3 && label.startsWith(n)) || !label.contains(n) && !n.contains(label)
+        return if (clear) app.packageName to app.label else null
     }
 
     private fun findBestAppFromCleaned(cleaned: String, apps: List<AppEntry>): AppEntry? {

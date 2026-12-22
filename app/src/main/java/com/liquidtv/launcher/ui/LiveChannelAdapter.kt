@@ -184,7 +184,6 @@ class LiveChannelAdapter(
             scope.launch {
                 val bmp = LiveTvRepository.loadLogo(ch.logoUrl, w, h, ctx)
                 if (bmp != null && holder.logo.tag == ch.logoUrl) {
-                    fitLogo(holder, bmp)
                     holder.logo.setImageBitmap(bmp)
                     // Logos drawn on their own solid box (white, red...) get a plate of that same
                     // colour, so every such tile shows one even rounded plate instead of a hard box.
@@ -192,8 +191,12 @@ class LiveChannelAdapter(
                     holder.logo.background = when {
                         boxColor != null -> logoPlate(ctx, boxColor)
                         LiquidTheme.isJetBlack && LiquidTheme.isDarkLogo(bmp) -> logoPlate(ctx, 0xE6F1F5F9.toInt())
+                        !LiquidTheme.isJetBlack && LiquidTheme.isLightLogo(bmp) -> logoPlate(ctx, 0xF01E293B.toInt())
                         else -> null
                     }
+                    // After the plate: a background with insets resets the view's own padding, and
+                    // wide logos then ran to the plate's edges.
+                    fitLogo(holder, bmp)
                     holder.initials.visibility = View.GONE
                 }
             }

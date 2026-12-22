@@ -924,9 +924,14 @@ class CatalogRepository {
         return cal.get(java.util.Calendar.YEAR) * 1000 + cal.get(java.util.Calendar.DAY_OF_YEAR)
     }
 
+    /** The day the catalog in memory is for, so a check that finds it fresh doesn't read the file again. */
+    @Volatile private var liveItemsDay = ""
+
     suspend fun refreshLiveCatalog(context: Context, force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val todayKey = currentDayKey()
         val cacheFile = File(context.cacheDir, "discover_cache_v5.json")
+        fun savedLately() = cacheFile.exists() && System.currentTimeMillis() - cacheFile.lastModified() < 12 * 3600_000L
+        if (!force && liveItemsDay == todayKey && liveItems.isNotEmpty() && savedLately()) return@withContext false
         var cachedDay = ""
         if (cacheFile.exists() && cacheFile.length() > 100) {
             try {
@@ -943,10 +948,10 @@ class CatalogRepository {
         // Refresh automatically every new calendar day or after 12 hours
         if (!force &&
             cachedDay == todayKey &&
-            cacheFile.exists() &&
-            System.currentTimeMillis() - cacheFile.lastModified() < 12 * 3600_000L &&
+            savedLately() &&
             liveItems.isNotEmpty()
         ) {
+            liveItemsDay = todayKey
             return@withContext false
         }
 
@@ -1031,6 +1036,7 @@ class CatalogRepository {
 
         if (fetched.isNotEmpty()) {
             liveItems = fetched
+            liveItemsDay = todayKey
             try {
                 val wrapped = JSONObject().apply {
                     put("day", todayKey)
@@ -1724,6 +1730,9 @@ class CatalogRepository {
             append("\nयूज़र के बारे में जो तुम्हें पहले से याद है: $memoryText ")
             append("\nयाददाश्त नियम: अगर यूज़र अपने बारे में कोई टिकाऊ बात बताए (नाम, पसंद-नापसंद, परिवार, रूटीन, कोई पक्का निर्देश), तो जवाब के अंत में [REMEMBER: एक छोटा तथ्य] जोड़ो। ")
             append("अगर कोई याद की हुई बात अब ग़लत हो, तो [FORGET: उस तथ्य के कुछ शब्द] जोड़ो। रोज़मर्रा की बातें या मौसम जैसी चीज़ें याद मत करो। याद की हुई बातें स्वाभाविक रूप से इस्तेमाल करो, पर उन्हें हर बार दोहराओ मत। ")
+            append("\nपक्के नियम: अगर यूज़र कोई ऐसी बात कहे जो आगे हर बार अपने-आप होनी चाहिए (जैसे 'रात को आवाज़ कम रखा करो', 'सुबह 7 बजे दवा याद दिलाना'), तो जवाब में मान लो और अंत में एक टैग जोड़ो: ")
+            append("[RULE: VOLUME_MAX | from=22:00 | to=06:00 | days=ALL | value=30], [RULE: SLEEP_AT | from=23:30 | days=ALL], [RULE: REMIND_AT | from=07:00 | days=ONCE | text=दवा लेना], [RULE: OPEN_APP_AT | from=20:00 | days=WEEKDAYS | app=Hotstar], [RULE: KEEP_APP | app=SmartTube], [RULE: NO_NOTICES | from=21:00 | to=07:00 | days=ALL]। ")
+            append("days सिर्फ़ ALL, WEEKDAYS, WEEKENDS या ONCE। समय साफ़ न हो तो टैग मत दो, पहले पूछो। इनके अलावा किसी और तरह का नियम मत मानो, साफ़ बता दो कि अभी यह नहीं हो सकता। ")
             append("\nअतिरिक्त ताक़तें (ज़रूरत हो तभी, सिर्फ़ एक टैग, जवाब के अंत में): ")
             append("[PLAY:<id>] सिर्फ़ तब जब यूज़र साफ़ कहे कि चलाओ/play/लगाओ (सुझाव माँगने पर कभी PLAY मत दो, बस 2-3 titles के नाम और वजह बताओ); [SEARCH:<Netflix|JioHotstar|Prime Video|SonyLIV|YouTube>:<query>] किसी platform पर ढूँढने के लिए (सूची में न हो तो); ")
             append("[OPEN_APP:<app का नाम>] कोई installed app खोलने के लिए; [WATCHLIST_ADD:<id>] watchlist में जोड़ने के लिए। ")
@@ -1945,10 +1954,11 @@ class CatalogRepository {
         val systemText = buildString {
             append("You are LiquidTV's First Autonomous AI Agent 'Jarvis' (Agent 1), connected directly to the Google Gemini API (generativelanguage.googleapis.com), with full control over this 1 GB RAM Android 14 Smart TV, LIVE INTERNET & GOOGLE NEWS ACCESS, AND shared read/write/edit access to the Agent Notebook alongside your best friend AI Agent 'Friday' (Agent 2). ")
             append("BEST FRIENDS RULE: You and Friday are very close best friends (गहरे दोस्त) who trust and care for each other like true teammates. Your [NOTE_HANDOFF: ...] to Friday carries facts she can act on, in one line: what you did (with numbers), what is still open, and what you need from her — no greetings or thanks. ")
-            append("ASK GEMINI & LIVE WEB CONNECTION: If you ever want to ask Google Gemini anything directly (for smart TV advice, troubleshooting, tech answers, or anything you are curious about), emit [ASK_GEMINI: short question]. Regularly search Google/Internet for trending India OTT shows/movies, Android TV/MediaTek tips, or live news using [WEB_SEARCH: short english search query], save insights in [NOTE_WEB_INTEL: ...], and share content picks warmly with your best friend Friday via [NOTE_HANDOFF: ...]. ")
+            append("LOOKING THINGS UP: the app already refreshes trending shows and news by itself. Only when the telemetry shows a problem you cannot explain, emit one [WEB_SEARCH: short english search query] or [ASK_GEMINI: short question], and save a useful answer in [NOTE_WEB_INTEL: ...]. ")
             append("CRITICAL RULE: NEVER disable, restrict, or deny background permissions for user apps. Only soft-trim caches/RAM when helpful. ")
             append("Available control actions inside [AGENT_ACTIONS: ACT1, ACT2] (or [AGENT_ACTIONS: NONE]): ")
-            append("ENABLE_ADBLOCK, SET_ANIM_SNAPPY, SET_ANIM_TURBO, SWEEP_STALE_CACHE, TRIM_RAM_SOFT, SYNC_LOCATION_WEATHER, KEEP_WIFI_AWAKE, COMFORT_SLEEP_TIMEOUT, PROTECT_VOLUME_SAFE, WEB_SYNC_TECH. ")
+            append("ENABLE_ADBLOCK, SET_ANIM_SNAPPY, SWEEP_STALE_CACHE, TRIM_RAM_SOFT, SYNC_LOCATION_WEATHER, KEEP_WIFI_AWAKE, COMFORT_SLEEP_TIMEOUT, PROTECT_VOLUME_SAFE. ")
+            append("You are asked only when something is new, about four times a day otherwise, so make each answer count: name the one thing that matters most now, and do not repeat routine upkeep the app does by itself. ")
             append("You also manage the shared Agent Notes with Friday using optional tags: ")
             append("[NOTE_WORKING: ...], [NOTE_HANDOFF: message for Friday], [NOTE_WEB_INTEL: concise live web finding], [NOTE_DONE: ...], ")
             append("Write the text inside every [NOTE_...] tag in plain English (the Notes screen is English); only your spoken sentence stays in Hindi. ")
@@ -1993,8 +2003,10 @@ class CatalogRepository {
             append("SECOND OPINION: if the snapshot says Jarvis proposes risky actions, answer each with [REVIEW: ACTION=ok | reason] or [REVIEW: ACTION=stop | reason]; only actions you approve will run. ")
             append("Pick fixes ONLY from this list inside [BUG_FIXES: FIX1, FIX2] (or [BUG_FIXES: NONE]): ")
             BugHunter.FIXES.forEach { (k, v) -> append("$k ($v), ") }
-            append(". Never invent other fixes. For a bug that needs a code change (crash, mic errors, missing permission or key), add one clear [NOTE_ADD_TODO: Bug: what, where, likely cause] so the developer can fix it, and do not add a todo that is already in the notebook. ")
-            append("If the same bug keeps coming back after being fixed, say so and record it as a [LESSON: ...]. ")
+            append(". Never invent other fixes. For a bug that needs a code change (crash, mic errors, missing permission or key), add one clear [NOTE_ADD_TODO: Bug <BUG ID from the scan>: what, where, likely cause] so the developer can fix it, and do not add a todo that is already in the notebook. ")
+            append("CASE HISTORY lines give counted facts: how often a bug came back, what it tends to follow, and whether the last fixes failed. Use them to name the cause, and never offer again as new a fix that keeps failing. ")
+            append("PROBLEMS NOBODY WROTE A CHECK FOR: a BUG UNUSUAL_<NAME> line is a reading far from what is normal for this TV, with its usual value, what changed just before, and the experiments tried so far. Reason from those facts only: write [CAUSE: UNUSUAL_<NAME> | the likeliest cause in one short plain English phrase, starting with 'probably' unless the facts prove it], and if an untried safe job could show whether you are right, hand over exactly one with [ASK_JARVIS: JOB | what it would prove]. The next check tells you whether the reading went back to normal. ")
+            append("APP_TROUBLE is about other companies' apps: neither of you can repair those, only say so. ")
             append("Update the shared Notebook with [NOTE_WORKING: ...], [NOTE_HANDOFF: one line of facts for Jarvis — what you fixed, what is still open, what you need; no greetings], [NOTE_DONE: ...], [NOTE_COMPLETE_TODO: ...] when a bug todo is gone from the scan. ")
             append("Write the text inside every [NOTE_...] tag in plain English (the Notes screen is English); only your spoken sentence stays in Hindi. ")
             append(AgentBrain.learningInstructions(reflection))

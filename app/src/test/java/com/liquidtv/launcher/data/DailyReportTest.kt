@@ -21,8 +21,8 @@ class DailyReportTest {
 
     @Test fun build_omitsEmptySections() {
         val r = DailyReport.build(listOf("Wi-Fi ठीक"), emptyList(), emptyList())
-        assertTrue(r.contains("कल क्या ठीक किया:"))
-        assertFalse(r.contains("आपकी ज़रूरत:"))
+        assertTrue(r.contains("क्या ठीक किया:"))
+        assertFalse(r.contains("क्या बाकी है:"))
         assertTrue(DailyReport.build(emptyList(), emptyList(), emptyList()).contains("सब ठीक चल रहा है"))
     }
 }

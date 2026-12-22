@@ -395,6 +395,31 @@ object LiquidTheme {
         return n > 12 && sum / n < 0.6
     }
 
+    /**
+     * Logos with white or pale parts on their outside (9XM's "9X", "AASTHA") vanish on the Light
+     * theme's cards: those get a dark plate. Only the outer edge counts, since white letters inside
+     * a red box (Aaj Tak) read well anywhere.
+     */
+    fun isLightLogo(bmp: android.graphics.Bitmap): Boolean {
+        val step = maxOf(1, minOf(bmp.width, bmp.height) / 32)
+        fun clear(x: Int, y: Int) =
+            x !in 0 until bmp.width || y !in 0 until bmp.height || Color.alpha(bmp.getPixel(x, y)) < 60
+        var pale = 0
+        var dark = 0
+        var edge = 0
+        for (y in 0 until bmp.height step step) for (x in 0 until bmp.width step step) {
+            val c = bmp.getPixel(x, y)
+            if (Color.alpha(c) <= 160) continue
+            if (!clear(x - step, y) && !clear(x + step, y) && !clear(x, y - step) && !clear(x, y + step)) continue
+            edge++
+            val light = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+            // Dark by its strongest channel, as in [isDarkLogo]: a red logo still reads on a dark plate.
+            if (light > 185) pale++ else if (maxOf(Color.red(c), Color.green(c), Color.blue(c)) < 100) dark++
+        }
+        // Dark parts would vanish on the dark plate instead, so a logo with both keeps the plain card.
+        return edge > 12 && pale > edge * 0.15 && dark < edge * 0.2
+    }
+
     private var nyRegular: Typeface? = null
     private var nySemibold: Typeface? = null
     private var nyBold: Typeface? = null

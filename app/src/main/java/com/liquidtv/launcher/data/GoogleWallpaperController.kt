@@ -157,6 +157,17 @@ object GoogleWallpaperController {
         loadCachedDiskWallpaper(context)
     }
 
+    /**
+     * Keeps the saved wallpaper (shown first, and when offline) from getting old. While the launcher is
+     * used it renews the file itself every few minutes, so this seldom has anything to do; the agents
+     * used to download and decode a full picture every 15 minutes only to throw it away.
+     */
+    suspend fun renewSavedWallpaper(context: Context, maxAgeMs: Long) {
+        val saved = File(context.cacheDir, CACHE_FILE)
+        if (saved.exists() && System.currentTimeMillis() - saved.lastModified() < maxAgeMs) return
+        fetchGoogleWallpaper(context, advanceNext = false)?.recycle()
+    }
+
     private fun fetchCuratedUrls(): List<String> {
         val now = System.currentTimeMillis()
         if (cachedUrls.isNotEmpty() && now - cachedUrlsAtMs < 30 * 60_000L) {

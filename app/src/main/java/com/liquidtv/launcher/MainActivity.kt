@@ -52,6 +52,7 @@ import com.liquidtv.launcher.data.LiveScope
 import com.liquidtv.launcher.data.LiveTvRepository
 import com.liquidtv.launcher.data.MediaItem
 import com.liquidtv.launcher.data.Platform
+import com.liquidtv.launcher.data.OwnerReport
 import com.liquidtv.launcher.data.PlatformAccess
 import com.liquidtv.launcher.data.PrefsManager
 import com.liquidtv.launcher.data.TasteProfile
@@ -574,6 +575,7 @@ class MainActivity : android.app.Activity() {
         unregisterNetworkCallback()
         tabSwitchHandler.removeCallbacksAndMessages(null)
         pendingTab = null
+        cancelFilterSwitch()
         clockHandler.removeCallbacks(clockTick)
         clockHandler.removeCallbacks(ramGaugeTick)
         stopRamPulse()
@@ -639,6 +641,7 @@ class MainActivity : android.app.Activity() {
         clockHandler.removeCallbacksAndMessages(null)
         heroRotateHandler.removeCallbacksAndMessages(null)
         tabSwitchHandler.removeCallbacksAndMessages(null)
+        filterSwitchHandler.removeCallbacksAndMessages(null)
         undoHandler.removeCallbacksAndMessages(null)
         if (::slidingTabPill.isInitialized) slidingTabPill.animate().cancel()
         if (::slidingTrendingPill.isInitialized) slidingTrendingPill.animate().cancel()
@@ -876,7 +879,7 @@ class MainActivity : android.app.Activity() {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
             },
             onRunTvAgent = {
-                TvGuardianAgent.runOptimizationCycle(this, catalog, artworkLoader, appRepo, prefs, allApps)
+                TvGuardianAgent.runOptimizationCycle(this, catalog, artworkLoader, appRepo, prefs, allApps, ownerAsked = true)
             },
             onDismiss = {
                 mainCol.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -1078,8 +1081,13 @@ class MainActivity : android.app.Activity() {
     }
 
     /** The Status chip's sheet: AdBlock, motion, Theme and notes (Inputs and RAM Boost have their own buttons). */
-    private fun showStatusSheet() {
-        val blocked = lastAdBlockResult?.let { "  (${it.blockedCount}/${it.totalTested} blocked)" } ?: ""
+    private fun showStatusSheet(focusRow: Int = 0) {
+        // A sheet opened from here comes back here, on the same row, with BACK.
+        fun child(row: Int, show: () -> Unit) {
+            show()
+            sheetBack = { showStatusSheet(row) }
+        }
+        val blocked = lastAdBlockResult?.let { "  (${it.blockedCount} of ${it.totalTested})" } ?: ""
         val rows = listOf(
             Triple(R.drawable.ic_line_tune, "Picture & sound modes   ›") {
                 if (!RemoteButtonService.showPictureModePopup()) showGlassActionSheet(
@@ -1090,10 +1098,10 @@ class MainActivity : android.app.Activity() {
                 )
             },
             // "›" = opens another sheet; Motion switches in place, so it says that instead.
-            Triple(R.drawable.ic_line_shield, "Ad blocking: ${AdBlockController.currentLabel(this)}$blocked   ›") { showAdBlockSheet() },
+            Triple(R.drawable.ic_line_shield, "Ad blocking: ${AdBlockController.currentLabel(this)}$blocked   ›") { child(1) { showAdBlockSheet() } },
             Triple(R.drawable.ic_line_movie, "Motion: ${cinemaBtn.text}  (OK to switch)") { toggleCinemaMode() },
-            Triple(R.drawable.ic_line_palette, "Theme: ${LiquidTheme.preset.label}   ›") { showThemeChooser() },
-            Triple(R.drawable.ic_line_notes, "Jarvis & Friday: what they did   ›") { showAgentNotebookSheet() },
+            Triple(R.drawable.ic_line_palette, "Theme: ${LiquidTheme.preset.label}   ›") { child(3) { showThemeChooser() } },
+            Triple(R.drawable.ic_line_notes, "Jarvis & Friday: what they did   ›") { child(4) { showAgentNotebookSheet() } },
             Triple(R.drawable.ic_line_settings, "Set up this TV   ›") { startActivity(Intent(this, SetupActivity::class.java)) },
             Triple(R.drawable.ic_line_close, "Close") {}
         )
@@ -1101,6 +1109,7 @@ class MainActivity : android.app.Activity() {
             heading = "TV Status",
             accent = LiquidTheme.FOCUS_PRIMARY,
             returnFocus = statusChip,
+            initialFocusIdx = focusRow,
             actions = rows.map { (_, label, fn) -> label to fn },
             icons = rows.map { it.first }
         )
@@ -1475,6 +1484,35 @@ class MainActivity : android.app.Activity() {
         slidingPill.background = LiquidTheme.selectedPill(this, cornerDp)
     }
 
+    private val filterSwitchHandler = Handler(Looper.getMainLooper())
+    private var pendingFilter: Pair<View, () -> Unit>? = null
+
+    /**
+     * Filters, like the tabs, change the page only once the remote rests on one: moving along them
+     * (or passing through on the way up) used to switch the rows on every step.
+     */
+    private fun switchFilterAfterRest(btn: View, wanted: Boolean, select: () -> Unit) {
+        if (wanted) {
+            cancelFilterSwitch()
+            pendingFilter = btn to select
+            filterSwitchHandler.postDelayed({ flushPendingFilter() }, TAB_SWITCH_DELAY_MS)
+        } else if (pendingFilter?.first === btn) cancelFilterSwitch()
+    }
+
+    private fun cancelFilterSwitch() {
+        filterSwitchHandler.removeCallbacksAndMessages(null)
+        pendingFilter = null
+    }
+
+    /** Applies the filter focus is resting on now; false when none was waiting. */
+    private fun flushPendingFilter(): Boolean {
+        val (btn, select) = pendingFilter ?: return false
+        cancelFilterSwitch()
+        if (!btn.isFocused) return false
+        select()
+        return true
+    }
+
     /** Selects the tab that focus is resting on, if its delayed switch hasn't run yet. */
     private fun flushPendingTab() {
         tabSwitchHandler.removeCallbacksAndMessages(null)
@@ -1504,7 +1542,7 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun buildForYouPage(): ScrollView {
-        val scroll = ScrollView(this).apply {
+        val scroll = com.liquidtv.launcher.ui.PageScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
             clipChildren = false
@@ -1625,7 +1663,7 @@ class MainActivity : android.app.Activity() {
      * Trending Now Hub (Movies, TV Shows & Web Series) with sliding sub-filter capsule.
      */
     private fun buildTrendingPage(): ScrollView {
-        val scroll = ScrollView(this).apply {
+        val scroll = com.liquidtv.launcher.ui.PageScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
             clipChildren = false
@@ -1684,13 +1722,10 @@ class MainActivity : android.app.Activity() {
                 isClickable = true
                 setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 6f))
                 setOnFocusChangeListener { _, hasFocus ->
-                    if (hasFocus && activeTrendingFilter != flt) {
-                        selectTrendingFilter(flt, animated = true)
-                    } else {
-                        styleTrendingFilterButtons()
-                    }
+                    switchFilterAfterRest(this, hasFocus && activeTrendingFilter != flt) { selectTrendingFilter(flt, animated = true) }
+                    styleTrendingFilterButtons()
                 }
-                setOnClickListener { selectTrendingFilter(flt, animated = true) }
+                setOnClickListener { cancelFilterSwitch(); selectTrendingFilter(flt, animated = true) }
             }
             trendingFilterButtons[flt] = btn
             filterRow.addView(btn)
@@ -1868,7 +1903,7 @@ class MainActivity : android.app.Activity() {
         // Five buttons on one line: a little less padding each, never wrapped.
         listOf(playBtn, detailsBtn, trailerBtn, watchlistBtn, geminiShortcutBtn).forEach { b ->
             b.maxLines = 1
-            b.setPadding(LiquidTheme.dp(this, 12f), b.paddingTop, LiquidTheme.dp(this, 12f), b.paddingBottom)
+            b.setPadding(LiquidTheme.dp(this, 10f), b.paddingTop, LiquidTheme.dp(this, 10f), b.paddingBottom)
         }
         actionRow.addView(playBtn, marginEndParams(6f))
         actionRow.addView(detailsBtn, marginEndParams(6f))
@@ -2009,13 +2044,10 @@ class MainActivity : android.app.Activity() {
                 isClickable = true
                 setPadding(LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 6f))
                 setOnFocusChangeListener { _, hasFocus ->
-                    if (hasFocus && activeAppCategory != cat) {
-                        selectAppCategory(cat, animated = true)
-                    } else {
-                        styleCatButtons()
-                    }
+                    switchFilterAfterRest(this, hasFocus && activeAppCategory != cat) { selectAppCategory(cat, animated = true) }
+                    styleCatButtons()
                 }
-                setOnClickListener { selectAppCategory(cat, animated = true) }
+                setOnClickListener { cancelFilterSwitch(); selectAppCategory(cat, animated = true) }
                 // UP from any category goes back to the "Apps" tab, not to whichever tab is
                 // geometrically nearest (that switched the page to For You / Trending).
                 setOnKeyListener { _, keyCode, event ->
@@ -2155,9 +2187,11 @@ class MainActivity : android.app.Activity() {
                 isClickable = true
                 setPadding(LiquidTheme.dp(context, 8.5f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 8.5f), LiquidTheme.dp(context, 6f))
                 setOnFocusChangeListener { _, hasFocus ->
-                    if (hasFocus && activeLiveFilter != f) selectLiveFilter(f, animated = true) else styleLiveFilterButtons()
+                    switchFilterAfterRest(this, hasFocus && activeLiveFilter != f) { selectLiveFilter(f, animated = true) }
+                    styleLiveFilterButtons()
                 }
                 setOnClickListener {
+                    cancelFilterSwitch()
                     // OK on a filter while the list failed to load tries again.
                     if (LiveTvRepository.channels.isEmpty()) loadLiveChannels(forceRefresh = true) else selectLiveFilter(f, animated = true)
                 }
@@ -2223,7 +2257,7 @@ class MainActivity : android.app.Activity() {
         headerRow.addView(filterClip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         // Search every channel (Indian and the world's sports and knowledge channels) by name.
         liveSearchButton = TextView(this).apply {
-            text = "🔍 Search"
+            text = "Search"
             maxLines = 1
             textSize = LiquidTheme.Type.LABEL
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -2313,10 +2347,11 @@ class MainActivity : android.app.Activity() {
     private fun styleLiveScopeButton() {
         if (!::liveScopeButton.isInitialized) return
         val b = liveScopeButton
-        b.text = "🌐 ${activeLiveScope.label}"
+        b.text = activeLiveScope.label
         b.background = if (b.hasFocus()) LiquidTheme.buttonFocusPill(this, 18f)
             else LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
         LiquidTheme.inkFocused(b, b.hasFocus(), LiquidTheme.TEXT_PRIMARY)
+        setLineIcon(b, R.drawable.ic_line_globe)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
         b.scaleY = b.scaleX
     }
@@ -2326,13 +2361,14 @@ class MainActivity : android.app.Activity() {
         val b = liveSearchButton
         val lit = b.hasFocus() || liveSearchQuery != null
         // While a search is shown the button names it, as the hint beside it may have no room.
-        b.text = liveSearchQuery?.let { "🔍 ${it.take(14)}" } ?: "🔍 Search"
+        b.text = liveSearchQuery?.take(14) ?: "Search"
         b.background = when {
             b.hasFocus() -> LiquidTheme.buttonFocusPill(this, 18f)
             lit -> LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_CYAN, 0x8C)
             else -> LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
         }
         LiquidTheme.inkFocused(b, b.hasFocus(), LiquidTheme.TEXT_PRIMARY)
+        setLineIcon(b, R.drawable.ic_line_search)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
         b.scaleY = b.scaleX
     }
@@ -2464,6 +2500,7 @@ class MainActivity : android.app.Activity() {
                 view()
             )
             genieOverlay.animateLaunch(originView) {
+                AutoPictureMode.onLiveChannel(AutoPictureMode.liveKind(ch.group))
                 val started = attempts.any { intent ->
                     try {
                         startActivity(intent); true
@@ -2471,8 +2508,10 @@ class MainActivity : android.app.Activity() {
                         false
                     }
                 }
-                if (!started) Toast.makeText(this@MainActivity, "Install VLC to play live channels", Toast.LENGTH_LONG).show()
-                else scheduleAsyncBoost()
+                if (!started) {
+                    AutoPictureMode.onLiveChannel(null)
+                    Toast.makeText(this@MainActivity, "Install VLC to play live channels", Toast.LENGTH_LONG).show()
+                } else scheduleAsyncBoost()
             }
         }
     }
@@ -2799,29 +2838,55 @@ class MainActivity : android.app.Activity() {
         val actions = presets.map { preset ->
             val label = if (current == preset) "✓  ${preset.label}" else preset.label
             label to { switchThemePreset(preset) }
-        }.toMutableList()
-        if (current == ThemePreset.GOOGLE_WALLPAPER) {
-            actions.add("Next Google TV Wallpaper" to {
-                loadGoogleWallpaper(advanceNext = true)
-            })
+        } + listOf<Pair<String, () -> Unit>>(
+            "Wallpaper options   ›" to { showWallpaperSheet(lastSheetBack) },
+            "Close" to {}
+        )
+        showGlassActionSheet(
+            heading = "Theme",
+            accent = LiquidTheme.ACCENT_CYAN,
+            returnFocus = statusChip,
+            initialFocusIdx = presets.indexOf(current).coerceAtLeast(0),
+            actions = actions,
+            swatches = presets.map { themeSwatch(it) }
+        )
+    }
+
+    /** A theme's own background and focus colour, side by side, to show beside its name. */
+    private fun themeSwatch(preset: ThemePreset): android.graphics.drawable.Drawable {
+        val (base, accent) = when (preset) {
+            ThemePreset.JET_BLACK -> 0xFF000000.toInt() to 0xFF38BDF8.toInt()
+            ThemePreset.MIDNIGHT_OCEAN -> 0xFF0A1F3D.toInt() to 0xFF22D3EE.toInt()
+            ThemePreset.WARM_CINEMA -> 0xFF3A1A10.toInt() to 0xFFFBBF24.toInt()
+            ThemePreset.LIGHT -> 0xFFF2F5FA.toInt() to 0xFF0284C7.toInt()
+            ThemePreset.GOOGLE_WALLPAPER -> 0xFF2F5D50.toInt() to 0xFF60A5FA.toInt()
         }
-        actions.add("Launch Google TV Ambient" to {
+        return GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(base, base, accent)).apply {
+            cornerRadius = LiquidTheme.dpF(this@MainActivity, 5f)
+            setStroke(LiquidTheme.dp(this@MainActivity, 1f), 0xFF94A3B8.toInt())
+        }
+    }
+
+    /** The Google TV wallpaper and screensaver options, apart from the themes; BACK returns to the themes. */
+    private fun showWallpaperSheet(themeBack: (() -> Unit)?) {
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (prefs.getThemePreset() == ThemePreset.GOOGLE_WALLPAPER) {
+            actions.add("Next wallpaper" to { loadGoogleWallpaper(advanceNext = true) })
+        }
+        actions.add("Show the Google TV screensaver" to {
             if (!GoogleWallpaperController.launchGoogleAmbient(this)) {
                 GoogleWallpaperController.openGoogleAmbientSettings(this)
             }
         })
-        actions.add("Google Ambient Settings" to {
-            GoogleWallpaperController.openGoogleAmbientSettings(this)
-        })
+        actions.add("Screensaver settings" to { GoogleWallpaperController.openGoogleAmbientSettings(this) })
         actions.add("Close" to {})
-
         showGlassActionSheet(
-            heading = "Theme & Google TV Wallpapers",
+            heading = "Wallpaper options",
             accent = LiquidTheme.ACCENT_CYAN,
             returnFocus = statusChip,
-            initialFocusIdx = current.id.coerceIn(0, presets.lastIndex),
             actions = actions
         )
+        sheetBack = { showThemeChooser(); sheetBack = themeBack }
     }
 
     private fun switchThemePreset(next: ThemePreset) {
@@ -3088,18 +3153,29 @@ class MainActivity : android.app.Activity() {
         val inWatchlist = prefs.isInWatchlist(item.id)
         val meta = listOf(item.year.toString(), "★ ${item.rating}", item.runtimeOrSeasons, item.tags.joinToString(" • "), item.platform.displayName)
             .filter { it.isNotBlank() }.joinToString("  •  ")
-        showGlassActionSheet(
+        fun page(story: String, cast: String) = buildString {
+            append(meta).append("\n\n")
+            append(ArtworkLoader.fitStory(story.ifBlank { "No story details yet for this title." }))
+            if (cast.isNotBlank()) append("\n\nCast: ").append(cast)
+        }
+        val bodyView = showGlassActionSheet(
             heading = item.title,
             accent = LiquidTheme.FOCUS_PRIMARY,
             returnFocus = returnFocus,
-            body = "$meta\n\n${item.synopsis.ifBlank { "No story details yet for this title." }}",
+            body = page(item.synopsis, ""),
             actions = listOf(
                 "▶  Play on ${item.platform.displayName}" to { launchMediaWithGenie(item, heroStage.playBtn) },
                 "▶  Watch Trailer" to { launchTrailerWithGenie(item, heroStage.trailerBtn) },
                 (if (inWatchlist) "✓  Remove from Watchlist" else "＋  Save to Watchlist") to { toggleWatchlistItem(item) },
                 "Close" to {}
             )
-        )
+        ) ?: return
+        // The longer story and the cast join the open sheet once they are found.
+        scope.launch {
+            val more = artworkLoader.loadStory(item)
+            if (!bodyView.isAttachedToWindow) return@launch
+            bodyView.text = page(if (more.text.length > item.synopsis.length) more.text else item.synopsis, more.cast)
+        }
     }
 
     private fun showMediaActions(item: MediaItem) {
@@ -3124,8 +3200,16 @@ class MainActivity : android.app.Activity() {
         )
     }
 
+    /** Where BACK goes from the open sheet (the sheet it was opened from), or null to close it. */
+    private var sheetBack: (() -> Unit)? = null
+
+    /** [sheetBack] of the sheet that just closed, for a button that opens one more level or the same sheet again. */
+    private var lastSheetBack: (() -> Unit)? = null
+
     private fun hideActionOverlay() {
         notesSheetOpen = false
+        lastSheetBack = sheetBack
+        sheetBack = null
         commitPendingUndo()
         appActionOverlay.visibility = View.GONE
         mainCol.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -3141,8 +3225,9 @@ class MainActivity : android.app.Activity() {
         initialFocusIdx: Int = 0,
         actions: List<Pair<String, () -> Unit>>,
         icons: List<Int?>? = null,
-        body: String? = null
-    ) {
+        body: String? = null,
+        swatches: List<android.graphics.drawable.Drawable>? = null
+    ): TextView? {
         overlayReturnFocus = returnFocus ?: currentFocus ?: tabButtons[activeTab]
         appActionOverlay.removeAllViews()
         val panel = LinearLayout(this).apply {
@@ -3177,17 +3262,9 @@ class MainActivity : android.app.Activity() {
                 maxWidth = LiquidTheme.dp(context, 640f)
             }
             bodyText = bodyView
-            val bodyScroll = ScrollView(this).apply {
-                isVerticalScrollBarEnabled = false
-                addView(bodyView)
-            }
-            panel.addView(bodyScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            panel.addView(bodyView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = LiquidTheme.dp(this@MainActivity, 16f)
             })
-            bodyScroll.post {
-                val cap = LiquidTheme.dp(this, 300f)
-                if (bodyScroll.height > cap) bodyScroll.layoutParams = bodyScroll.layoutParams.apply { height = cap }
-            }
         }
 
         val buttons = ArrayList<TextView>(actions.size)
@@ -3209,6 +3286,14 @@ class MainActivity : android.app.Activity() {
             }
             panel.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 420f)))
         }
+        // Read mode: the buttons sit side by side under the text, so the story gets the height.
+        val sideBySide = bodyText != null
+        val buttonRow = if (!sideBySide) buttonHost else LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+            panel.addView(this)
+        }
         for ((i, action) in actions.withIndex()) {
             val (label, fn) = action
             // A wide (read mode) sheet grows its focused button less, so it stays inside the panel.
@@ -3222,8 +3307,17 @@ class MainActivity : android.app.Activity() {
                 setLineIcon(btn, iconRes, 18f)
                 btn.compoundDrawablePadding = LiquidTheme.dp(this, 10f)
             }
+            swatches?.getOrNull(i)?.let { d ->
+                d.setBounds(0, 0, LiquidTheme.dp(this, 34f), LiquidTheme.dp(this, 18f))
+                btn.compoundDrawableTintList = null // its own colours, not the text's
+                btn.setCompoundDrawablesRelative(d, null, null, null)
+                btn.compoundDrawablePadding = LiquidTheme.dp(this, 12f)
+            }
             buttons.add(btn)
-            buttonHost.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            if (sideBySide) {
+                btn.maxLines = 1
+                buttonRow.addView(btn, marginEndParams(8f))
+            } else buttonRow.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = LiquidTheme.dp(this@MainActivity, 8f)
             })
         }
@@ -3233,10 +3327,10 @@ class MainActivity : android.app.Activity() {
             val b = buttons[i]
             val prev = buttons[(i - 1 + buttons.size) % buttons.size]
             val next = buttons[(i + 1) % buttons.size]
-            b.nextFocusUpId = prev.id
-            b.nextFocusDownId = next.id
-            b.nextFocusLeftId = b.id
-            b.nextFocusRightId = b.id
+            b.nextFocusUpId = if (sideBySide) b.id else prev.id
+            b.nextFocusDownId = if (sideBySide) b.id else next.id
+            b.nextFocusLeftId = if (sideBySide) prev.id else b.id
+            b.nextFocusRightId = if (sideBySide) next.id else b.id
         }
 
         // Block background hierarchy focus BEFORE showing overlay
@@ -3253,6 +3347,7 @@ class MainActivity : android.app.Activity() {
         targetBtn?.post {
             targetBtn.requestFocus()
         }
+        return bodyText
     }
 
     private fun scheduleAsyncBoost() {
@@ -3302,36 +3397,20 @@ class MainActivity : android.app.Activity() {
         }
     }
 
-    private fun isCinemaModeOn(): Boolean {
-        return try {
-            Settings.Global.getInt(contentResolver, "tv_picture_advance_video_mjc_effect", 2) == 0
-        } catch (_: Exception) {
-            true
-        }
-    }
-
     private fun updateCinemaPill() {
-        cinemaBtn.text = if (isCinemaModeOn()) "24p (Cinema)" else "Smooth"
+        cinemaBtn.text = if (PictureTuning.isMotionOff(this)) "Cinema (24p)" else "Smooth"
     }
 
     private fun toggleCinemaMode() {
-        val currentlyCinema = isCinemaModeOn()
-        val nextMjc = if (currentlyCinema) 2 else 0
-        val nextDnr = if (currentlyCinema) 2 else 0
-        val nextSharpness = if (currentlyCinema) 14 else 6
         try {
-            Settings.Global.putInt(contentResolver, "tv_picture_advance_video_mjc_effect", nextMjc)
-            Settings.Global.putInt(contentResolver, "tv_picture_advance_video_dnr", nextDnr)
-            Settings.Global.putInt(contentResolver, "tv_picture_advance_video_mpeg_nr", nextDnr)
-            Settings.Global.putInt(contentResolver, "tv_picture_video_adaptive_luma_control", nextDnr)
-            Settings.Global.putInt(contentResolver, "tv_picture_video_de_counter", 1)
-            Settings.Global.putInt(contentResolver, "tv_picture_video_4k_uhd_upscaling", 1)
-            Settings.Global.putInt(contentResolver, "picture_sharpness", nextSharpness)
-            Settings.Global.putInt(contentResolver, "sound_dialog_enhancement", 1)
-            Settings.Global.putInt(contentResolver, "sound_advanced_dialogue_enhancer", 1)
-            Settings.Global.putInt(contentResolver, "sound_advanced_volume_leveler", 1)
+            val next = if (PictureTuning.isMotionOff(this)) PictureTuning.Motion.SMOOTH else PictureTuning.Motion.CINEMA
+            PictureTuning.setMotion(this, next)
             updateCinemaPill()
-            val label = if (nextMjc == 0) "Cinema 24p Pro Picture ON" else "Smooth Motion 60fps Mode ON"
+            val label = when {
+                next == PictureTuning.Motion.CINEMA -> "Motion: Cinema (24p)"
+                PictureTuning.isMotionOff(this) -> "Game mode keeps motion off. Smooth starts in the other modes."
+                else -> "Motion: Smooth"
+            }
             Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
         } catch (_: SecurityException) {
             appRepo.openSystemSettings()
@@ -3614,51 +3693,64 @@ class MainActivity : android.app.Activity() {
         }
         refreshAdBlockStatus()
         if (profile == AdBlockProfile.OFF) {
-            Toast.makeText(this, "AdBlock paused (Automatic DNS)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Ad blocking paused", Toast.LENGTH_SHORT).show()
         } else {
-            runLiveAdBlockCheck(openSheet = false, toastPrefix = "${profile.label} active")
+            runLiveAdBlockCheck(openSheet = false, toastPrefix = "Ad blocking: ${profile.label}")
         }
     }
 
-    private fun runLiveAdBlockCheck(openSheet: Boolean = false, toastPrefix: String? = null) {
+    private fun runLiveAdBlockCheck(openSheet: Boolean = false, toastPrefix: String? = null, back: (() -> Unit)? = null) {
         scope.launch {
             val res = AdBlockController.verifyLiveBlocking()
             lastAdBlockResult = res
             refreshAdBlockStatus()
-            val summary = "${res.blockedCount}/${res.totalTested} ad servers blocked"
-            val msg = if (toastPrefix != null) "$toastPrefix • $summary" else "${AdBlockController.currentLabel(this@MainActivity)}: $summary"
-            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-            if (openSheet) showAdBlockSheet()
+            val summary = "${res.blockedCount} of ${res.totalTested} test ads blocked"
+            Toast.makeText(this@MainActivity, "${toastPrefix ?: "Ad blocking"}: $summary", Toast.LENGTH_LONG).show()
+            if (openSheet) {
+                showAdBlockSheet()
+                sheetBack = back
+            }
         }
     }
 
     private fun showAdBlockSheet() {
         val active = AdBlockController.currentProfile(this)
-        val liveSuffix = lastAdBlockResult?.let { " • ${it.blockedCount}/${it.totalTested} Blocked" } ?: ""
-        val actions = listOf(
-            "${if (active == AdBlockProfile.HAGEZI_PRO_PLUS) "✓ " else ""}HaGeZi Pro++ (Recommended • TV Safe)" to {
-                applyAdBlockProfile(AdBlockProfile.HAGEZI_PRO_PLUS)
-            },
-            "${if (active == AdBlockProfile.HAGEZI_ULTIMATE) "✓ " else ""}HaGeZi Ultimate (Max Strict AdBlock)" to {
-                applyAdBlockProfile(AdBlockProfile.HAGEZI_ULTIMATE)
-            },
-            "${if (active == AdBlockProfile.ADGUARD) "✓ " else ""}AdGuard DNS (Ad & Tracker Block)" to {
-                applyAdBlockProfile(AdBlockProfile.ADGUARD)
-            },
-            "Verify Live Ad-Block Test Now" to {
-                runLiveAdBlockCheck(openSheet = true)
-            },
-            "${if (active == AdBlockProfile.OFF) "✓ " else ""}⏸  Pause AdBlock (Automatic DNS)" to {
-                applyAdBlockProfile(AdBlockProfile.OFF)
-            },
-            "Close" to {}
+        val on = active != AdBlockProfile.OFF
+        fun mark(p: AdBlockProfile) = if (active == p) "✓  " else ""
+        val actions = mutableListOf<Pair<String, () -> Unit>>(
+            "${mark(AdBlockProfile.HAGEZI_PRO_PLUS)}Standard (best for TV)" to { applyAdBlockProfile(AdBlockProfile.HAGEZI_PRO_PLUS) },
+            "${mark(AdBlockProfile.HAGEZI_ULTIMATE)}Strict (some apps may stop working)" to { applyAdBlockProfile(AdBlockProfile.HAGEZI_ULTIMATE) },
+            "${mark(AdBlockProfile.ADGUARD)}AdGuard" to { applyAdBlockProfile(AdBlockProfile.ADGUARD) },
+            "Test it now" to { runLiveAdBlockCheck(openSheet = true, back = lastSheetBack) }
         )
+        val icons = mutableListOf<Int?>(null, null, null, null)
+        if (on) {
+            actions.add("Pause ad blocking" to { confirmPauseAdBlock(lastSheetBack) })
+            icons.add(R.drawable.ic_line_pause)
+        }
+        actions.add("Close" to {})
+        val result = lastAdBlockResult?.takeIf { on }?.let { "  •  ${it.blockedCount} of ${it.totalTested} ads blocked" } ?: ""
         showGlassActionSheet(
-            heading = "TV AdBlock Shield  •  ${AdBlockController.currentLabel(this)}$liveSuffix",
-            accent = if (active == AdBlockProfile.OFF) LiquidTheme.ACCENT_GOLD else LiquidTheme.ACCENT_GREEN,
+            heading = if (on) "Ad blocking is on$result" else "Ad blocking is off",
+            accent = if (on) LiquidTheme.ACCENT_GREEN else LiquidTheme.ACCENT_GOLD,
             returnFocus = statusChip,
-            actions = actions
+            actions = actions,
+            icons = icons
         )
+    }
+
+    /** One stray press used to switch ad blocking off for the whole TV. */
+    private fun confirmPauseAdBlock(adSheetBack: (() -> Unit)?) {
+        showGlassActionSheet(
+            heading = "Pause ad blocking? Ads will show in every app until you turn it on again.",
+            accent = LiquidTheme.ACCENT_GOLD,
+            returnFocus = statusChip,
+            actions = listOf(
+                "Keep it on" to { showAdBlockSheet(); sheetBack = adSheetBack },
+                "Pause" to { applyAdBlockProfile(AdBlockProfile.OFF) }
+            )
+        )
+        sheetBack = { showAdBlockSheet(); sheetBack = adSheetBack }
     }
 
     private fun showVoicePickerSheet(focusIdx: Int = 0) {
@@ -3927,111 +4019,81 @@ class MainActivity : android.app.Activity() {
     }
 
     /**
-     * Jarvis & Friday Notes. Left: the things you can do (Run, Fetch, mark a next step done,
-     * Close), the only focus stops. Right: what the agents report, as plain text that wraps
-     * instead of being cut mid-word. Run and Fetch keep the sheet open and show progress on
-     * the button; marking a step done uses the shared Undo countdown.
+     * What Jarvis & Friday fixed and what is still open, in a few lines of plain Hindi. Their own
+     * technical notes stay in the notebook. Checking again keeps the sheet open and shows progress
+     * on the button; marking a problem solved uses the shared Undo countdown.
      */
     private fun showAgentNotebookSheet(statusLine: String? = null, focusIdx: Int = 0) {
-        // A rebuild (e.g. Run finishing) removes the button showing "Undo (n)": settle that
+        // A rebuild (e.g. a check finishing) removes the button showing "Undo (n)": settle that
         // pending action first, so the new sheet shows it done instead of an orphaned countdown.
         commitPendingUndo()
-        val snap = AgentNotebook.readSnapshot(this)
+        val todos = DailyReport.openNotes(this)
         overlayReturnFocus = statusChip
         appActionOverlay.removeAllViews()
         notesSheetOpen = true
-        val ctx = this
-        fun dp(v: Float) = LiquidTheme.dp(ctx, v)
+        fun dp(v: Float) = LiquidTheme.dp(this, v)
 
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
             clipChildren = false
             clipToPadding = false
-            background = LiquidTheme.glassDrawable(context, 24f, true, LiquidTheme.ACCENT_CYAN, 0xF5)
-            setPadding(dp(24f), dp(20f), dp(24f), dp(20f))
+            background = LiquidTheme.sheetDrawable(context)
+            setPadding(dp(24f), dp(20f), dp(24f), dp(16f))
         }
         panel.addView(TextView(this).apply {
-            text = "Jarvis & Friday Notes"
+            text = "Jarvis & Friday"
             textSize = LiquidTheme.Type.TITLE
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         val subtitle = TextView(this).apply {
-            text = statusLine ?: "Updated ${snap.updatedAt}"
+            text = statusLine.orEmpty()
             textSize = LiquidTheme.Type.LABEL
             setTextColor(LiquidTheme.TEXT_SECONDARY)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            visibility = if (statusLine.isNullOrBlank()) View.GONE else View.VISIBLE
         }
         panel.addView(subtitle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(2f)
-            bottomMargin = dp(14f)
         })
+        val reportText = TextView(this).apply {
+            text = DailyReport.current(this@MainActivity, prefs)
+            textSize = LiquidTheme.Type.BODY_LARGE
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            setLineSpacing(0f, 1.2f)
+        }
+        panel.addView(reportText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10f)
+            bottomMargin = dp(8f)
+        })
+        // Their record so far: days run, repairs, mistakes.
+        panel.addView(TextView(this).apply {
+            text = com.liquidtv.launcher.data.TrustRecord.short(com.liquidtv.launcher.data.TrustRecord.current(this@MainActivity))
+            textSize = LiquidTheme.Type.LABEL
+            setTextColor(LiquidTheme.TEXT_SECONDARY)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16f) })
 
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            clipChildren = false
-            clipToPadding = false
-        }
-        val left = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
-        }
-        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(left, LinearLayout.LayoutParams(dp(270f), ViewGroup.LayoutParams.WRAP_CONTENT))
-        body.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(26f) })
-        panel.addView(body)
-
-        fun sectionLabel(host: LinearLayout, text: String, topDp: Float) {
-            host.addView(TextView(this).apply {
-                this.text = text
-                textSize = LiquidTheme.Type.CAPTION
-                letterSpacing = 0.12f
-                setTextColor(LiquidTheme.ACCENT_CYAN)
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(topDp)
-                bottomMargin = dp(4f)
-            })
-        }
-        fun infoLine(text: String, lines: Int, color: Int = LiquidTheme.TEXT_PRIMARY) {
-            if (text.isBlank()) return
-            right.addView(TextView(this).apply {
-                this.text = text
-                textSize = LiquidTheme.Type.LABEL
-                setTextColor(color)
-                maxLines = lines
-                ellipsize = TextUtils.TruncateAt.END
-                setLineSpacing(0f, 1.05f)
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(5f)
-            })
-        }
-
-        // ---- Left: actions
         val buttons = ArrayList<TextView>()
-        fun addButton(label: String, maxLines: Int = 1, onClick: (TextView) -> Unit): TextView {
+        fun addButton(label: String, onClick: (TextView) -> Unit) {
             lateinit var btn: TextView
-            btn = makeHeroButton(label, false, scaleTarget = 1.05f) { onClick(btn) }.apply {
+            btn = makeHeroButton(label, false, scaleTarget = 1.03f) { onClick(btn) }.apply {
                 id = View.generateViewId()
-                this.maxLines = maxLines
+                maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             buttons.add(btn)
-            left.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            panel.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(8f)
             })
-            return btn
         }
         var running = false
-        fun runAgents(btn: TextView, workingText: String, job: suspend () -> String) {
+        fun runAgents(btn: TextView, doneText: String, job: suspend () -> String) {
             if (running) return
             running = true
             val original = btn.text
-            btn.text = workingText
-            subtitle.text = "Working… the sheet updates when they finish"
+            btn.text = "काम चल रहा है…"
             val pulse = android.animation.ObjectAnimator.ofFloat(btn, View.ALPHA, 1f, 0.55f).apply {
                 duration = 650
                 repeatMode = android.animation.ValueAnimator.REVERSE
@@ -4039,7 +4101,15 @@ class MainActivity : android.app.Activity() {
                 start()
             }
             scope.launch {
-                val result = try { job() } catch (e: Exception) { "Failed: ${e.message ?: "error"}" }
+                val line = try {
+                    job()
+                    doneText
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("LiquidTV_Agents", "Run from the notes sheet failed: ${e.message}")
+                    "पूरा नहीं हो पाया, थोड़ी देर बाद फिर कोशिश करें"
+                }
                 pulse.cancel()
                 btn.alpha = 1f
                 btn.text = original
@@ -4047,66 +4117,40 @@ class MainActivity : android.app.Activity() {
                 refreshPersonalizedData()
                 updateHero(personalHero())
                 updateTrendingSpotlight(catalog.getTrendingSpotlight())
-                val line = "Updated just now  •  ${result.lines().firstOrNull().orEmpty().take(90)}"
                 if (notesSheetOpen) showAgentNotebookSheet(line, buttons.indexOf(btn).coerceAtLeast(0))
-                else Toast.makeText(this@MainActivity, result.take(120), Toast.LENGTH_LONG).show()
+                else Toast.makeText(this@MainActivity, line, Toast.LENGTH_LONG).show()
             }
         }
-        addButton("Run Jarvis & Friday") { b ->
-            runAgents(b, "Running…") {
-                TvGuardianAgent.runOptimizationCycle(this@MainActivity, catalog, artworkLoader, appRepo, prefs, allApps)
+        addButton("अभी जाँच करो") { b ->
+            runAgents(b, "जाँच अभी पूरी हुई") {
+                TvGuardianAgent.runOptimizationCycle(this@MainActivity, catalog, artworkLoader, appRepo, prefs, allApps, ownerAsked = true)
             }
         }
-        addButton("Fetch Trending Now") { b ->
-            runAgents(b, "Fetching…") { TvGuardianAgent.fetchTeamLiveWebIntel(this@MainActivity, catalog) }
+        addButton("ट्रेंडिंग शो ताज़ा करो") { b ->
+            runAgents(b, "ट्रेंडिंग शो ताज़ा हो गए") { TvGuardianAgent.fetchTeamLiveWebIntel(this@MainActivity, catalog) }
         }
-        val todos = snap.todoItems.take(3)
-        if (todos.isNotEmpty()) sectionLabel(left, "NEXT", 6f)
-        for (item in todos) {
-            val label = "✓  Mark done:  ${item.text}"
-            addButton(label, maxLines = 2) { b ->
+        val rules = com.liquidtv.launcher.data.OwnerRules.all(this)
+        addButton(if (rules.isEmpty()) "आपके नियम" else "आपके नियम (${rules.size})") { showOwnerRulesSheet() }
+        // One button per open problem (several notes can be about the same one).
+        for ((problem, notes) in todos.groupBy { OwnerReport.pending(it.text) }.entries.filter { it.key != null }.take(2)) {
+            val label = "✓  लिस्ट से हटाओ: $problem"
+            addButton(label) { b ->
                 when {
                     isUndoArmedOn(b) -> cancelPendingUndo()
                     b.tag == "done" -> Unit
                     else -> armUndo(b, label) {
-                        AgentNotebook.completeTodo(this, item.text, author = "Jarvis & Friday")
+                        notes.forEach { AgentNotebook.completeTodo(this, it.text, author = "Jarvis & Friday") }
+                        // Still broken? Then the next scan notes it again, but the owner has said not to list it.
+                        com.liquidtv.launcher.data.BugLedger.ownerDismissed(this, notes.map { it.text })
                         b.tag = "done"
-                        b.text = "✓  Done:  ${item.text}"
+                        b.text = "✓  हटा दिया: $problem"
                         b.alpha = 0.6f
+                        reportText.text = DailyReport.current(this, prefs)
                     }
                 }
             }
         }
         addButton("Close") { hideActionOverlay() }
-
-        // ---- Right: reports
-        val (report, reportAt) = DailyReport.read(this)
-        if (report.isNotBlank() && System.currentTimeMillis() - reportAt < 36 * 3600_000L) {
-            sectionLabel(right, "आज की रिपोर्ट", 0f)
-            infoLine(report, 7)
-        }
-        sectionLabel(right, "NOW", if (report.isNotBlank()) 8f else 0f)
-        infoLine("Jarvis — ${snap.workingOn}", 2)
-        infoLine("Friday — ${snap.agent2WorkingOn}", 2)
-        infoLine("Handoff — ${snap.handoffNote}", 2)
-        if (snap.webIntel.isNotBlank()) {
-            val ageMs = if (snap.webIntelAtMs > 0) System.currentTimeMillis() - snap.webIntelAtMs else -1L
-            val age = ageLabel(ageMs)
-            val stale = ageMs > 3L * 24 * 60 * 60 * 1000
-            sectionLabel(right, if (age.isBlank()) "WEB INTEL" else "WEB INTEL  •  ${age.uppercase()}", 8f)
-            infoLine(snap.webIntel, 2, if (stale) LiquidTheme.TEXT_SECONDARY else LiquidTheme.TEXT_PRIMARY)
-            if (stale) infoLine("Old — use Fetch Trending Now to refresh", 1, LiquidTheme.ACCENT_GOLD)
-        }
-        val done = snap.doneItems.takeLast(2).reversed()
-        if (done.isNotEmpty()) {
-            sectionLabel(right, "DONE", 8f)
-            done.forEach { infoLine("${it.stamp}  ${it.text}", 1, LiquidTheme.TEXT_SECONDARY) }
-        }
-        val lessons = AgentBrain.lessons(this).take(2)
-        if (lessons.isNotEmpty()) {
-            sectionLabel(right, "LEARNED", 8f)
-            lessons.forEach { infoLine("${it.text}  (${it.confidence}/10)", 2, LiquidTheme.TEXT_SECONDARY) }
-        }
 
         // Focus stays inside the sheet's buttons.
         for (i in buttons.indices) {
@@ -4118,26 +4162,38 @@ class MainActivity : android.app.Activity() {
         }
         mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         mainCol.clearFocus()
-        val width = (resources.displayMetrics.widthPixels - dp(2 * PAGE_SIDE_DP)).coerceAtMost(dp(860f))
-        appActionOverlay.addView(panel, FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        appActionOverlay.addView(panel, FrameLayout.LayoutParams(dp(560f), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         LiquidTheme.applyNewYorkTree(panel)
+        reportText.typeface = LiquidTheme.labelFont()
         appActionOverlay.visibility = View.VISIBLE
         appActionOverlay.bringToFront()
         val target = buttons.getOrNull(focusIdx) ?: buttons.first()
         target.post { target.requestFocus() }
     }
 
-    /** "just now", "3h ago", "2d ago", "5 weeks old". */
-    private fun ageLabel(ms: Long): String {
-        if (ms < 0) return ""
-        val h = ms / 3_600_000L
-        val d = h / 24
-        return when {
-            h < 1 -> "just now"
-            h < 24 -> "${h}h ago"
-            d < 14 -> "${d}d ago"
-            else -> "${d / 7} weeks old"
+    /** The owner's standing rules, one button each to take it off the list; [removed] can be brought back. */
+    private fun showOwnerRulesSheet(removed: com.liquidtv.launcher.data.OwnerRules.Rule? = null) {
+        val rules = com.liquidtv.launcher.data.OwnerRules.all(this)
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        rules.forEach { r ->
+            actions += "हटाओ: ${com.liquidtv.launcher.data.OwnerRules.describe(r)}" to {
+                com.liquidtv.launcher.data.OwnerRules.remove(this, r.id)
+                showOwnerRulesSheet(removed = r)
+            }
         }
+        removed?.let { r ->
+            actions += "वापस लाओ: ${com.liquidtv.launcher.data.OwnerRules.describe(r)}" to {
+                com.liquidtv.launcher.data.OwnerRules.add(this, r)
+                showOwnerRulesSheet()
+            }
+        }
+        actions += "Close" to {}
+        showGlassActionSheet(
+            heading = if (rules.isEmpty()) "अभी कोई नियम नहीं है। mic दबाकर कहिए: रात 10 बजे के बाद आवाज़ कम रखना" else "आपके नियम",
+            accent = LiquidTheme.FOCUS_PRIMARY,
+            returnFocus = statusChip,
+            actions = actions
+        )
     }
 
     private fun showClockAndSleepSheet() {
@@ -4270,6 +4326,7 @@ class MainActivity : android.app.Activity() {
         focusGuardInstalled = true
         window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener { old, new ->
             if (new == null) return@addOnGlobalFocusChangeListener
+            if (old != null) rewindLeftRow(old, new)
             val row = rowOf(new) as? RecyclerView
             if (row != null) {
                 var item: View = new
@@ -4285,6 +4342,18 @@ class MainActivity : android.app.Activity() {
                 focusRowItemWhenReady(list, pos)
             }
         }
+    }
+
+    /**
+     * A row the remote has left goes back to its first card (DOWN enters it there anyway): left
+     * scrolled, it hid its first cards, such as Netflix in Pinned Apps.
+     */
+    private fun rewindLeftRow(old: View, new: View) {
+        val row = rowOf(old) as? RecyclerView ?: return
+        if (row.layoutManager?.canScrollHorizontally() != true || isInside(new, row) || !isInside(new, mainCol)) return
+        row.postDelayed({
+            if (!row.hasFocus() && appActionOverlay.visibility != View.VISIBLE) row.scrollToPosition(0)
+        }, 250L)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -4307,9 +4376,16 @@ class MainActivity : android.app.Activity() {
                     if (focusActiveTabWhenEnteringTabs(View.FOCUS_RIGHT) || holdFocusAtRowEdge(View.FOCUS_RIGHT)) return true
             }
         }
-        if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN &&
-            focusFirstOptionOfNextRow()
-        ) return true
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+            // DOWN from a filter that hasn't switched yet: switch, and enter its row once the new
+            // cards are in place (the old ones are about to leave).
+            if (flushPendingFilter()) {
+                filterSwitchHandler.postDelayed({ focusFirstOptionOfNextRow() }, 150L)
+                return true
+            }
+            if (focusFirstOptionOfNextRow()) return true
+        }
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN && focusSelectedOptionAbove()) return true
         return super.dispatchKeyEvent(event)
     }
 
@@ -4379,6 +4455,35 @@ class MainActivity : android.app.Activity() {
         }
         if (target == null || !target.isShown) return false
         return target.requestFocus()
+    }
+
+    /**
+     * UP into the top bar lands on the open page's tab, and UP into a filter row on the filter that
+     * is on: the nearest button by distance was Settings (from Play Now) or a filter nobody chose.
+     */
+    private fun focusSelectedOptionAbove(): Boolean {
+        if (!::mainCol.isInitialized || !::topBar.isInitialized) return false
+        if (appActionOverlay.visibility == View.VISIBLE) return false
+        if (::standbyOverlay.isInitialized && standbyOverlay.visibility == View.VISIBLE) return false
+        val current = currentFocus ?: return false
+        if (!isInside(current, mainCol) || isInside(current, topBar)) return false
+        val next = current.focusSearch(View.FOCUS_UP) ?: return false
+        if (isInside(next, topBar)) {
+            (pageFor(activeTab) as? ScrollView)?.smoothScrollTo(0, 0)
+            return tabButtons[activeTab]?.requestFocus() == true
+        }
+        val row = rowOf(next) ?: return false
+        if (isInside(current, row)) return false
+        val target: View? = when {
+            trendingFilterButtons.values.any { it === next } -> trendingFilterButtons[activeTrendingFilter]
+            appCatButtons.values.any { it === next } || (::uninstallAppsButton.isInitialized && next === uninstallAppsButton) ->
+                if (activeAppCategory == AppCategory.UNINSTALL) uninstallAppsButton else appCatButtons[activeAppCategory]
+            liveFilterButtons.values.any { it === next } || (::liveScopeButton.isInitialized && next === liveScopeButton) ||
+                (::liveSearchButton.isInitialized && next === liveSearchButton) ->
+                if (liveSearchQuery != null) liveSearchButton else liveFilterButtons[activeLiveFilter]
+            else -> null
+        }
+        return target?.isShown == true && target.requestFocus()
     }
 
     /** The row a focusable belongs to: its list (RecyclerView), else its nearest horizontal LinearLayout. */
@@ -4531,7 +4636,9 @@ class MainActivity : android.app.Activity() {
         }
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             if (appActionOverlay.visibility == View.VISIBLE) {
+                val back = sheetBack
                 hideActionOverlay()
+                back?.invoke()
                 return true
             }
             if (isGeminiShowing()) {
@@ -4567,7 +4674,7 @@ class MainActivity : android.app.Activity() {
         private const val LIVE_PRELOAD_DELAY_MS = 6000L
         private const val RESUME_CHECKS_INTERVAL_MS = 5 * 60_000L
         private const val UNDO_SECONDS = 5
-        private const val WATCHED_LABEL = "✓  Watched"
+        private const val WATCHED_LABEL = "✓  Mark watched"
         private const val ICON_BUTTON_DP = 34f
         private const val RAM_GAUGE_INTERVAL_MS = 10_000L
         private const val RAM_PULSE_EVERY_MS = 1_800L

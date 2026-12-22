@@ -28,8 +28,8 @@ data class SubscriptionStatus(
  */
 object SubscriptionTracker {
 
-    private const val COLOR_GREEN = 0xD910B981.toInt()
-    private const val COLOR_AMBER = 0xE6F59E0B.toInt()
+    private const val COLOR_GREEN = 0xFF047857.toInt()
+    private const val COLOR_AMBER = 0xFFB45309.toInt()
     private const val COLOR_ROSE = 0xE6E11D48.toInt()
     private const val COLOR_MUTED = 0x99334155.toInt()
 

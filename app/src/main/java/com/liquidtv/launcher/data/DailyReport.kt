@@ -20,7 +20,7 @@ object DailyReport {
     }
 
     fun build(fixed: List<String>, lessons: List<String>, needsOwner: List<String>): String {
-        if (fixed.isEmpty() && lessons.isEmpty() && needsOwner.isEmpty()) return "सब ठीक चल रहा है, आपकी कोई ज़रूरत नहीं।"
+        if (fixed.isEmpty() && lessons.isEmpty() && needsOwner.isEmpty()) return "सब ठीक चल रहा है। आपको कुछ नहीं करना है।"
         return buildString {
             fun section(title: String, items: List<String>) {
                 if (items.isEmpty()) return
@@ -28,9 +28,9 @@ object DailyReport {
                 append(title)
                 items.take(3).forEach { append("\n• ").append(it) }
             }
-            section("कल क्या ठीक किया:", fixed)
+            section("क्या ठीक किया:", fixed)
             section("क्या सीखा:", lessons)
-            section("आपकी ज़रूरत:", needsOwner)
+            section("क्या बाकी है:", needsOwner)
         }
     }
 
@@ -51,17 +51,32 @@ object DailyReport {
     /** Builds and saves today's report from the notebook, lessons and subscriptions. */
     fun makeIfDue(context: Context, prefs: PrefsManager): Boolean {
         if (!isDue(read(context).second, Calendar.getInstance())) return false
+        save(context, current(context, prefs))
+        return true
+    }
+
+    /** Open notes, without the problems the owner took off the list: those stay off for a week, even when the next scan meets them again. */
+    fun openNotes(context: Context): List<AgentNoteItem> =
+        AgentNotebook.readSnapshot(context).todoItems.filterNot { t -> BugLedger.idIn(t.text)?.let { BugLedger.isMuted(context, it) } ?: false }
+
+    /** The report as one spoken answer to "Jarvis ne kya kiya?". */
+    fun spoken(report: String): String = report.lines().joinToString(" ") { line ->
+        val l = line.removePrefix("• ").trim()
+        if (l.endsWith(":") || l.endsWith("।")) l else "$l।"
+    }
+
+    /** The report as of now: what was fixed in the last 24 hours, and what is still open. */
+    fun current(context: Context, prefs: PrefsManager): String {
         val since = System.currentTimeMillis() - 24 * 3600_000L
         val snap = AgentNotebook.readSnapshot(context)
         val fixed = snap.doneItems
-            .filter { (it.id.removePrefix("d_").toLongOrNull() ?: 0L) > since }
-            .map { it.text.replace(Regex("""^\[[^\]]*\]\s*"""), "") }
-            .filterNot { it.startsWith("Bug scan:") || it.startsWith("Optimized TV") }
-            .distinct().takeLast(3)
-        val lessons = AgentBrain.lessons(context).take(3).map { it.text }
-        val needs = (snap.todoItems.map { it.text }.filter { it.startsWith("Bug") } +
-            listOfNotNull(SubscriptionTracker.expiringSoonAlert(prefs))).take(3)
-        save(context, build(fixed, lessons, needs))
-        return true
+            .filter { AgentNotebook.writtenAt(it) > since }
+            .mapNotNull { OwnerReport.done(it.text) }
+            .distinct().takeLast(2)
+        // What the agents learned is for them, not for the owner.
+        val lessons = emptyList<String>()
+        val needs = (openNotes(context).mapNotNull { OwnerReport.pending(it.text) }.distinct() +
+            listOfNotNull(SubscriptionTracker.expiringSoonAlert(prefs)?.let { "Subscription देख लें: $it" })).take(3)
+        return build(fixed, lessons, needs)
     }
 }

@@ -15,25 +15,25 @@ enum class AdBlockProfile(
 ) {
     HAGEZI_PRO_PLUS(
         id = "hagezi_pro_plus",
-        label = "HaGeZi Pro++ (TV Safe)",
+        label = "Standard",
         hostname = "x-hagezi-proplus.freedns.controld.com",
         shortBadge = "🛡 AdBlock"
     ),
     HAGEZI_ULTIMATE(
         id = "hagezi_ultimate",
-        label = "HaGeZi Ultimate (Max Strict)",
+        label = "Strict",
         hostname = "x-hagezi-ultimate.freedns.controld.com",
         shortBadge = "🛡 Max Ads"
     ),
     ADGUARD(
         id = "adguard",
-        label = "AdGuard DNS (Ad & Tracker Block)",
+        label = "AdGuard",
         hostname = "dns.adguard-dns.com",
         shortBadge = "🛡 AdGuard"
     ),
     OFF(
         id = "off",
-        label = "Paused (System Default DNS)",
+        label = "Paused",
         hostname = "",
         shortBadge = "⚠ Ads Off"
     ),
@@ -41,7 +41,7 @@ enum class AdBlockProfile(
     /** A Private DNS host that isn't one of the presets above (set in TV settings or by adb). */
     CUSTOM(
         id = "custom",
-        label = "Custom Private DNS",
+        label = "Custom",
         hostname = "",
         shortBadge = "🛡 Custom DNS"
     );

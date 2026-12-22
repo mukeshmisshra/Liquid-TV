@@ -82,7 +82,11 @@ class MediaWatchService : NotificationListenerService() {
         val md = c?.metadata
         val title = md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             ?: md?.getString(MediaMetadata.METADATA_KEY_TITLE)
+        val rankBefore = playbackRank
         playbackRank = activityRank(c?.playbackState?.state)
+        com.liquidtv.launcher.data.AppWatch.onPlayback(this, c?.packageName, c?.playbackState?.state)
+        // The show stopped: what was held back may be shown now.
+        if (rankBefore >= 2 && playbackRank < 2) Notices.next(this)
         AutoPictureMode.onMedia(this, c?.packageName, title, active)
     }
 

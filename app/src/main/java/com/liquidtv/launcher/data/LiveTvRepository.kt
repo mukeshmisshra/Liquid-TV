@@ -31,7 +31,9 @@ data class LiveChannel(
     /** From the worldwide business list, an English channel from abroad (Bloomberg, CNBC World): shown under Business. */
     val worldBusiness: Boolean = false,
     /** Country code from the playlist's tvg-id ("us" for "History.us@East"), or "". */
-    val country: String = ""
+    val country: String = "",
+    /** The channel without its feed, from tvg-id ("BloombergTV.us" for "BloombergTV.us@Asia"), or "". */
+    val channelId: String = ""
 )
 
 /** Which channels the Live TV filters look at; chosen with its own button beside the filters. */
@@ -194,6 +196,7 @@ object LiveTvRepository {
         val worldBusiness = readList(bizFile)
             .filter { it.streamUrl !in knownSoFar && it.country in ENGLISH_COUNTRIES && it.country != "in" }
             .filter { ch -> OTHER_LANGUAGE_FEEDS.none { it in ch.name.lowercase() } }
+            .let { oneFeedPerChannel(it) }
             .map { it.copy(worldBusiness = true, group = if ("business" in it.group.lowercase()) it.group else "Business;" + it.group) }
         val all = merged + worldKnowledge + worldBusiness
         Log.i(TAG, "Loaded ${all.size} channels (${all.count { it.isHindi }} Hindi, ${all.count { it.worldSports }} world sports, ${worldKnowledge.size} world knowledge, ${worldBusiness.size} world business), refreshed=$stale in ${System.currentTimeMillis() - started}ms")
@@ -390,6 +393,17 @@ object LiveTvRepository {
         return out
     }
 
+    /**
+     * One card per channel: Bloomberg alone came as ten near-identical feeds (Asia, Europe, "Live
+     * Event"...). The plain feed (shortest name) is kept, and event-only feeds are dropped.
+     */
+    internal fun oneFeedPerChannel(list: List<LiveChannel>): List<LiveChannel> {
+        val usable = list.filterNot { "live event" in it.name.lowercase() }
+        val best = usable.groupBy { it.channelId.ifBlank { it.name.lowercase() } }
+            .values.map { feeds -> feeds.minByOrNull { it.name.length }!!.streamUrl }.toHashSet()
+        return usable.filter { it.streamUrl in best }.distinctBy { it.streamUrl }
+    }
+
     private fun channelFrom(info: String, url: String): LiveChannel? {
         if (!url.startsWith("http")) return null
         val title = info.substringAfterLast("\",", "").ifBlank { info.substringAfterLast(",") }.trim()
@@ -408,7 +422,8 @@ object LiveTvRepository {
             isHindi = false,
             quality = quality,
             notAlwaysOn = title.contains("Not 24/7", ignoreCase = true),
-            country = attr("tvg-id").substringBefore("@").substringAfterLast(".", "").lowercase()
+            country = attr("tvg-id").substringBefore("@").substringAfterLast(".", "").lowercase(),
+            channelId = attr("tvg-id").substringBefore("@")
         )
     }
 

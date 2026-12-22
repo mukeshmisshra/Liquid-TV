@@ -126,6 +126,9 @@ object LatestRelease {
             )
         }
         if (latest.firstYear > 0 && latest.firstYear > item.year) return item
+        // JustWatch gives a show's own first year: an older show is another one of the same name
+        // (India's 2026 "Akka" got the Japanese 2014 one's poster and seasons).
+        if (item.id.startsWith(ArtworkLoader.JUSTWATCH_ID) && latest.firstYear > 0 && latest.firstYear < item.year - 1) return item
         val ourSeasons = Regex("""(\d+)\s*Season""").find(item.runtimeOrSeasons)?.groupValues?.get(1)?.toIntOrNull()
             ?: SEASON_IN_TITLE.find(item.title)?.groupValues?.get(2)?.toIntOrNull() ?: 0
         if (latest.season <= ourSeasons && latest.year <= item.year) return item

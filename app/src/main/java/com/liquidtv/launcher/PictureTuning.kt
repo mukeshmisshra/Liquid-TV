@@ -13,7 +13,8 @@ import java.util.Calendar
  * and also re-asserts the tuning if the TV menu reset it.
  *
  * Night (22:00–06:00): backlight 75 (Energy Saving keeps 60), warm colour temperature (except
- * Game) and low blue light "Low"; daytime restores each mode's normal values.
+ * Game), low blue light "Low" and less bass; daytime restores each mode's normal values. From 19:00
+ * the backlight comes down to the night level in small steps instead of all at once at 22:00.
  *
  * Per mode the user can pick "Original" (the TV's values read on 2026-12-11, see
  * picture_mode_baseline.txt) instead of the expert tuning.
@@ -101,28 +102,59 @@ object PictureTuning {
     private const val K_LEVELER = "sound_advanced_volume_leveler"   // 0 Off, 1 On
     private const val K_BASS = "sound_bass"                         // 0..100, 50 flat (g_audio__aud_bass)
 
+    // The TV's own 5-band equalizer (g_fusion_sound__equalizer_*). The TV gives no range for it, so the
+    // tuning stays inside the values the TV itself had (0..30): a higher number lifts that band.
+    private val EQ_KEYS = listOf("120hz", "500hz", "1500hz", "5000hz", "10000hz").map { "sound_equalizer_detail_$it" }
+    private const val K_SOUND_STYLE = "sound_style" // 0 = User: only then are the equalizer bands the TV's to follow
+
+    /** Not a picture mode: the sound of a news channel, played with the Standard picture. */
+    const val NEWS_SOUND = 100
+
     /**
      * Sound that suits each picture mode, so picking a picture mode also gives its best sound:
      * Movie = full dynamics (no leveler) with clear dialogue; Sport = stadium feel, commentary
      * lifted; Game = Dolby game mode, nothing that delays or flattens effects; Energy = news-style
-     * voice focus; Standard/Vivid = balanced everyday sound. Dolby Atmos stays on everywhere.
+     * voice focus; Standard = balanced everyday sound. Dolby Atmos stays on everywhere.
+     * [eq]: 120 Hz, 500 Hz, 1.5 kHz (voices), 5 kHz (clarity), 10 kHz (air).
      */
-    private fun sound(mode: Int, dolbyMode: Int, dialog: Int, virtualizer: Int, leveler: Int, bass: Int = 50) =
-        mode to linkedMapOf(
-            K_SOUND_MODE to dolbyMode, K_ATMOS to 1, K_DIALOG to dialog,
-            K_VIRTUALIZER to virtualizer, K_LEVELER to leveler, K_BASS to bass
-        )
+    private fun sound(
+        mode: Int, dolbyMode: Int, dialog: Int, virtualizer: Int, leveler: Int, bass: Int, eq: List<Int>, atmos: Int = 1
+    ) = mode to linkedMapOf(
+        K_SOUND_MODE to dolbyMode, K_ATMOS to atmos, K_DIALOG to dialog,
+        K_VIRTUALIZER to virtualizer, K_LEVELER to leveler, K_BASS to bass
+    ).apply { EQ_KEYS.zip(eq).forEach { (k, v) -> put(k, v) } }
 
+    private val MOVIE_EQ = listOf(10, 0, 8, 15, 12)
     private val SOUND: Map<Int, Map<String, Int>> = mapOf(
-        sound(MOVIE, 2, 1, 1, 0, bass = 55),
-        sound(STANDARD, 8, 1, 1, 1, bass = 50),
-        sound(VIVID, 2, 1, 1, 0, bass = 55),      // Vivid sounds like Movie (user's choice)
-        sound(SPORT, 9, 2, 1, 1, bass = 52),
-        sound(GAME, 4, 0, 1, 0, bass = 55),
-        sound(ENERGY, 5, 2, 0, 1, bass = 48),
+        sound(MOVIE, 2, 1, 1, 0, bass = 55, eq = MOVIE_EQ),
+        sound(STANDARD, 8, 1, 1, 1, bass = 50, eq = listOf(0, 0, 8, 15, 10)),
+        sound(VIVID, 2, 1, 1, 0, bass = 55, eq = MOVIE_EQ),      // Vivid sounds like Movie (user's choice)
+        sound(SPORT, 9, 2, 1, 1, bass = 52, eq = listOf(5, 0, 18, 20, 8)),
+        sound(GAME, 4, 0, 1, 0, bass = 55, eq = listOf(10, 0, 5, 20, 15)),
+        sound(ENERGY, 5, 2, 0, 1, bass = 48, eq = listOf(0, 0, 20, 18, 5)),
         // Music: Dolby Music, wide stage, full dynamics, no dialogue lift, extra bass.
-        sound(MUSIC, 3, 0, 1, 0, bass = 65)
+        sound(MUSIC, 3, 0, 1, 0, bass = 65, eq = listOf(15, 0, 0, 15, 15)),
+        sound(NEWS_SOUND, 5, 2, 0, 1, bass = 48, eq = listOf(0, 0, 20, 18, 5))
     )
+
+    /** The TV's sound as read on 2026-12-12, before LiquidTV first set it ("Tuning: Original"). */
+    private val ORIGINAL_SOUND = sound(0, 2, 1, 1, 1, bass = 50, eq = listOf(0, 0, 0, 30, 25), atmos = 0).second
+
+    /** The TV-wide sound a picture mode plays with: Standard gives way to the News sound on a news channel. */
+    fun soundProfile(baseMode: Int, news: Boolean): Int = if (news && baseMode == STANDARD) NEWS_SOUND else baseMode
+
+    /** The tuned sound values of a mode or of [NEWS_SOUND]. */
+    fun soundOf(profile: Int): Map<String, Int> = SOUND[profile].orEmpty()
+
+    /** True while a news channel is on ([AutoPictureMode] sets it). */
+    @Volatile var newsOn = false
+        private set
+
+    fun setNews(c: Context, on: Boolean) {
+        if (newsOn == on) return
+        newsOn = on
+        currentMode(c).let { if (it >= 0) applyFor(c, it) }
+    }
 
     private fun profile(
         backlight: Int, contrast: Int, saturation: Int, sharpness: Int, temp: Int, gamma: Int,
@@ -214,6 +246,74 @@ object PictureTuning {
         return h >= 22 || h < 6
     }
 
+    private const val EVENING_START_MIN = 19 * 60
+    private const val EVENING_STEP_MIN = 15
+    const val EVENING_STEPS = 12 // 19:00 to 22:00, a quarter of an hour each
+
+    /** 1..[EVENING_STEPS] between 19:00 and 22:00, else 0. */
+    fun eveningStep(now: Calendar = Calendar.getInstance()): Int {
+        if (forceNight != null) return 0
+        val min = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        return if (min in EVENING_START_MIN until EVENING_START_MIN + EVENING_STEPS * EVENING_STEP_MIN)
+            (min - EVENING_START_MIN) / EVENING_STEP_MIN + 1 else 0
+    }
+
+    /** Changes whenever the time of day asks for other values: day 0, evening 1..12, night 100. */
+    fun timePhase(): Int = if (isNight()) 100 else eveningStep()
+
+    /** Backlight [v] at this time of day. [ownerSet]: the owner chose it, so only the night rule lowers it. */
+    fun dimmed(v: Int, night: Boolean, evening: Int, hdr: Boolean, ownerSet: Boolean): Int {
+        val low = if (hdr) NIGHT_HDR_BACKLIGHT else NIGHT_BACKLIGHT
+        return when {
+            night -> minOf(v, low)
+            evening > 0 && !ownerSet -> minOf(v, 100 - (100 - low) * evening / EVENING_STEPS)
+            else -> v
+        }
+    }
+
+    private const val NIGHT_BASS_CUT = 10
+    private const val NIGHT_BASS_FLOOR = 45
+
+    /** Bass goes through walls: less of it at night, never thinner than [NIGHT_BASS_FLOOR] unless it already was. */
+    fun nightBass(v: Int): Int = if (v <= NIGHT_BASS_FLOOR) v else maxOf(NIGHT_BASS_FLOOR, v - NIGHT_BASS_CUT)
+
+    /** The daytime bass that gives [v] at night, so bass the owner picks at night is what they keep hearing. */
+    fun dayBass(v: Int): Int = if (v <= NIGHT_BASS_FLOOR) v else minOf(100, v + NIGHT_BASS_CUT)
+
+    /** The owner's Motion choice from the Status sheet; null = each mode's own tuning. */
+    enum class Motion { CINEMA, SMOOTH }
+
+    private const val K_MOTION = "motion_choice"
+
+    fun motionChoice(c: Context): Motion? =
+        prefs(c).getString(K_MOTION, null)?.let { v -> Motion.values().firstOrNull { it.name == v } }
+
+    /** Motion level for a mode tuned to [tuned]: Cinema turns smoothing off, Smooth never leaves it off. Game stays off (lag). */
+    fun motionValue(choice: Motion?, tuned: Int, game: Boolean): Int = when {
+        game || choice == null -> tuned
+        choice == Motion.CINEMA -> 0
+        else -> maxOf(tuned, 1)
+    }
+
+    /**
+     * Sets motion smoothing only (it used to change sharpness, noise reduction and sound as well),
+     * and remembers it, so neither a picture-mode change nor Friday's drift check undoes it.
+     */
+    fun setMotion(c: Context, choice: Motion) {
+        prefs(c).edit().putString(K_MOTION, choice.name).apply()
+        val mode = currentMode(c)
+        val value = expected(c, mode)[K_MJC] ?: motionValue(choice, 1, game = false)
+        Settings.Global.putInt(c.contentResolver, K_MJC, value)
+        lastApplyMs = System.currentTimeMillis()
+    }
+
+    /** True when motion smoothing is off right now. */
+    fun isMotionOff(c: Context): Boolean = try {
+        Settings.Global.getInt(c.contentResolver, K_MJC, 1) == 0
+    } catch (_: Exception) {
+        false
+    }
+
     fun isManaged(mode: Int): Boolean = TUNED.containsKey(baseMode(mode)) || isDolbyVisionMode(mode)
 
     private fun prefs(c: Context) = c.getSharedPreferences("picture_tuning", Context.MODE_PRIVATE)
@@ -248,9 +348,8 @@ object PictureTuning {
             val v = try { Settings.Global.getInt(cr, k, Int.MIN_VALUE) } catch (_: Exception) { Int.MIN_VALUE }
             if (v == Int.MIN_VALUE) null else k to v
         }.toMap()
-        val day = expected(c, MUSIC, night = false)
-        val night = expected(c, MUSIC, night = true)
-        if (live.none { (k, v) -> v != day[k] && v != night[k] }) return
+        val ours = ownValues(c, MUSIC)
+        if (live.none { (k, v) -> ours.none { it[k] == v } }) return
         prefs(c).edit().putString(K_USER_BACKUP, org.json.JSONObject(live as Map<*, *>).toString()).apply()
         android.util.Log.i("LiquidTV_Picture", "Saved User mode values before the Music tuning: $live")
     }
@@ -260,10 +359,19 @@ object PictureTuning {
         val p = prefs(c)
         if (!p.getBoolean(K_USER_RESTORE_PENDING, false)) return
         p.edit().putBoolean(K_USER_RESTORE_PENDING, false).apply()
-        val saved = p.getString(K_USER_BACKUP, null) ?: return
+        val cr = c.contentResolver
+        val saved = p.getString(K_USER_BACKUP, null)
+        if (saved == null) {
+            // Nothing of the owner's to give back: at least don't leave the night's dim, warm picture behind.
+            try {
+                val day = TUNED.getValue(MUSIC)
+                for (k in listOf(K_BACKLIGHT, K_TEMP)) Settings.Global.putInt(cr, k, day.getValue(k))
+            } catch (_: Exception) {
+            }
+            return
+        }
         try {
             val o = org.json.JSONObject(saved)
-            val cr = c.contentResolver
             for (k in MUSIC_PICTURE_KEYS) {
                 if (!o.has(k)) continue
                 val v = o.getInt(k)
@@ -289,6 +397,21 @@ object PictureTuning {
     /** When a scan last found no drift, or last adopted the owner's values: a settings visit before it is used up. */
     @Volatile var lastCleanScanMs = 0L
 
+    /** What was last written into (or found right in) each picture mode: those values are not the owner's doing. */
+    private val lastWritten = java.util.concurrent.ConcurrentHashMap<Int, Map<String, Int>>()
+
+    /** Every set of values LiquidTV itself puts into [mode] over a day. */
+    private fun ownValues(c: Context, mode: Int): List<Map<String, Int>> =
+        listOfNotNull(lastWritten[mode], expected(c, mode, night = true)) +
+            (0..EVENING_STEPS).map { expected(c, mode, night = false, evening = it) }
+
+    /**
+     * Live values the owner may have set: not one of [ours]. Without this, the night's backlight 75 and
+     * warm colour still on screen in the morning were taken for the owner's choice and kept all day.
+     */
+    fun notOurs(live: Map<String, Int>, ours: List<Map<String, Int>>): Map<String, Int> =
+        live.filter { (k, v) -> ours.none { it[k] == v } }
+
     /** Live values that differ from [want] and are not already kept for the owner. */
     fun newOwnerValues(live: Map<String, Int>, want: Map<String, Int>, stored: Map<String, Int>): Map<String, Int> =
         live.filter { (k, v) -> want[k] != null && want[k] != v && stored[k] != v }
@@ -306,6 +429,36 @@ object PictureTuning {
         emptyMap()
     }
 
+    private fun saveOwnerOverrides(c: Context, key: Int, values: Map<String, Int>) =
+        c.getSharedPreferences(OWNER_PREFS, Context.MODE_PRIVATE).edit()
+            .putString("m$key", org.json.JSONObject(values as Map<*, *>).toString()).apply()
+
+    /** Owner values without the ones an earlier version took over from the night rules by mistake. */
+    fun withoutNightLeftovers(stored: Map<String, Int>): Map<String, Int> {
+        if (stored[K_BACKLIGHT] != NIGHT_BACKLIGHT) return stored
+        return stored.filterNot { (k, v) ->
+            k == K_BACKLIGHT || (k == K_TEMP && v == 3) || (k == K_LEVELER && v == 1) || (k == K_DIALOG && v == 2)
+        }
+    }
+
+    private const val K_LEFTOVERS_FIXED = "night_leftovers_fixed"
+
+    /** Once: undo the night values that were kept as the owner's own (Music stayed at 75 and warm in the day). */
+    private fun fixNightLeftovers(c: Context) {
+        val p = prefs(c)
+        if (p.getBoolean(K_LEFTOVERS_FIXED, false)) return
+        p.edit().putBoolean(K_LEFTOVERS_FIXED, true).apply()
+        for (m in SLOT_ORDER) {
+            val stored = ownerOverrides(c, m)
+            val fixed = withoutNightLeftovers(stored)
+            if (fixed.size != stored.size) {
+                saveOwnerOverrides(c, m, fixed)
+                android.util.Log.i("LiquidTV_Picture", "Mode $m: night values no longer kept as the owner's: ${stored - fixed.keys}")
+            }
+        }
+        if (usesOriginal(c, MUSIC) && !p.contains(K_USER_BACKUP)) p.edit().putBoolean(K_USER_RESTORE_PENDING, true).apply()
+    }
+
     /**
      * The owner changed picture/sound values of [mode] themselves: keep them for good (day and
      * night; the night comfort rules still apply on top). Returns "key old->new" lines.
@@ -314,26 +467,35 @@ object PictureTuning {
         if (currentMode(c) != mode) return emptyList()
         val baseKey = baseMode(mode)
         val cr = c.contentResolver
-        val want = expected(c, mode, night = false)
+        val want = expected(c, mode, night = false, evening = 0)
         val night = isNight()
-        val stored = ownerOverrides(c, baseKey)
-        val current = stored.toMutableMap()
+        val soundKey = soundProfile(baseKey, newsOn)
         val lines = mutableListOf<String>()
         val tunable = (TUNED[baseKey].orEmpty().keys + CALIBRATED[baseKey].orEmpty().keys + FACTORY_CAL.keys +
-            ORIGINAL[baseKey].orEmpty().keys + SOUND[baseKey].orEmpty().keys)
+            ORIGINAL[baseKey].orEmpty().keys + SOUND[soundKey].orEmpty().keys)
         val expectedNow = expected(c, mode).filterKeys { it in tunable }
         val live = expectedNow.keys.associateWith { k ->
             try { Settings.Global.getInt(cr, k, Int.MIN_VALUE) } catch (_: Exception) { Int.MIN_VALUE }
         }.filterValues { it != Int.MIN_VALUE }
-        // At night a capped key (e.g. backlight) differs because of the night rule: the owner's
-        // value is still the one to keep. Values already kept are not noted again.
-        newOwnerValues(live, expectedNow, stored).forEach { (k, now) ->
-            current[k] = now
-            lines.add("${k.removePrefix("tv_picture_").removePrefix("picture_")} ${want[k] ?: expectedNow[k]}->$now${if (night) " (night)" else ""}")
+        // What we wrote ourselves last is not the owner's; right after a start that isn't known, so then
+        // nothing that LiquidTV would write at some time of day counts.
+        val theirs = notOurs(live, lastWritten[mode]?.let { listOf(it) } ?: ownValues(c, mode))
+        // A news channel's sound is kept apart from Standard's.
+        for ((key, part) in theirs.entries.groupBy({ if (it.key.startsWith("sound_")) soundKey else baseKey }, { it.toPair() })) {
+            val stored = ownerOverrides(c, key)
+            val current = stored.toMutableMap()
+            // At night a capped key (e.g. backlight) differs because of the night rule: the owner's
+            // value is still the one to keep. Values already kept are not noted again.
+            val new = newOwnerValues(part.toMap(), expectedNow, stored)
+            new.forEach { (k, now) ->
+                current[k] = if (k == K_BASS && night && !usesOriginal(c, baseKey)) dayBass(now) else now
+                // Motion changed in the TV's own settings: that newer choice replaces the Status sheet's.
+                if (k == K_MJC) prefs(c).edit().remove(K_MOTION).apply()
+                lines.add("${k.removePrefix("tv_picture_").removePrefix("picture_")} ${want[k] ?: expectedNow[k]}->$now${if (night) " (night)" else ""}")
+            }
+            if (new.isNotEmpty()) saveOwnerOverrides(c, key, current)
         }
         lastCleanScanMs = System.currentTimeMillis()
-        if (lines.isNotEmpty()) c.getSharedPreferences(OWNER_PREFS, Context.MODE_PRIVATE).edit()
-            .putString("m$baseKey", org.json.JSONObject(current as Map<*, *>).toString()).apply()
         return lines
     }
 
@@ -341,7 +503,9 @@ object PictureTuning {
     @Volatile var lastModeChangeMs = 0L
 
     /** The values [mode] should have right now (tuning + night rules), TV-wide keys included. */
-    private fun expected(c: Context, mode: Int, night: Boolean = isNight()): Map<String, Int> {
+    private fun expected(
+        c: Context, mode: Int, night: Boolean = isNight(), evening: Int = if (night) 0 else eveningStep()
+    ): Map<String, Int> {
         val baseKey = baseMode(mode)
         val hdr = isHdrMode(mode)
         val original = usesOriginal(c, baseKey)
@@ -363,10 +527,10 @@ object PictureTuning {
             val tuned = merge(base + baseCal, owner)
             tuned.forEach { (k, v) ->
                 out[k] = when {
-                    k == K_BACKLIGHT && night && baseKey != ENERGY ->
-                        minOf(v, if (hdr) NIGHT_HDR_BACKLIGHT else NIGHT_BACKLIGHT)
+                    k == K_BACKLIGHT && baseKey != ENERGY -> dimmed(v, night, evening, hdr, ownerSet = K_BACKLIGHT in owner)
                     // Warm white at night (less blue, easier on the eyes); Game keeps its colours.
                     k == K_TEMP && night && baseKey != GAME -> 3
+                    k == K_MJC -> motionValue(motionChoice(c), v, baseKey == GAME)
                     else -> v
                 }
             }
@@ -375,8 +539,16 @@ object PictureTuning {
             out[K_FLESH_TONE] = naturalSkin
             out[K_DE_CONTOUR] = naturalSkin
         }
-        SOUND[baseKey]?.let { merge(it, owner) }?.forEach { (k, v) ->
+        val soundKey = soundProfile(baseKey, newsOn)
+        val soundBase = SOUND[soundKey]?.let { if (original) ORIGINAL_SOUND + originalEq(c) else it }
+        val soundOwner = if (soundKey == baseKey) owner else ownerOverrides(c, soundKey)
+        val eqFree = equalizerIsFree(c)
+        soundBase?.let { merge(it, soundOwner) }?.forEach { (k, v) ->
+            // One of the TV's own sound styles is on: its equalizer is not ours to change.
+            if (k in EQ_KEYS && !eqFree) return@forEach
             out[k] = when {
+                original -> v
+                k == K_BASS && night -> nightBass(v)
                 // Night: even out loud jumps on video modes, and lift dialogue (not Music/Game, so songs stay full-range).
                 k == K_LEVELER && night && baseKey != GAME && baseKey != MUSIC -> 1
                 k == K_DIALOG && night && baseKey != GAME && baseKey != MUSIC -> maxOf(v, 2)
@@ -389,29 +561,61 @@ object PictureTuning {
         return out
     }
 
-    /** Short sound/voice summary for UI display (matches the TV-wide Dolby values written for [mode]). */
-    fun soundLabel(mode: Int, night: Boolean = isNight()): String {
-        val m = baseMode(mode)
-        val base = when (m) {
-            MOVIE, VIVID -> "Dolby Movie · Voice Low · Atmos"
-            MUSIC -> "Dolby Music · Bass 65 · Atmos"
-            SPORT -> "Dolby Stadium · Voice Med · Atmos"
-            GAME -> "Dolby Game · Zero-Delay · Atmos"
-            ENERGY -> "Dolby News · Voice Focus · Atmos"
-            STANDARD -> "Dolby Standard · Voice Low · Atmos"
-            else -> "Dolby Audio"
-        }
-        return if (night && m != GAME && m != MUSIC) "$base · Night Voice+" else base
+    private fun equalizerIsFree(c: Context): Boolean = try {
+        Settings.Global.getInt(c.contentResolver, K_SOUND_STYLE, 0) == 0
+    } catch (_: Exception) {
+        false
     }
+
+    private const val K_EQ_BEFORE = "eq_before_liquidtv"
+
+    /** Once, before the first equalizer change: note what the TV had, for "Tuning: Original". */
+    private fun rememberEqualizer(c: Context) {
+        val p = prefs(c)
+        if (p.contains(K_EQ_BEFORE) || !equalizerIsFree(c)) return
+        try {
+            val now = EQ_KEYS.map { Settings.Global.getInt(c.contentResolver, it) }
+            p.edit().putString(K_EQ_BEFORE, now.joinToString(",")).apply()
+        } catch (_: Exception) {
+            // A band the TV does not report: the values read on 2026-12-22 stand in for it.
+        }
+    }
+
+    private fun originalEq(c: Context): Map<String, Int> {
+        val v = prefs(c).getString(K_EQ_BEFORE, null)?.split(',')?.mapNotNull { it.toIntOrNull() }.orEmpty()
+        return if (v.size == EQ_KEYS.size) EQ_KEYS.zip(v).toMap() else emptyMap()
+    }
+
+    private val DOLBY_NAMES = mapOf(
+        2 to "Dolby Movie", 3 to "Dolby Music", 4 to "Dolby Game", 5 to "Dolby News",
+        8 to "Dolby Standard", 9 to "Dolby Stadium", 10 to "Dolby User"
+    )
+
+    /**
+     * Short sound summary from the values in use, the owner's own included. Atmos depends on the film
+     * and the app, and the TV doesn't tell an app when it is playing: it is only called "ready" in an app
+     * that can send it ([atmosApp]), and "off" when switched off.
+     */
+    fun soundLabel(values: Map<String, Int>, atmosApp: Boolean): String = listOfNotNull(
+        DOLBY_NAMES[values[K_SOUND_MODE]] ?: "Dolby Audio",
+        when (values[K_DIALOG]) { 1 -> "Voice Low"; 2 -> "Voice Med"; 3 -> "Voice High"; else -> null },
+        values[K_BASS]?.takeIf { it != 50 }?.let { "Bass $it" },
+        when { values[K_ATMOS] == 0 -> "Atmos off"; atmosApp -> "Atmos ready"; else -> null }
+    ).joinToString(" · ")
+
+    fun soundLabel(c: Context, mode: Int): String = soundLabel(expected(c, mode), AutoPictureMode.canSendAtmos(AutoPictureMode.screenApp))
 
     /** Keys whose live value differs from what [mode] should have, as "key now->want". */
     fun drift(c: Context, mode: Int): List<String> {
         if (currentMode(c) != mode) return emptyList()
         val cr = c.contentResolver
-        return expected(c, mode).mapNotNull { (k, v) ->
+        val want = expected(c, mode)
+        val off = want.mapNotNull { (k, v) ->
             val now = try { Settings.Global.getInt(cr, k, Int.MIN_VALUE) } catch (_: Exception) { Int.MIN_VALUE }
             if (now == Int.MIN_VALUE || now == v) null else "${k.removePrefix("tv_picture_").removePrefix("picture_")} $now->$v"
         }
+        if (off.isEmpty()) lastWritten[mode] = want
+        return off
     }
 
     /** Writes the wanted values for [mode] (only those that differ). Call after the TV has loaded the mode. */
@@ -420,10 +624,14 @@ object PictureTuning {
         if (currentMode(c) != mode) return
         val cr = c.contentResolver
         val base = baseMode(mode)
+        fixNightLeftovers(c)
+        rememberEqualizer(c)
         if (base == MUSIC && !isHdrMode(mode)) {
             if (usesOriginal(c, MUSIC)) restoreUserValues(c) else backupUserValues(c)
         }
-        expected(c, mode).forEach { (k, v) ->
+        val want = expected(c, mode)
+        lastWritten[mode] = want
+        want.forEach { (k, v) ->
             try {
                 if (Settings.Global.getInt(cr, k, Int.MIN_VALUE) != v) {
                     Settings.Global.putInt(cr, k, v)

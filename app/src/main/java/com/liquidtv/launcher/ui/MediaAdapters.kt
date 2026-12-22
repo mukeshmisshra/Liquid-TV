@@ -30,6 +30,32 @@ import kotlinx.coroutines.launch
 /** Titles in a row, each once (first one kept), compared without case and outer spaces. */
 internal fun distinctTitles(list: List<MediaItem>): List<MediaItem> = list.distinctBy { it.title.trim().lowercase() }
 
+/** New cards put in front of the old ones stayed hidden to the left; a list in use (focus in it) is left alone. */
+internal fun RecyclerView.showFromStart() {
+    if (!hasFocus()) scrollToPosition(0)
+}
+
+/**
+ * Fills [view] (of the given size) with [bmp]. A picture taller than the card is cut mostly at the bottom: faces are
+ * near its top, and an even cut went through them.
+ */
+internal fun showCardArt(view: ImageView, bmp: android.graphics.Bitmap, w: Int, h: Int) {
+    if (bmp.width.toLong() * h >= bmp.height.toLong() * w) {
+        view.scaleType = ImageView.ScaleType.CENTER_CROP
+    } else {
+        val scale = maxOf(w.toFloat() / bmp.width, h.toFloat() / bmp.height)
+        view.scaleType = ImageView.ScaleType.MATRIX
+        view.imageMatrix = android.graphics.Matrix().apply {
+            setScale(scale, scale)
+            postTranslate((w - bmp.width * scale) / 2f, (h - bmp.height * scale) * POSTER_TOP_BIAS)
+        }
+    }
+    view.setImageBitmap(bmp)
+}
+
+/** Share of a tall poster's cut taken from its top (0.5 = the middle of the poster is shown). */
+private const val POSTER_TOP_BIAS = 0.2f
+
 /** Cards show their match % only at or above this; the hero always shows it. */
 private const val TOP_MATCH_PERCENT = 90
 
@@ -49,13 +75,25 @@ class MediaCardAdapter(
     fun submit(incoming: List<MediaItem>) {
         // One title once per row: the same show from two sources ("The Mentalist" on Prime and on
         // Netflix) showed up twice side by side.
-        submitList(distinctTitles(incoming))
+        val list = distinctTitles(incoming)
+        val changed = list.map { it.id } != currentList.map { it.id }
+        submitList(list) { if (changed) attachedRow?.showFromStart() }
+    }
+
+    private var attachedRow: RecyclerView? = null
+
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        attachedRow = recyclerView
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        attachedRow = null
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val ctx = parent.context
-        val cardW = LiquidTheme.dp(ctx, 204f)
-        val cardH = LiquidTheme.dp(ctx, 128f)
+        val cardW = LiquidTheme.dp(ctx, CARD_W_DP)
+        val cardH = LiquidTheme.dp(ctx, CARD_H_DP)
 
         val container = FrameLayout(ctx).apply {
             layoutParams = RecyclerView.LayoutParams(cardW, cardH).apply {
@@ -192,12 +230,19 @@ class MediaCardAdapter(
 
         holder.artJob?.cancel()
         holder.artJob = scope.launch {
-            val bmp = artworkLoader.loadArtwork(item, 320, 200)
-            if (bmp != null && holder.boundId == item.id) {
-                holder.image.setImageBitmap(bmp)
-                holder.hasArt = true
-                showText(holder.container.hasFocus())
+            val show = { bmp: android.graphics.Bitmap? ->
+                if (bmp != null && holder.boundId == item.id) {
+                    showCardArt(holder.image, bmp, LiquidTheme.dp(ctx, CARD_W_DP), LiquidTheme.dp(ctx, CARD_H_DP))
+                    holder.hasArt = true
+                    showText(holder.container.hasFocus())
+                }
             }
+            // Wide art fits the card whole; a tall poster stands in until (or unless) there is some.
+            val wide = artworkLoader.loadBackdrop(item, 320, 200, savedOnly = true)
+            if (wide != null) return@launch show(wide)
+            val poster = artworkLoader.loadArtwork(item, 320, 200)
+            show(poster)
+            if (poster == null || poster.height > poster.width) show(artworkLoader.loadCardBackdrop(item, 320, 200))
         }
 
         val normalStroke = if (LiquidTheme.isJetBlack) 0x36FFFFFF else 0x3894A3B8
@@ -262,6 +307,8 @@ class MediaCardAdapter(
     companion object {
         /** View type shared by every poster row, so they can share one RecycledViewPool. */
         const val VIEW_TYPE_POSTER = 0
+        private const val CARD_W_DP = 204f
+        private const val CARD_H_DP = 128f
 
         /** Dark band behind the card's text: title only, and title plus the focused second line. */
         private const val SCRIM_DP = 76f
@@ -297,9 +344,21 @@ class AppTileAdapter(
         val modeChanged = this.uninstallMode != uninstallMode
         this.uninstallMode = uninstallMode
         shownBadges = badgesNow(list)
+        val changed = list.map { it.packageName } != currentList.map { it.packageName }
         submitList(list) {
             if (modeChanged && itemCount > 0) notifyItemRangeChanged(0, itemCount)
+            if (changed) attachedRow?.showFromStart()
         }
+    }
+
+    private var attachedRow: RecyclerView? = null
+
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        attachedRow = recyclerView
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        attachedRow = null
     }
 
     /**

@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,6 +17,7 @@ import java.net.URL
 import java.net.URLEncoder
 
 class ArtworkLoader(context: Context) {
+    private val appContext = context.applicationContext
     private val cacheDir = File(context.cacheDir, "posters_v2").apply { mkdirs() }
     private val memoryCache = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
@@ -65,15 +69,18 @@ class ArtworkLoader(context: Context) {
      * Wide (16:9) art for the hero: a show's TVMaze background, else the trailer's full-HD frame.
      * Null when neither exists (the hero then shows the poster). A miss is remembered for a week.
      */
-    suspend fun loadBackdrop(item: MediaItem, widthPx: Int, heightPx: Int): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun loadBackdrop(item: MediaItem, widthPx: Int, heightPx: Int, savedOnly: Boolean = false): Bitmap? = withContext(Dispatchers.IO) {
         val cacheKey = "bg_${item.id}_${widthPx}x$heightPx"
         memoryCache.get(cacheKey)?.let { return@withContext it }
         // The year is in the name: a movie updated to its sequel must not reuse the first film's frame.
-        val diskFile = File(cacheDir, "${item.id}_${item.year}_bg2.jpg")
-        val missFile = File(cacheDir, "${item.id}_${item.year}_bg2.miss")
+        // bg3 for the JustWatch titles: bg2 could be another show of the same name.
+        val tag = if (item.id.startsWith(JUSTWATCH_ID)) "bg3" else "bg2"
+        val diskFile = File(cacheDir, "${item.id}_${item.year}_$tag.jpg")
+        val missFile = File(cacheDir, "${item.id}_${item.year}_$tag.miss")
         if (diskFile.exists() && diskFile.length() > 1024) {
             decodeSampledFile(diskFile.absolutePath, widthPx, heightPx)?.let { memoryCache.put(cacheKey, it); return@withContext it }
         }
+        if (savedOnly) return@withContext null
         if (missFile.exists() && System.currentTimeMillis() - missFile.lastModified() < 3L * 24 * 3600_000L) return@withContext null
         // "answered" = every source gave a real answer (an image or an HTTP error), so the miss can be
         // remembered. A source that could not be reached (no Wi-Fi yet, timeout) means try again next time.
@@ -97,6 +104,53 @@ class ArtworkLoader(context: Context) {
         // Remembered only when the lookup really answered: a slow or dropped connection tries again next time.
         if (answered) try { missFile.writeText(""); missFile.setLastModified(System.currentTimeMillis()) } catch (_: Exception) { }
         null
+    }
+
+    private val cardArtTurn = Semaphore(1)
+
+    /**
+     * Wide art for a small card, so a tall poster isn't cut through the faces. A saved picture shows
+     * at once; new ones are fetched one at a time, and not at all on a metered connection.
+     */
+    suspend fun loadCardBackdrop(item: MediaItem, widthPx: Int, heightPx: Int): Bitmap? {
+        loadBackdrop(item, widthPx, heightPx, savedOnly = true)?.let { return it }
+        if (DataSaver.isMetered(appContext)) return null
+        delay(700) // cards that only scroll past never start a download
+        return cardArtTurn.withPermit { loadBackdrop(item, widthPx, heightPx) }
+    }
+
+    /** The full story and main cast for the Details sheet; blank parts when nothing reliable was found. */
+    data class Story(val text: String, val cast: String)
+
+    private val stories = LruCache<String, Story>(24)
+
+    suspend fun loadStory(item: MediaItem): Story = withContext(Dispatchers.IO) {
+        val key = "${item.id}_${item.year}"
+        stories.get(key)?.let { return@withContext it }
+        val story = try { if (item.isMovie) movieStory(item) else showStory(item) } catch (_: Exception) { null }
+        story?.also { stories.put(key, it) } ?: Story("", "")
+    }
+
+    private fun showStory(item: MediaItem): Story? {
+        val show = tvMazeShow(item) ?: return null
+        val cast = downloadText("https://api.tvmaze.com/shows/${show.optInt("id")}/cast")?.let { JSONArray(it) }
+        val names = if (cast == null) emptyList() else (0 until cast.length()).mapNotNull {
+            cast.optJSONObject(it)?.optJSONObject("person")?.optString("name")?.takeIf { n -> n.isNotBlank() }
+        }
+        return Story(plainText(show.optString("summary").takeIf { it != "null" }.orEmpty()), names.distinct().take(6).joinToString(", "))
+    }
+
+    /** Films: Wikipedia's summary, only when its page is a film of our year (names repeat a lot). */
+    private fun movieStory(item: MediaItem): Story? {
+        val base = item.artworkTerm.trim().replace(' ', '_')
+        for (slug in listOf("${base}_(${item.year}_film)", "${base}_(film)", base)) {
+            val enc = URLEncoder.encode(slug, "UTF-8")
+            val o = JSONObject(downloadText("https://en.wikipedia.org/api/rest_v1/page/summary/$enc") ?: continue)
+            val about = o.optString("description")
+            if ("film" !in about.lowercase() || item.year.toString() !in about) continue
+            return Story("", starringFrom(o.optString("extract")))
+        }
+        return null
     }
 
     /** The show's background image URL; "" when TVMaze answered without one; null when it could not be reached. */
@@ -130,7 +184,7 @@ class ArtworkLoader(context: Context) {
         } else {
             val encoded = URLEncoder.encode(item.artworkTerm, "UTF-8")
             val arr = downloadText("https://api.tvmaze.com/search/shows?q=$encoded")?.let { JSONArray(it) }
-            pickTvMazeMatch(arr, item.year)
+            pickTvMazeMatch(arr, item.year, item.artworkTerm)
         }
     } catch (_: Exception) {
         null
@@ -306,20 +360,53 @@ class ArtworkLoader(context: Context) {
     }
 
     /** The show in a TVMaze search answer ([{score, show}]) that fits [year]; see [chooseTvMazeMatch]. */
-    private fun pickTvMazeMatch(arr: JSONArray?, year: Int): JSONObject? {
+    private fun pickTvMazeMatch(arr: JSONArray?, year: Int, name: String): JSONObject? {
         if (arr == null) return null
         val shows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optJSONObject("show") }
-        val idx = chooseTvMazeMatch(shows.map { it.optString("premiered").take(4).toIntOrNull() }, year) ?: return null
+        val idx = chooseTvMazeMatch(
+            shows.map { it.optString("premiered").take(4).toIntOrNull() }, year,
+            shows.map { it.optString("name").equals(name.trim(), ignoreCase = true) }
+        ) ?: return null
         return shows[idx]
     }
 
     companion object {
+        /** Ids of titles from JustWatch, whose year is the show's own first year. */
+        const val JUSTWATCH_ID = "live_jw_"
+
+        /** TVMaze summaries are HTML. */
+        fun plainText(html: String): String = html
+            .replace(Regex("<[^>]+>"), "")
+            .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ")
+            .replace(Regex("\\s+"), " ").trim()
+
+        /** The names in "... stars A, B and C ..." of a film's summary, or "". */
+        fun starringFrom(extract: String): String {
+            val m = Regex("""\b(?:starring|stars)\s+([^.;]+)""").find(extract) ?: return ""
+            // Only the leading run of names: stop where the sentence goes on ("in lead roles", "as a...").
+            val names = m.groupValues[1].replace(Regex("""^(?:an ensemble cast (?:of|including|that includes)\s+)"""), "")
+                .split(Regex("""\s+(?:in|as|with|alongside|who|while|along)\s+""")).first()
+                .split(Regex(""",\s*(?:and\s+)?|\s+and\s+""")).map { it.trim() }
+                .takeWhile { it.isNotEmpty() && it.first().isUpperCase() && it.split(' ').size <= 4 }
+            return names.take(6).joinToString(", ")
+        }
+
+        /** [text] cut at a sentence end so it fits the Details sheet without scrolling. */
+        fun fitStory(text: String, max: Int = 620): String {
+            if (text.length <= max) return text
+            val cut = text.take(max)
+            val end = cut.lastIndexOf(". ")
+            return if (end > max / 2) cut.take(end + 1) else cut.substringBeforeLast(' ') + "…"
+        }
+
         /**
          * Index of the first search result that had premiered by [year] + 1 (a show listed by its
          * latest season still matches), or null: a show that started years later is another show.
          * A result with no premiere date counts only if nothing dated fits.
          */
-        fun chooseTvMazeMatch(premieredYears: List<Int?>, year: Int): Int? {
+        fun chooseTvMazeMatch(premieredYears: List<Int?>, year: Int, sameName: List<Boolean> = emptyList()): Int? {
+            // Two shows with this very name ("Akka": Japan 2014, India 2026): the one from our year.
+            premieredYears.forEachIndexed { i, y -> if (y == year && sameName.getOrNull(i) == true) return i }
             premieredYears.forEachIndexed { i, y -> if (y != null && y <= year + 1) return i }
             return premieredYears.indexOfFirst { it == null }.takeIf { it >= 0 }
         }

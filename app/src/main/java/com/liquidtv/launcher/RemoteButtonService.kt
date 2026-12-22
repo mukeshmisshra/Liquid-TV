@@ -26,6 +26,7 @@ class RemoteButtonService : AccessibilityService() {
     // Separate handler: power-dialog code clears mainHandler, which must not cancel long-press detection.
     private val keyHandler = Handler(Looper.getMainLooper())
     private var pictureModePopup: PictureModePopup? = null
+    private var noticePopup: NoticePopup? = null
     private var micLongPressFired = false
     private val micLongPress = Runnable {
         micLongPressFired = true
@@ -33,9 +34,9 @@ class RemoteButtonService : AccessibilityService() {
     }
 
     // Picture tuning guard: re-applies the expert values (and TV-wide AI sharpness / night values)
-    // whenever picture_mode changes from anywhere, and when day turns to night or back.
+    // whenever picture_mode changes from anywhere, and as day turns to evening, night and back.
     private val pictureHandler = Handler(Looper.getMainLooper())
-    private var lastNight: Boolean? = null
+    private var lastPhase: Int? = null
     private val applyTuning = Runnable {
         val mode = PictureTuning.currentMode(this)
         if (mode >= 0) PictureTuning.applyFor(this, mode)
@@ -53,25 +54,28 @@ class RemoteButtonService : AccessibilityService() {
     }
     private val nightCheck = object : Runnable {
         override fun run() {
-            val night = PictureTuning.isNight()
-            if (lastNight != night) {
-                lastNight = night
+            val phase = PictureTuning.timePhase()
+            if (lastPhase != phase) {
+                lastPhase = phase
                 pictureHandler.removeCallbacks(applyTuning)
                 pictureHandler.post(applyTuning)
             }
-            pictureHandler.postDelayed(this, msUntilNextNightBoundary().coerceAtMost(10 * 60_000L))
+            pictureHandler.postDelayed(this, msUntilNextQuarter().coerceAtMost(10 * 60_000L))
         }
     }
 
-    private fun msUntilNextNightBoundary(): Long {
+    /** The screen came on: the handler's clock stands still while the TV sleeps, so look at the time now. */
+    fun checkTimeOfDay() {
+        pictureHandler.removeCallbacks(nightCheck)
+        pictureHandler.postDelayed(nightCheck, 3_000L)
+    }
+
+    /** Every change (evening steps, night, morning) falls on a quarter of an hour; five seconds after it. */
+    private fun msUntilNextQuarter(): Long {
         val now = java.util.Calendar.getInstance()
-        val next = (now.clone() as java.util.Calendar).apply {
-            set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 5); set(java.util.Calendar.MILLISECOND, 0)
-            val h = now.get(java.util.Calendar.HOUR_OF_DAY)
-            set(java.util.Calendar.HOUR_OF_DAY, if (h in 6..21) 22 else 6)
-            if (!after(now)) add(java.util.Calendar.DAY_OF_YEAR, 1)
-        }
-        return (next.timeInMillis - now.timeInMillis).coerceAtLeast(1_000L)
+        val intoQuarter = (now.get(java.util.Calendar.MINUTE) % 15) * 60_000L +
+            now.get(java.util.Calendar.SECOND) * 1000L + now.get(java.util.Calendar.MILLISECOND)
+        return 15 * 60_000L - intoQuarter + 5_000L
     }
 
     fun showPictureModeOverlay() {
@@ -96,6 +100,7 @@ class RemoteButtonService : AccessibilityService() {
         } catch (_: Exception) {
         }
         MediaWatchService.ensureEnabled(this)
+        RuleKeeper.start(this)
         rootInActiveWindow?.packageName?.toString()?.let { activePkg ->
             AutoPictureMode.onForegroundApp(this, activePkg, null)
         }
@@ -126,6 +131,7 @@ class RemoteButtonService : AccessibilityService() {
                 "OK" -> KeyEvent.KEYCODE_DPAD_CENTER
                 "BACK" -> KeyEvent.KEYCODE_BACK
                 "MENU" -> KeyEvent.KEYCODE_MENU
+                "HOME" -> KeyEvent.KEYCODE_HOME
                 else -> null
             }
             when (i?.getStringExtra("night")) {
@@ -133,6 +139,13 @@ class RemoteButtonService : AccessibilityService() {
                 "off" -> PictureTuning.forceNight = false
                 "auto" -> PictureTuning.forceNight = null
             }
+            // Shows a card as the agents would: "notice" is its text, "ask" makes it a question.
+            i?.getStringExtra("notice")?.let { text ->
+                if (i.hasExtra("ask")) Notices.ask(this@RemoteButtonService, com.liquidtv.launcher.data.Consent.Topic.RESTART_APP, text, overShow = true) { Log.i("LiquidTV_Notices", "answered yes") }
+                else Notices.tell(this@RemoteButtonService, "test:$text", text, Notices.Level.NOW)
+                return
+            }
+            i?.getStringExtra("restart")?.let { com.liquidtv.launcher.data.AppDoctor.restart(this@RemoteButtonService, it); return }
             i?.getStringExtra("forgetPick")?.let {
                 AutoPictureMode.forgetPick(this@RemoteButtonService, it)
                 return
@@ -146,7 +159,7 @@ class RemoteButtonService : AccessibilityService() {
                 return
             }
             if (i?.hasExtra("night") == true) {
-                lastNight = null
+                lastPhase = null
                 pictureHandler.removeCallbacks(nightCheck)
                 pictureHandler.post(nightCheck)
                 return
@@ -166,6 +179,8 @@ class RemoteButtonService : AccessibilityService() {
         pictureHandler.removeCallbacksAndMessages(null)
         try { contentResolver.unregisterContentObserver(pictureModeObserver) } catch (_: Exception) { }
         pictureModePopup?.hide()
+        noticePopup?.close()
+        RuleKeeper.stop(this)
         try { unregisterReceiver(pictureTestReceiver) } catch (_: Exception) { }
         if (activeInstance?.get() === this) activeInstance = null
         super.onDestroy()
@@ -176,6 +191,7 @@ class RemoteButtonService : AccessibilityService() {
         val pkg = evt.packageName?.toString()
         if (evt.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             AutoPictureMode.onForegroundApp(this, pkg, evt.className?.toString())
+            com.liquidtv.launcher.data.AppWatch.onWindow(this, pkg, evt.className?.toString(), evt.text)
             if (pkg != null) foregroundPkg = pkg
         }
         if (pendingPowerTarget != null && System.currentTimeMillis() < pendingPowerDeadline) {
@@ -216,6 +232,10 @@ class RemoteButtonService : AccessibilityService() {
         // Keys pressed in the TV's own settings screens: Friday treats picture changes after them as the owner's.
         if (foregroundPkg in SETTINGS_UI_PACKAGES) lastSettingsKeyMs = System.currentTimeMillis()
         val code = event.keyCode
+        lastKeyMs = System.currentTimeMillis()
+        if (code == KeyEvent.KEYCODE_HOME) com.liquidtv.launcher.data.AppWatch.onHomeKey(this)
+        // A question from Jarvis and Friday: left, right, OK and Back answer it, the rest goes on.
+        if (noticePopup?.handleKey(event) == true) return true
         // While the picture popup is open, the remote's D-pad / OK / Back drive it directly, so a
         // press can't be lost to the app behind it (e.g. when YouTube starts an ad and grabs focus).
         val openPopup = pictureModePopup
@@ -351,6 +371,22 @@ class RemoteButtonService : AccessibilityService() {
         }
     }
 
+    /** Everything on screen that belongs to the app [pkg]. */
+    fun nodesOf(pkg: String): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 40 || out.size > 500) return
+            out.add(n)
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        try {
+            val roots = windows?.mapNotNull { it.root }.orEmpty().ifEmpty { listOfNotNull(rootInActiveWindow) }
+            roots.filter { it.packageName?.toString() == pkg }.forEach { walk(it, 0) }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
     private fun findNodeByAnyLabel(node: AccessibilityNodeInfo?, labels: List<String>): AccessibilityNodeInfo? {
         if (node == null) return null
         val txt = node.text?.toString()?.trim().orEmpty()
@@ -383,6 +419,8 @@ class RemoteButtonService : AccessibilityService() {
         /** The TV's settings app, where picture and sound values are changed by hand. */
         val SETTINGS_UI_PACKAGES = setOf("com.android.tv.settings")
         @Volatile var lastSettingsKeyMs = 0L
+        /** The last press of any button on the remote. */
+        @Volatile var lastKeyMs = 0L
         @Volatile var foregroundPkg: String = ""
         const val ACTION_OPEN_GEMINI = "com.liquidtv.launcher.ACTION_OPEN_GEMINI"
         private const val KATNISS_PKG = "com.google.android.katniss"
@@ -409,6 +447,25 @@ class RemoteButtonService : AccessibilityService() {
         private var pendingPowerDeadline: Long = 0L
 
         fun isBound(): Boolean = activeInstance?.get() != null
+
+        /** The running service, for work that has to go over other apps; null when it is off. */
+        fun context(): android.content.Context? = activeInstance?.get()
+
+        fun service(): RemoteButtonService? = activeInstance?.get()
+
+        fun goHome(): Boolean = try {
+            activeInstance?.get()?.performGlobalAction(GLOBAL_ACTION_HOME) == true
+        } catch (_: Exception) {
+            false
+        }
+
+        /** Shows one card over whatever is on screen (main thread). False when the service is off or a popup is open. */
+        fun showNotice(text: String, buttons: List<String>, showMs: Long, closed: (Int) -> Unit): Boolean {
+            val svc = activeInstance?.get() ?: return false
+            if (svc.pictureModePopup?.isShowing == true) return false
+            val p = svc.noticePopup ?: NoticePopup(svc).also { svc.noticePopup = it }
+            return p.show(text, buttons, showMs, closed)
+        }
 
         /** Re-enables the accessibility service when Android TV clears it after an update/reboot (uses WRITE_SECURE_SETTINGS). */
         fun ensureEnabled(context: android.content.Context): Boolean {

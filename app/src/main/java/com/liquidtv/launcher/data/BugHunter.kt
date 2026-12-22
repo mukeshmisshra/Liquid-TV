@@ -30,7 +30,8 @@ object BugHunter {
     private const val CRASH_FILE = "bug_crashes.json"
     private const val PICTURE_REPEAT_WINDOW_MS = 6 * 3600_000L
     private const val PICTURE_MAX_REPEATS = 3
-    private const val LOW_STORAGE_MB = 700L
+    const val LOW_STORAGE_MB = 700L
+    private const val DAY_MS = 24 * 3600_000L
     private const val STATE_PREFS = "bug_hunter"
     private const val MAX_CRASHES = 10
     private val lock = Any()
@@ -93,9 +94,86 @@ object BugHunter {
     fun recordVoiceError(context: Context, code: Int) {
         if (code == 6 || code == 7) return // speech timeout / no match = user said nothing
         val p = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
-        val codes = p.getString("voice_codes", "").orEmpty().split(',').filter { it.isNotBlank() }.takeLast(19) + code.toString()
-        p.edit().putInt("voice_errors", p.getInt("voice_errors", 0) + 1).putString("voice_codes", codes.joinToString(",")).apply()
+        val log = p.getString("voice_log", "").orEmpty().split(',').filter { it.isNotBlank() }.takeLast(19) + "${System.currentTimeMillis()}:$code"
+        p.edit().putString("voice_log", log.joinToString(",")).remove("voice_errors").remove("voice_codes").apply()
     }
+
+    /**
+     * The mic failures of the last 24 hours as one line with their likely cause, or null under 3.
+     * They used to be counted per scan, so three in 15 minutes were needed to be noticed at all.
+     */
+    fun voiceTrouble(log: String, now: Long): String? {
+        val codes = log.split(',').mapNotNull { e -> e.split(':').takeIf { it.size == 2 }?.let { (t, c) -> (t.toLongOrNull() ?: 0L) to (c.toIntOrNull() ?: 0) } }
+            .filter { now - it.first in 0..DAY_MS }.map { it.second }
+        if (codes.size < 3) return null
+        fun kind(c: Int) = when (c) {
+            1, 2 -> "the internet was slow or cut off"
+            4, 11 -> "Google's speech service did not answer"
+            8 -> "another app was using the mic"
+            9 -> "mic permission is missing"
+            3 -> "the mic gave no sound"
+            else -> "the speech app failed"
+        }
+        val (why, n) = codes.groupingBy { kind(it) }.eachCount().maxByOrNull { it.value }!!.toPair()
+        return "${codes.size} mic errors in 24h; $n of them because $why"
+    }
+
+    // ---------- what Android recorded about this app ----------
+
+    /** One end of the app as Android saw it. [visible]: the owner was using it or it was serving them. */
+    data class Exit(val atMs: Long, val kind: Kind, val visible: Boolean) { enum class Kind { FROZE, NATIVE_CRASH, LOW_RAM, OTHER } }
+
+    /**
+     * Freezes, native crashes and low-memory kills never reach the crash recorder above; Android keeps
+     * them in the app's exit history. Closing it once to free RAM is normal on a 1 GB TV, three times
+     * a day is not.
+     */
+    fun exitIssues(exits: List<Exit>, now: Long): List<Issue> {
+        val day = exits.filter { now - it.atMs in 0..DAY_MS }
+        val out = mutableListOf<Issue>()
+        val froze = day.count { it.kind == Exit.Kind.FROZE }
+        if (froze > 0) out += Issue("APP_FROZE", "LiquidTV stopped responding $froze time(s) in 24h and Android closed it", null)
+        val native = day.count { it.kind == Exit.Kind.NATIVE_CRASH }
+        if (native > 0) out += Issue("APP_CRASH", "$native native crash(es) of LiquidTV in 24h", null)
+        val lowRam = day.count { it.kind == Exit.Kind.LOW_RAM && it.visible }
+        if (lowRam >= 3) out += Issue("APP_KILLED_LOW_RAM", "Android closed LiquidTV $lowRam times in 24h to free RAM", null, "TRIM_RAM_SOFT")
+        return out
+    }
+
+    private fun recentExits(context: Context): List<Exit> {
+        if (android.os.Build.VERSION.SDK_INT < 30) return emptyList()
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            am.getHistoricalProcessExitReasons(context.packageName, 0, 16).map {
+                val kind = when (it.reason) {
+                    android.app.ApplicationExitInfo.REASON_ANR -> Exit.Kind.FROZE
+                    android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> Exit.Kind.NATIVE_CRASH
+                    android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> Exit.Kind.LOW_RAM
+                    else -> Exit.Kind.OTHER
+                }
+                Exit(it.timestamp, kind, it.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** What was measurably going on just now, for the case file. */
+    fun currentCause(context: Context): BugLedger.Cause {
+        val updated = try { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime } catch (_: Exception) { 0L }
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+        return BugLedger.causeOf(System.currentTimeMillis() - updated, android.os.SystemClock.elapsedRealtime(), mi.lowMemory)
+    }
+
+    /**
+     * Whether an open note about a bug that this scan no longer sees is really finished. A crash is
+     * only marked as seen, not fixed, so its note stays until an update of the app came after it (or
+     * for a week); it used to vanish 15 minutes later as if it were solved.
+     */
+    fun isNoteFinished(id: String, notedAt: Long, appUpdatedAt: Long, now: Long): Boolean =
+        if (id != "APP_CRASH" && id != "APP_FROZE") true
+        else notedAt == 0L || appUpdatedAt > notedAt || now - notedAt > 7 * DAY_MS
 
     // ---------- scan ----------
 
@@ -129,9 +207,11 @@ object BugHunter {
             val drift = PictureTuning.drift(context, mode)
             val repeats = AgentBrain.recentRuns(context, "FRIDAY_REAPPLY_PICTURE_TUNING", PICTURE_REPEAT_WINDOW_MS)
             if (drift.isEmpty()) PictureTuning.lastCleanScanMs = System.currentTimeMillis()
-            val owner = drift.isNotEmpty() &&
+            val visited = drift.isNotEmpty() &&
                 PictureTuning.ownerChanged(RemoteButtonService.lastSettingsKeyMs, PictureTuning.lastApplyMs, PictureTuning.lastCleanScanMs)
-            val adopted = if (owner) PictureTuning.adoptOwnerValues(context, mode) else emptyList()
+            val adopted = if (visited) PictureTuning.adoptOwnerValues(context, mode) else emptyList()
+            // A settings visit that changed nothing of ours (only night values were left over) is a plain drift.
+            val owner = adopted.isNotEmpty()
             adopted.forEach { AgentNotebook.recordDone(context, "Kept owner's picture choice (mode $mode): $it", author = "Friday") }
             when {
                 drift.isEmpty() -> ok.add("picture tuning")
@@ -150,7 +230,13 @@ object BugHunter {
             val st = android.os.StatFs(context.filesDir.absolutePath)
             val freeMb = st.availableBytes / (1024L * 1024L)
             if (freeMb < LOW_STORAGE_MB) issues.add(Issue("LOW_STORAGE", "only ${freeMb}MB storage free; apps and updates can fail", null, "SWEEP_STALE_CACHE"))
-            else ok.add("storage")
+            else {
+                ok.add("storage")
+                // Seen coming, from one reading a day.
+                AgentBrain.storageDaysLeft(context, LOW_STORAGE_MB)?.let { days ->
+                    issues.add(Issue("STORAGE_FILLING", "at the present rate storage runs low in $days days (${freeMb}MB free now)", null, "SWEEP_STALE_CACHE"))
+                }
+            }
         } catch (_: Exception) {
         }
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
@@ -171,17 +257,36 @@ object BugHunter {
         else issues.add(Issue("MIC_PERMISSION", "microphone permission is not granted, voice commands cannot work", null))
         if (prefs.getGeminiApiKey().isBlank()) issues.add(Issue("NO_GEMINI_KEY", "Gemini API key is missing, Gemini answers and agents run offline only", null))
 
-        // 5. Real mic failures since the last scan.
+        // 5. Real mic failures in the last 24 hours.
         val sp = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
-        val voiceErrors = sp.getInt("voice_errors", 0)
-        if (voiceErrors >= 3) issues.add(Issue("VOICE_ERRORS", "$voiceErrors mic errors since last scan (codes ${sp.getString("voice_codes", "")}; 2=network 4=server 8=busy 9=permission 11=disconnected)", null))
-        else ok.add("voice")
-        sp.edit().putInt("voice_errors", 0).putString("voice_codes", "").apply()
+        val voice = voiceTrouble(sp.getString("voice_log", "").orEmpty(), System.currentTimeMillis())
+        if (voice != null) issues.add(Issue("VOICE_ERRORS", voice, null)) else ok.add("voice")
 
         // 6. App crashes not yet reviewed.
         val crashes = unreviewedCrashes(context)
         if (crashes.isNotEmpty()) issues.add(Issue("APP_CRASH", "${crashes.size} app crash(es): ${crashes.takeLast(3).joinToString(" | ")}", "MARK_CRASHES_REVIEWED"))
         else ok.add("no crashes")
+
+        // 7. Freezes, native crashes and low-memory kills, from Android's own record.
+        val exits = exitIssues(recentExits(context), System.currentTimeMillis()).filter { e -> issues.none { it.id == e.id } }
+        if (exits.isEmpty()) ok.add("no freezes") else issues.addAll(exits)
+
+        // 8. Other apps that keep hanging or closing by themselves.
+        val now = System.currentTimeMillis()
+        val troubled = AppWatch.troubled(AppWatch.all(context), now)
+        if (troubled.isEmpty()) ok.add("other apps")
+        else issues.add(Issue("APP_TROUBLE", troubled.take(2).joinToString("; ") { c ->
+            "[${AppWatch.label(context, c.pkg)}] hung ${c.recent(now, AppWatch.Trouble.HANG)}x, closed by itself ${c.recent(now, AppWatch.Trouble.CLOSED, AppWatch.Trouble.CRASH)}x, stuck loading ${c.recent(now, AppWatch.Trouble.STALL)}x in 7 days"
+        }, null))
+
+        // 9. Readings far from what is normal for this TV, whatever the reason: one safe experiment
+        //    at a time, the next only once the last one was seen not to help.
+        val odd = Normal.open(context)
+        if (odd.isEmpty()) ok.add("nothing unusual")
+        odd.forEach { o ->
+            val waiting = o.trials.any { it.helped == null }
+            issues.add(Issue(o.measure.bugId, o.describe(), null, if (waiting) null else o.nextWay()))
+        }
 
         return ScanResult(issues, ok)
     }
@@ -207,7 +312,7 @@ object BugHunter {
      * remote service off for good. The list is saved first, so a flip cut off by the process dying is
      * put right by [repairInterruptedFlip] on the next try. False when the service isn't enabled.
      */
-    suspend fun flipRemoteService(context: Context): Boolean = withContext(NonCancellable) {
+    suspend fun flipRemoteService(context: Context, pauseMs: Long = 800): Boolean = withContext(NonCancellable) {
         repairInterruptedFlip(context)
         val cr = context.contentResolver
         val key = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
@@ -217,7 +322,7 @@ object BugHunter {
             if (!current.contains("${context.packageName}/")) return@withContext false
             p.edit().putString(KEY_A11Y_BEFORE_FLIP, current).commit()
             Settings.Secure.putString(cr, key, current.split(':').filterNot { it.startsWith("${context.packageName}/") }.joinToString(":"))
-            delay(800)
+            delay(pauseMs)
             Settings.Secure.putString(cr, key, current)
             Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
             p.edit().remove(KEY_A11Y_BEFORE_FLIP).apply()
@@ -255,13 +360,25 @@ object BugHunter {
                     if (!flipRemoteService(context) && !RemoteButtonService.ensureEnabled(context)) return null
                     RemoteButtonService.ensureEnabled(context)
                     delay(3000)
+                    if (!RemoteButtonService.isBound()) {
+                        // Second way: a longer pause between off and on; a busy TV can miss the short one.
+                        flipRemoteService(context, pauseMs = 3_000)
+                        delay(4000)
+                    }
                     if (RemoteButtonService.isBound()) "Remote service restarted" else "Remote service restart tried (still down)"
                 }
                 "REBIND_MEDIA_WATCH" -> {
                     if (MediaWatchService.connected) return null
                     MediaWatchService.ensureEnabled(context)
-                    NotificationListenerService.requestRebind(ComponentName(context, MediaWatchService::class.java))
+                    val me = ComponentName(context, MediaWatchService::class.java)
+                    NotificationListenerService.requestRebind(me)
                     delay(4000)
+                    if (!MediaWatchService.connected) {
+                        // Once more: a busy TV can miss the first ask. Never by switching the component off
+                        // and on: Android may then drop its notification access, which only adb can give back.
+                        NotificationListenerService.requestRebind(me)
+                        delay(4000)
+                    }
                     // Android may keep it unbound until a reboot or an adb "cmd notification allow_listener".
                     if (MediaWatchService.connected) "Media listener rebound" else "Media listener re-enabled (still down)"
                 }
@@ -269,7 +386,17 @@ object BugHunter {
                     val mode = PictureTuning.currentMode(context)
                     if (!PictureTuning.isManaged(mode) || AutoPictureMode.popupOpen || PictureTuning.drift(context, mode).isEmpty()) return null
                     PictureTuning.applyFor(context, mode)
-                    "Picture tuning restored (mode $mode)"
+                    // The TV's picture engine may overwrite the values a moment later: look again.
+                    delay(1500)
+                    if (PictureTuning.drift(context, mode).isNotEmpty()) {
+                        // Second way: once more, after the picture engine has had time to finish.
+                        delay(3000)
+                        PictureTuning.applyFor(context, mode)
+                        delay(1500)
+                    }
+                    val left = PictureTuning.drift(context, mode)
+                    if (left.isEmpty()) "Picture tuning restored (mode $mode)"
+                    else "Picture tuning written (still down: ${left.take(2).joinToString(", ")})"
                 }
                 "MARK_CRASHES_REVIEWED" -> {
                     context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).edit()

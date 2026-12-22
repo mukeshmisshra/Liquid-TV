@@ -13,6 +13,8 @@ import android.provider.Settings
  * (from media sessions, via [MediaWatchService]).
  *
  * Decision order:
+ *  0. A Live TV channel opened from LiquidTV: by what the channel is. News → Standard picture with the
+ *     News sound, sports → Sport, music → Music, films → Movie; other channels go on below.
  *  1. Live sport in the title (cricket, IPL, "IND vs AUS", match, football…) → Sport, in any app.
  *  2. The mode you last picked yourself in this app (per-app memory).
  *  3. Games → Game.  Music apps (YouTube Music, Spotify, JioSaavn…) → Music.
@@ -35,6 +37,14 @@ object AutoPictureMode {
         "com.disney.disneyplus", "com.mxtech.videoplayer.television"
     )
     private val YOUTUBE_APPS = setOf("com.google.android.youtube.tv", "org.smarttube.beta", "org.smarttube.stable")
+    /** Apps whose films can carry Dolby Atmos (YouTube and Live TV streams never do). */
+    private val ATMOS_APPS = setOf(
+        "com.netflix.ninja", "com.amazon.amazonvideo.livingroom", "in.startv.hotstar",
+        "com.disney.disneyplus", "com.apple.atve.androidtv.appletv"
+    )
+
+    fun canSendAtmos(app: String?): Boolean = app in ATMOS_APPS
+
     private val GAME_APPS = setOf("com.google.android.play.games")
     private val MUSIC_APPS = setOf(
         "com.google.android.youtube.tvmusic", "com.spotify.tv.android", "com.jio.media.jiobeats",
@@ -79,6 +89,39 @@ object AutoPictureMode {
     private var lastDecisionKey: String? = null
     var popupOpen = false
 
+    /** What a Live TV channel shows, as far as picture and sound care. */
+    enum class LiveKind(val pickKey: String, val mode: Int, val label: String) {
+        NEWS("pick_live_news", PictureTuning.STANDARD, "news channels"),
+        SPORT("pick_sport", PictureTuning.SPORT, "sport"),
+        MUSIC("pick_music", PictureTuning.MUSIC, "songs"),
+        MOVIE("pick_live_movie", PictureTuning.MOVIE, "film channels")
+    }
+
+    /** From the playlist's group ("News;Business"); null when the channel fits none of them. */
+    fun liveKind(group: String): LiveKind? {
+        val g = group.lowercase()
+        return when {
+            "sports" in g -> LiveKind.SPORT
+            "news" in g || "business" in g -> LiveKind.NEWS
+            "music" in g -> LiveKind.MUSIC
+            "movies" in g -> LiveKind.MOVIE
+            else -> null
+        }
+    }
+
+    private var live: LiveKind? = null
+    /** The player that opened for [live]; other apps opened over it are judged as themselves. */
+    private var livePlayer: String? = null
+
+    /** LiquidTV is about to open a Live TV channel in a player (null: it didn't open after all). */
+    fun onLiveChannel(kind: LiveKind?) {
+        live = kind
+        livePlayer = null
+        foregroundPkg = HOME
+    }
+
+    private fun liveKindIn(app: String): LiveKind? = live.takeIf { app == livePlayer }
+
     private fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun isEnabled(c: Context) = prefs(c).getBoolean("enabled", true)
@@ -86,7 +129,7 @@ object AutoPictureMode {
     fun setEnabled(c: Context, on: Boolean) {
         prefs(c).edit().putBoolean("enabled", on).apply()
         lastDecisionKey = null
-        if (on) schedule(c)
+        if (on) schedule(c) else PictureTuning.setNews(c, false)
     }
 
     fun onForegroundApp(c: Context, pkg: String?, className: String?) {
@@ -97,6 +140,8 @@ object AutoPictureMode {
         } else pkg
         if (key == foregroundPkg) return
         foregroundPkg = key
+        if (key == HOME) live = null
+        else if (live != null && livePlayer == null) livePlayer = key
         schedule(c)
     }
 
@@ -133,13 +178,15 @@ object AutoPictureMode {
     fun rememberUserPick(c: Context, mode: Int): String {
         val app = foregroundPkg ?: HOME
         val title = currentTitle(app)
-        val sport = app != HOME && isSport(title)
-        val music = !sport && app != HOME && isMusicVideo(app, title)
+        val kind = liveKindIn(app)
+        val sport = kind == null && app != HOME && isSport(title)
+        val music = kind == null && !sport && app != HOME && isMusicVideo(app, title)
         prefs(c).edit().putInt(
-            when { sport -> "pick_sport"; music -> "pick_music"; else -> "pick_$app" }, mode
+            when { kind != null -> kind.pickKey; sport -> "pick_sport"; music -> "pick_music"; else -> "pick_$app" }, mode
         ).apply()
-        lastDecisionKey = "$app|$title|$mode"
+        lastDecisionKey = "$app|$title|$kind|$mode"
         return when {
+            kind != null -> kind.label
             sport -> "sport"
             music -> "songs"
             app == HOME -> "home"
@@ -175,8 +222,10 @@ object AutoPictureMode {
         val app = foregroundPkg ?: return
         // The title only counts when it belongs to the app on screen.
         val title = currentTitle(app)
-        val decision = decide(c, app, title)
-        val key = "$app|$title|$decision"
+        val kind = liveKindIn(app)
+        PictureTuning.setNews(c, kind == LiveKind.NEWS)
+        val decision = decide(c, app, title, kind)
+        val key = "$app|$title|$kind|$decision"
         if (key == lastDecisionKey) return
         lastDecisionKey = key
         val current = PictureTuning.currentMode(c)
@@ -192,8 +241,9 @@ object AutoPictureMode {
     fun isMovieTitle(app: String, title: String?): Boolean =
         app in YOUTUBE_APPS && title != null && MOVIE_WORDS.any { title.contains(it) }
 
-    fun decide(c: Context, app: String, title: String?): Int {
+    fun decide(c: Context, app: String, title: String?, live: LiveKind? = null): Int {
         val p = prefs(c)
+        if (live != null) return p.getInt(live.pickKey, live.mode)
         if (isSport(title)) return p.getInt("pick_sport", PictureTuning.SPORT)
         if (isMusicVideo(app, title)) return p.getInt("pick_music", PictureTuning.MUSIC)
         if (isMovieTitle(app, title)) return PictureTuning.MOVIE

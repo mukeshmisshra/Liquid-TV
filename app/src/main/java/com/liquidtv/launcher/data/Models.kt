@@ -5,9 +5,9 @@ import android.graphics.drawable.Drawable
 enum class Platform(val displayName: String, val packageName: String, val badgeColor: Int) {
     NETFLIX("Netflix", "com.netflix.ninja", 0xFFE50914.toInt()),
     HOTSTAR("JioHotstar", "in.startv.hotstar", 0xFF0F62FE.toInt()),
-    PRIME("Prime Video", "com.amazon.amazonvideo.livingroom", 0xFF00A8E1.toInt()),
+    PRIME("Prime Video", "com.amazon.amazonvideo.livingroom", 0xFF00719C.toInt()),
     SONYLIV("SonyLIV", "com.sonyliv", 0xFF7C3AED.toInt()),
-    YOUTUBE("YouTube", "com.google.android.youtube.tv", 0xFFEF4444.toInt())
+    YOUTUBE("YouTube", "com.google.android.youtube.tv", 0xFFDC2626.toInt())
 }
 
 enum class GenreBucket(val title: String) {

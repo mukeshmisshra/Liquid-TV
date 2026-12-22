@@ -56,7 +56,7 @@ class PictureModePopup(private val context: Context) {
             Settings.Global.putInt(context.contentResolver, "picture_mode", hw)
             previewed = true
             refreshTexts(hw)
-            title?.text = "Preview: ${m.label}  ·  ${PictureTuning.soundLabel(m.value)}  ·  OK to keep"
+            title?.text = "Preview: ${m.label}  ·  ${PictureTuning.soundLabel(context, m.value)}  ·  OK to keep"
         } catch (_: Exception) {
         }
     }
@@ -84,7 +84,7 @@ class PictureModePopup(private val context: Context) {
             setPadding(dp(14), dp(10), dp(14), dp(12))
             background = GradientDrawable().apply {
                 cornerRadius = dp(18).toFloat()
-                setColor(0xE60F172A.toInt())
+                setColor(0xFF0F172A.toInt())
                 setStroke(dp(1), 0x5538BDF8)
             }
             // The panel itself is the only focusable view; the highlighted row is tracked in
@@ -269,7 +269,7 @@ class PictureModePopup(private val context: Context) {
         if (selectedOverride == null) {
             val hdrTag = if (PictureTuning.isHdrMode(current)) " HDR" else if (PictureTuning.isDolbyVisionMode(current)) " DV" else ""
             val nightTag = if (PictureTuning.isNight()) "  ·  Night" else ""
-            title?.text = "Picture Mode$hdrTag$nightTag  ·  ${PictureTuning.soundLabel(base)}"
+            title?.text = "Picture Mode$hdrTag$nightTag  ·  ${PictureTuning.soundLabel(context, base)}"
         }
         modes.forEachIndexed { i, m -> rows.getOrNull(i)?.text = m.label }
         val toggle = rows.getOrNull(modes.size) ?: return
@@ -289,7 +289,7 @@ class PictureModePopup(private val context: Context) {
             row.background = pill(i == focusIdx, selected, i >= modes.size)
             row.typeface = if (i == focusIdx || selected) com.liquidtv.launcher.ui.LiquidTheme.fontSemibold(context)
             else com.liquidtv.launcher.ui.LiquidTheme.fontRegular(context)
-            row.setTextColor(if (i == focusIdx) 0xFFFFFFFF.toInt() else 0xFFCBD5E1.toInt())
+            row.setTextColor(if (i == focusIdx) LiquidTheme.BUTTON_FOCUS_INK else 0xFFCBD5E1.toInt())
         }
     }
 
@@ -302,7 +302,7 @@ class PictureModePopup(private val context: Context) {
         cornerRadius = dp(12).toFloat()
         setColor(
             when {
-                focused -> 0xFF2563EB.toInt()
+                focused -> LiquidTheme.BUTTON_FOCUS_FILL // white, as on every other button
                 selected -> 0x553B82F6
                 isToggle -> 0x1838BDF8
                 else -> 0x18FFFFFF

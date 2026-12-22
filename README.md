@@ -3,9 +3,12 @@
 A home-screen launcher for Android TV / Google TV (Android 8+, built and tested on a 1 GB RAM Android 14 TV).
 
 - **For You / Trending / Apps / Live TV** home, with Play that opens the show inside Netflix, Prime Video, JioHotstar or SonyLIV
-- **Jarvis & Friday**: two background helpers that keep the TV fast (memory clean-ups, Wi-Fi reconnect, internet health)
+- **Jarvis & Friday**: two background helpers that look after the TV (Wi-Fi reconnect, internet health, storage, apps
+  that hang or close by themselves), follow rules you speak ("keep the volume low after 10 at night"), ask before
+  they restart an app, and report in plain Hindi what they really did
 - **Ad blocking** through the TV's Private DNS (HaGeZi lists via ControlD's free resolvers)
-- **Picture & sound modes** popup on the remote's ☰ button, automatic picture mode per app
+- **Picture & sound modes** popup on the remote's ☰ button, automatic picture mode per app and per Live TV channel,
+  softer light in the evening and less bass at night
 - **Gemini assistant** (bring your own API key), clock, sleep timer, screensaver
 
 ## Install
@@ -35,7 +38,7 @@ Press OK on each row, top to bottom:
    LiquidTV reads the code, pairs with its own TV, gives itself the permissions below, switches
    Wireless debugging off again and comes back by itself. It reads the screen only during these 10 minutes,
    after you pressed Full control.
-4. **Ad blocking** (HaGeZi Pro++), and optionally your own **Gemini** key.
+4. **Ad blocking** (*Standard*, the HaGeZi Pro++ list), and optionally your own **Gemini** key.
 
 If a TV refuses, or it runs Android 10 or older, use a computer once instead:
 
@@ -58,10 +61,21 @@ adb shell cmd notification allow_listener com.liquidtv.launcher/com.liquidtv.lau
 Then restart LiquidTV (press HOME). With `WRITE_SECURE_SETTINGS` it keeps the remote helper and the
 "what's playing" listener switched on by itself after updates and reboots.
 
-**Ad blocking:** open **Status → Ad blocking** in LiquidTV and pick *HaGeZi Pro++* (recommended) or *Ultimate*.
+**Ad blocking:** open **Status → Ad blocking** in LiquidTV and pick *Standard* (HaGeZi Pro++, recommended),
+*Strict* (HaGeZi Ultimate) or *AdGuard*.
 
 **Gemini assistant:** open Gemini on the top bar and add your own key with the 🔑 Key button
 (free key from [Google AI Studio](https://aistudio.google.com/apikey)). No key ships with the app.
+
+## Jarvis & Friday: rules and stuck apps
+
+- **Your rules:** press the mic and say what you want in Hindi or Hinglish (with a Gemini key other wordings
+  work too): quieter after 10 at night, a reminder every morning, switch off or open an app at a set time. "मेरे नियम बताओ" lists them, and
+  **Status → Jarvis & Friday** shows them.
+- **Stuck apps:** when an app hangs while loading, a small card asks whether to restart it. Android 14 doesn't let one
+  app close another, so on your yes LiquidTV opens that app's page in the TV's Settings, presses **Force stop** through
+  the remote helper and opens the app again. It never does this without asking, and stops if you press a key.
+- Without a Gemini key both keep working with their built-in rules.
 
 ## Notes
 

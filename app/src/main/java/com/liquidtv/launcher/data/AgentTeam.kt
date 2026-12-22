@@ -3,7 +3,6 @@ package com.liquidtv.launcher.data
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 
 /**
  * Shared team state so Jarvis and Friday work in sync like best friends:
@@ -19,7 +18,7 @@ object AgentTeam {
 
     private val ROLES = mapOf(
         "Jarvis" to "system guardian: RAM, Wi-Fi, ad-block, caches, TV settings",
-        "Friday" to "bug hunter: finds what is broken on this TV (services, picture tuning, mic, crashes) and fixes it safely"
+        "Friday" to "bug hunter: finds what is broken on this TV (services, picture tuning, mic, freezes, crashes), fixes it safely, and keeps shows and wallpaper fresh"
     )
 
     private fun partnerOf(agent: String) = if (agent == "Jarvis") "Friday" else "Jarvis"
@@ -30,7 +29,11 @@ object AgentTeam {
         "TRIM_RAM_SOFT" to "free RAM by trimming caches",
         "KEEP_WIFI_AWAKE" to "re-apply Wi-Fi auto-reconnect / always-on",
         "ENABLE_ADBLOCK" to "re-apply the ad-block profile",
-        "SYNC_LOCATION_WEATHER" to "refresh city, weather and the live catalog"
+        "SYNC_LOCATION_WEATHER" to "refresh city and weather",
+        "KILL_BACKGROUND_APPS" to "close background apps to free RAM (never the owner's kept ones)",
+        "DROP_OWN_CACHES" to "drop LiquidTV's own pictures from RAM (they load again)",
+        "FREE_APP_CACHES" to "have Android delete other apps' cache files when storage is short",
+        "RECHECK_INTERNET" to "have Android test the internet connection again"
     )
 
     /**
@@ -64,7 +67,19 @@ object AgentTeam {
         "LOW_RAM" to "RAM कम है",
         "WIFI_NO_INTERNET" to "Wi-Fi जुड़ा है पर इंटरनेट नहीं चल रहा",
         "APP_CRASH" to "LiquidTV ऐप crash हुआ",
+        "APP_FROZE" to "LiquidTV ऐप अटक गया था",
+        "APP_KILLED_LOW_RAM" to "RAM कम होने से TV ने LiquidTV को बंद किया",
+        "STORAGE_FILLING" to "स्टोरेज कुछ दिनों में भरने वाली है",
+        "MIC_PERMISSION" to "mic की permission बंद है",
+        "NO_GEMINI_KEY" to "Gemini की key नहीं डाली गई है",
         "VOICE_ERRORS" to "mic से आवाज़ पहचानने में गड़बड़ी",
+        "APP_TROUBLE" to "कोई app बार-बार अटक या बंद हो रहा है",
+        "UNUSUAL_FREE_RAM" to "RAM सामान्य से कम है",
+        "UNUSUAL_LATENESS" to "TV सामान्य से धीमा चल रहा है",
+        "UNUSUAL_LATENCY" to "internet सामान्य से धीमा जवाब दे रहा है",
+        "UNUSUAL_SPEED" to "internet की speed सामान्य से कम है",
+        "UNUSUAL_STORAGE_USED" to "एक दिन में storage सामान्य से बहुत ज़्यादा भरी",
+        "UNUSUAL_APP_TROUBLE" to "apps सामान्य से ज़्यादा अटक या बंद हो रहे हैं",
         "SWEEP_STALE_CACHE" to "पुरानी cache फ़ाइलें साफ़ करना",
         "TRIM_RAM_SOFT" to "RAM खाली करना",
         "KEEP_WIFI_AWAKE" to "Wi-Fi को चालू और जुड़ा रखना",
@@ -192,18 +207,10 @@ object AgentTeam {
         rawText.replace(Regex("""\[TELL_(JARVIS|FRIDAY):[^\]]*\]""", RegexOption.IGNORE_CASE), "").trim()
     }
 
-    /** Did the partner do a matching job (label contains [keyword]) within [withinMs]? */
-    fun partnerDidRecently(context: Context, agent: String, keyword: String, withinMs: Long): Boolean = synchronized(lock) {
-        val turns = load(context).optJSONArray("turns") ?: return false
-        val partner = partnerOf(agent)
-        val now = System.currentTimeMillis()
-        for (i in turns.length() - 1 downTo 0) {
-            val t = turns.optJSONObject(i) ?: continue
-            if (t.optString("agent") != partner || now - t.optLong("at") > withinMs) continue
-            val did = t.optJSONArray("did") ?: continue
-            for (j in 0 until did.length()) if (did.optString(j).contains(keyword, ignoreCase = true)) return true
-        }
-        false
+    /** A message or a job result from the partner is waiting to be read. */
+    fun hasMail(context: Context, agent: String): Boolean = synchronized(lock) {
+        val root = load(context)
+        listOf("inbox_$agent", "results_$agent").any { (root.optJSONArray(it)?.length() ?: 0) > 0 }
     }
 
     /** Team context for this agent's Gemini prompt. The inbox stays until [markInboxRead]. */
@@ -213,6 +220,13 @@ object AgentTeam {
         val now = System.currentTimeMillis()
         val sb = StringBuilder("TEAM SYNC (you and $partner are best friends and one team):\n")
         sb.append("- You ($agent) = ${ROLES[agent]}. $partner = ${ROLES[partner]}. Do your part; trust $partner with theirs; never redo what $partner just did.\n")
+        OwnerRules.all(context).takeIf { it.isNotEmpty() }?.let { r ->
+            sb.append("- THE OWNER'S STANDING RULES (the app carries them out; never suggest or do anything against them): ${r.joinToString("; ") { OwnerRules.describe(it) }}\n")
+        }
+        Consent.describe(context).takeIf { it.isNotBlank() }?.let { sb.append("- What the owner answered so far: $it\n") }
+        AppWatch.promptLine(context).takeIf { it.isNotBlank() }?.let { sb.append("- $it\n") }
+        if (!TvSenses.canCloseApps) sb.append("- This TV's Android lets no app close other apps. Never plan it, and never say that apps were closed. Only a stuck app is restarted, by LiquidTV itself after the owner's yes.\n")
+        if (TrustRecord.isCareful(context)) sb.append("- You two got things wrong twice this week: change only what is clearly needed.\n")
         val turns = root.optJSONArray("turns")
         var lastPartner: JSONObject? = null
         if (turns != null) for (i in turns.length() - 1 downTo 0) {
@@ -249,22 +263,13 @@ object AgentTeam {
         if (agent == "Jarvis") {
             sb.append("- HAND OFF A JOB: if the telemetry shows something in Friday's area (remote service, media listener, picture values, crashes), ask her with [ASK_FRIDAY: FIX | short reason]. FIX is one of: ${BugHunter.FIXES.keys.joinToString(", ")}. She runs it in her turn right after yours.\n")
         } else {
-            sb.append("- HAND OFF A JOB: if a bug needs system upkeep (low storage, low RAM, Wi-Fi dropping, ad-block off), ask Jarvis with [ASK_JARVIS: JOB | short reason]. JOB is one of: ${JARVIS_JOBS.entries.joinToString(", ") { "${it.key} (${it.value})" }}. It runs right after your turn.\n")
+            sb.append("- HAND OFF A JOB: if a bug needs system upkeep (low storage, low RAM, Wi-Fi dropping, ad-block off), ask Jarvis with [ASK_JARVIS: JOB | short reason]. JOB is one of: ${JARVIS_JOBS.entries.filter { it.key in TeamRules.possible(JARVIS_JOBS.keys.toList(), TvSenses.canCloseApps) }.joinToString(", ") { "${it.key} (${it.value})" }}. It runs right after your turn.\n")
         }
         sb.append("- HONESTY: your Hindi sentence is spoken to the TV's owner, never addressed to $partner. Say you worked with $partner only if $partner's listed turn or a handed-off job shows it. Give a cause only when the telemetry or scan shows it; otherwise say the cause is not known yet. What $partner did in their turn is $partner's work: never say 'मैंने' (I did) for it.\n")
         sb.toString()
     }
 
-    private fun load(context: Context): JSONObject {
-        val f = File(context.filesDir, FILE_NAME)
-        if (!f.exists()) return JSONObject()
-        return try { JSONObject(f.readText()) } catch (_: Exception) { JSONObject() }
-    }
+    private fun load(context: Context): JSONObject = AgentStore.load(context.filesDir, FILE_NAME)
 
-    private fun save(context: Context, root: JSONObject) {
-        try {
-            File(context.filesDir, FILE_NAME).writeText(root.toString())
-        } catch (_: Exception) {
-        }
-    }
+    private fun save(context: Context, root: JSONObject) = AgentStore.save(context.filesDir, FILE_NAME, root)
 }

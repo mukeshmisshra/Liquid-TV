@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -22,8 +21,8 @@ import java.util.Locale
  *     dropped when wrong ([FORGET_LESSON: ...]) or stale. A daily reflection pass consolidates.
  *  3. Tuning: agents may adjust a few thresholds with [TUNE: key=value]; values are clamped to
  *     safe bounds so learning can never push the TV into a harmful setting.
- *  4. Habits: free RAM and TV-in-use are tracked per hour of day, so the agents learn when the
- *     TV is usually busy.
+ *  4. Habits: when the TV is usually on ([Habits]) and free RAM per hour of day, so the agents
+ *     prepare the home screen before the owner comes and keep quiet while the TV is in use.
  *  5. Alert memory: the same alert (e.g. a subscription expiry) is spoken at most once a day.
  */
 object AgentBrain {
@@ -35,6 +34,7 @@ object AgentBrain {
     private const val REFLECTION_INTERVAL_MS = 24 * 60 * 60_000L
     private const val ALERT_REPEAT_MS = 20 * 60 * 60_000L
     private const val LESSON_STALE_MS = 3 * 24 * 60 * 60_000L
+    private const val NET_CHECK_MS = 55 * 60_000L
     private val lock = Any()
 
     /** Tunable thresholds with safe bounds. Agents can only move values inside [min, max]. */
@@ -42,16 +42,6 @@ object AgentBrain {
         RAM_TRIM_THRESHOLD_MB("ram_trim_threshold_mb", 260, 160, 400, "trim RAM when free RAM is below this many MB"),
         STALE_CACHE_DAYS("stale_cache_days", 7, 2, 21, "poster cache files older than this many days are deleted"),
         KILL_BG_MIN_GAIN_MB("kill_bg_min_gain_mb", 15, 5, 60, "keep killing background apps only if it frees at least this much RAM on average")
-    }
-
-    data class ActionStat(
-        val runs: Int,
-        val successes: Int,
-        val ramGainSumMb: Long,
-        val measuredRuns: Int,
-        val lastRunMs: Long
-    ) {
-        val avgRamGainMb: Long get() = if (measuredRuns > 0) ramGainSumMb / measuredRuns else 0L
     }
 
     data class Lesson(
@@ -70,6 +60,13 @@ object AgentBrain {
         v.coerceIn(t.min, t.max)
     }
 
+    /** Puts a threshold back to an earlier value ([SelfCheck]). */
+    fun setPolicy(context: Context, t: Tunable, value: Int) = synchronized(lock) {
+        val root = load(context)
+        setPolicy(root, t, value)
+        save(context, root)
+    }
+
     private fun setPolicy(root: JSONObject, t: Tunable, value: Int) {
         val p = root.optJSONObject("policy") ?: JSONObject().also { root.put("policy", it) }
         p.put(t.key, value.coerceIn(t.min, t.max))
@@ -85,8 +82,11 @@ object AgentBrain {
             val s = stats.optJSONObject(action) ?: JSONObject()
             s.put("runs", s.optInt("runs") + 1)
             if (success) s.put("ok", s.optInt("ok") + 1)
+            s.put("fails", if (success) 0 else s.optInt("fails") + 1)
             if (ramBeforeMb >= 0 && ramAfterMb >= 0) {
-                s.put("gainSum", s.optLong("gainSum") + (ramAfterMb - ramBeforeMb))
+                val gain = ramAfterMb - ramBeforeMb
+                s.put("recentGain", TeamRules.blendGain(recentGain(s), gain))
+                s.put("gainSum", s.optLong("gainSum") + gain)
                 s.put("measured", s.optInt("measured") + 1)
             }
             val now = System.currentTimeMillis()
@@ -100,6 +100,19 @@ object AgentBrain {
             save(context, root)
         }
 
+    /** The recent gain of an action; for one measured before this was kept, its lifetime average. */
+    private fun recentGain(s: JSONObject): Double? = when {
+        s.has("recentGain") -> s.optDouble("recentGain")
+        s.optInt("measured") > 0 -> s.optLong("gainSum").toDouble() / s.optInt("measured")
+        else -> null
+    }
+
+    /** How many times in a row [action] did not do what it was for; forgotten after a week. */
+    fun failsInARow(context: Context, action: String): Int = synchronized(lock) {
+        val s = load(context).optJSONObject("actions")?.optJSONObject(action) ?: return 0
+        if (System.currentTimeMillis() - s.optLong("last") > 7 * 24 * 3600_000L) 0 else s.optInt("fails")
+    }
+
     /** How many times [action] ran in the last [withinMs]. */
     fun recentRuns(context: Context, action: String, withinMs: Long): Int = synchronized(lock) {
         val r = load(context).optJSONObject("actions")?.optJSONObject(action)?.optJSONArray("recent") ?: return 0
@@ -107,19 +120,14 @@ object AgentBrain {
         (0 until r.length()).count { r.optLong(it) > since }
     }
 
-    fun actionStat(context: Context, action: String): ActionStat? = synchronized(lock) {
-        val s = load(context).optJSONObject("actions")?.optJSONObject(action) ?: return null
-        ActionStat(s.optInt("runs"), s.optInt("ok"), s.optLong("gainSum"), s.optInt("measured"), s.optLong("last"))
-    }
-
     /**
-     * Learned verdict: killing background apps forces cold starts of Netflix/YouTube, so stop doing
-     * it once enough evidence shows it frees too little RAM to be worth it.
+     * Learned verdict on a memory action, from what it lately freed on this TV: closing background
+     * apps makes Netflix/YouTube start cold, and emptying the poster cache makes posters reload, so
+     * neither is done while it frees too little. See [TeamRules.isWorthIt].
      */
-    fun isKillBackgroundWorthIt(context: Context): Boolean {
-        val stat = actionStat(context, "KILL_BACKGROUND_APPS") ?: return true
-        if (stat.measuredRuns < 5) return true
-        return stat.avgRamGainMb >= policy(context, Tunable.KILL_BG_MIN_GAIN_MB)
+    fun isWorthIt(context: Context, action: String, minGainMb: Int): Boolean = synchronized(lock) {
+        val s = load(context).optJSONObject("actions")?.optJSONObject(action) ?: return true
+        TeamRules.isWorthIt(s.optInt("measured"), recentGain(s) ?: 0.0, minGainMb, System.currentTimeMillis() - s.optLong("last"))
     }
 
     /** Records one full cycle and updates hour-of-day habits. */
@@ -144,18 +152,16 @@ object AgentBrain {
         })
         root.put("outcomes", JSONArray(list.takeLast(MAX_OUTCOMES)))
 
-        // Hour-of-day habits: exponential moving average of free RAM, and how often the TV is in use.
+        // Hour-of-day habits: moving average of free RAM, and whether the TV was on.
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val ramArr = root.optJSONArray("hourRam") ?: JSONArray().also { a -> repeat(24) { a.put(-1) } }
         val prev = ramArr.optDouble(hour, -1.0)
         ramArr.put(hour, if (prev < 0) ramAfterMb.toDouble() else prev * 0.7 + ramAfterMb * 0.3)
         root.put("hourRam", ramArr)
-        val useArr = root.optJSONArray("hourUse") ?: JSONArray().also { a -> repeat(24) { a.put(0) } }
-        val seenArr = root.optJSONArray("hourSeen") ?: JSONArray().also { a -> repeat(24) { a.put(0) } }
-        seenArr.put(hour, seenArr.optInt(hour) + 1)
-        if (tvInUse) useArr.put(hour, useArr.optInt(hour) + 1)
-        root.put("hourUse", useArr)
-        root.put("hourSeen", seenArr)
+        root.put("habits", Habits.fromJson(root.optJSONObject("habits"))
+            .observe(Habits.hourNumber(System.currentTimeMillis()), tvInUse).toJson())
+        root.remove("hourUse") // counted every check, not every hour; replaced by [Habits]
+        root.remove("hourSeen")
         root.put("cycles", root.optInt("cycles") + 1)
         save(context, root)
     }
@@ -170,6 +176,76 @@ object AgentBrain {
         while (arr.length() > 10) arr.remove(0)
         net.put(hour.toString(), arr)
         save(context, root)
+    }
+
+    /** One speed test an hour is plenty to learn slow hours; marks it as taken when due. */
+    fun netCheckDue(context: Context): Boolean = synchronized(lock) {
+        val root = load(context)
+        val now = System.currentTimeMillis()
+        if (now - root.optLong("lastNetCheck") in 0 until NET_CHECK_MS) return false
+        root.put("lastNetCheck", now)
+        save(context, root)
+        true
+    }
+
+    fun habits(context: Context): Habits = synchronized(lock) { Habits.fromJson(load(context).optJSONObject("habits")) }
+
+    // ---------------------------------------------------------------- storage trend
+
+    /** One free-storage reading per day, for the last two weeks. Returns the MB used since yesterday, on the day's first reading only. */
+    fun recordStorage(context: Context, freeMb: Long): Long? = synchronized(lock) {
+        val root = load(context)
+        val days = root.optJSONObject("storageDays") ?: JSONObject().also { root.put("storageDays", it) }
+        val today = Math.floorDiv(Habits.hourNumber(System.currentTimeMillis()), 24L)
+        if (days.has(today.toString())) return null
+        val yesterday = if (days.has((today - 1).toString())) days.optLong((today - 1).toString()) else null
+        days.put(today.toString(), freeMb)
+        days.keys().asSequence().toList().filter { (it.toLongOrNull() ?: 0L) !in today - 14..today }.forEach { days.remove(it) }
+        save(context, root)
+        yesterday?.let { (it - freeMb).coerceAtLeast(0L) }
+    }
+
+    /** In how many days storage will run low at the present rate, or null. */
+    fun storageDaysLeft(context: Context, floorMb: Long): Int? = synchronized(lock) {
+        val days = load(context).optJSONObject("storageDays") ?: return null
+        TeamRules.daysUntilFull(days.keys().asSequence().mapNotNull { k -> k.toLongOrNull()?.let { it to days.optLong(k) } }.toList(), floorMb)
+    }
+
+    // ---------------------------------------------------------------- when to ask Gemini
+
+    /** See [TeamRules.shouldAskGemini]; [state] names what is notable right now, blank = all well. */
+    fun shouldAskGemini(context: Context, agent: String, state: String, ownerAsked: Boolean, reflectionDue: Boolean, metered: Boolean): Boolean =
+        synchronized(lock) {
+            val g = load(context).optJSONObject("gemini") ?: JSONObject()
+            TeamRules.shouldAskGemini(
+                System.currentTimeMillis(), g.optLong("last_$agent"), g.optJSONObject("states_$agent")?.optLong("s:$state") ?: 0L,
+                g.optLong("blockedUntil"), ownerAsked, reflectionDue, metered
+            )
+        }
+
+    /** Records an agent's Gemini call: what state it was about, and whether an answer came. */
+    fun recordGeminiCall(context: Context, agent: String, state: String, answered: Boolean) = synchronized(lock) {
+        val root = load(context)
+        val g = root.optJSONObject("gemini") ?: JSONObject().also { root.put("gemini", it) }
+        val now = System.currentTimeMillis()
+        if (answered) {
+            g.put("last_$agent", now)
+            val states = g.optJSONObject("states_$agent") ?: JSONObject()
+            states.put("s:$state", now)
+            states.keys().asSequence().toList().filter { now - states.optLong(it) > 24 * 3600_000L }.forEach { states.remove(it) }
+            g.put("states_$agent", states)
+            g.put("fails", 0)
+            g.put("blockedUntil", 0L)
+        } else {
+            val fails = g.optInt("fails") + 1
+            g.put("fails", fails)
+            g.put("blockedUntil", now + TeamRules.geminiPauseMs(fails))
+        }
+        val today = Math.floorDiv(Habits.hourNumber(now), 24L)
+        if (g.optLong("day") != today) { g.put("day", today); g.put("callsToday", 0) }
+        g.put("callsToday", g.optInt("callsToday") + 1)
+        save(context, root)
+        Log.i(TAG, "[$agent] Gemini call #${g.optInt("callsToday")} today, state=[$state], answered=$answered")
     }
 
     fun netSamples(context: Context): Map<Int, List<Int>> = synchronized(lock) {
@@ -196,6 +272,11 @@ object AgentBrain {
 
     fun lessons(context: Context): List<Lesson> = synchronized(lock) { parseLessons(load(context)) }
 
+    /** A lesson the app worked out by counting; the same one again only gains confidence. */
+    fun learn(context: Context, text: String, author: String) {
+        if (isConcrete(text)) applyAiLearning(context, "[LESSON: $text]", author)
+    }
+
     fun needsReflection(context: Context): Boolean = synchronized(lock) {
         val root = load(context)
         root.optInt("cycles") >= 3 &&
@@ -206,7 +287,15 @@ object AgentBrain {
      * Applies learning directives from a Gemini reply and returns the text with them removed:
      * [LESSON: text], [CONFIRM_LESSON: fragment], [FORGET_LESSON: fragment], [TUNE: key=value].
      */
-    fun applyAiLearning(context: Context, rawText: String, author: String, wasReflection: Boolean = false): String =
+    fun applyAiLearning(context: Context, rawText: String, author: String, wasReflection: Boolean = false): String {
+        val tuned = mutableListOf<Triple<Tunable, Int, Int>>()
+        val left = learnFrom(context, rawText, author, wasReflection, tuned)
+        // Kept with the old value, so a tuning that made things worse is taken back.
+        tuned.forEach { (t, old, new) -> SelfCheck.remember(context, "TUNE_${t.name}", SelfCheck.Table.POLICY, mapOf(t.key to "$old"), mapOf(t.key to "$new")) }
+        return left
+    }
+
+    private fun learnFrom(context: Context, rawText: String, author: String, wasReflection: Boolean, tuned: MutableList<Triple<Tunable, Int, Int>>): String =
         synchronized(lock) {
             val root = load(context)
             val now = System.currentTimeMillis()
@@ -245,7 +334,9 @@ object AgentBrain {
                 // Move at most 25% of the allowed range per step so tuning is gradual.
                 val maxStep = ((t.max - t.min) / 4).coerceAtLeast(1)
                 val next = v.coerceIn(old - maxStep, old + maxStep).coerceIn(t.min, t.max)
+                if (next == old || SelfCheck.isBlocked(context, "TUNE_${t.name}")) return@forEach
                 setPolicy(root, t, next)
+                tuned += Triple(t, old, next)
                 Log.i(TAG, "[$author] tuned ${t.key}: $old -> $next")
             }
 
@@ -312,7 +403,7 @@ object AgentBrain {
                     val k = keys.next()
                     val s = stats.optJSONObject(k) ?: continue
                     val measured = s.optInt("measured")
-                    val gain = if (measured > 0) "${s.optLong("gainSum") / measured}MB avg RAM change" else "no RAM measurement"
+                    val gain = if (measured > 0) "${Math.round(recentGain(s) ?: 0.0)}MB RAM change lately" else "no RAM measurement"
                     append("- $k: ran ${s.optInt("runs")}x, ok ${s.optInt("ok")}x, $gain\n")
                 }
             }
@@ -345,20 +436,12 @@ object AgentBrain {
         }.trim()
     }
 
-    private fun formatHabits(root: JSONObject): String {
-        val ram = root.optJSONArray("hourRam") ?: return ""
-        val use = root.optJSONArray("hourUse")
-        val seen = root.optJSONArray("hourSeen")
-        val parts = mutableListOf<String>()
-        for (h in 0 until 24) {
-            val r = ram.optDouble(h, -1.0)
-            val s = seen?.optInt(h) ?: 0
-            if (r < 0 || s == 0) continue
-            val usePct = ((use?.optInt(h) ?: 0) * 100) / s
-            parts.add("${h}h:${r.toInt()}MB/${usePct}%use")
-        }
-        if (parts.isEmpty()) return ""
-        return "Hour-of-day habits (avg free RAM / how often TV was in use): ${parts.joinToString(", ")}\n"
+    private fun formatHabits(root: JSONObject): String = buildString {
+        Habits.fromJson(root.optJSONObject("habits")).describe().takeIf { it.isNotBlank() }?.let { append("TV is usually on: $it\n") }
+        val ram = root.optJSONArray("hourRam") ?: return@buildString
+        val low = (0 until 24).mapNotNull { h -> ram.optDouble(h, -1.0).takeIf { it >= 0 }?.let { h to it.toInt() } }
+            .sortedBy { it.second }.take(4).sortedBy { it.first }
+        if (low.isNotEmpty()) append("Hours with the least free RAM: ${low.joinToString(", ") { "${it.first}h ${it.second}MB" }}\n")
     }
 
     // ---------------------------------------------------------------- storage
@@ -399,20 +482,7 @@ object AgentBrain {
 
     private fun stamp(): String = SimpleDateFormat("dd MMM hh:mm a", Locale.ENGLISH).format(Date())
 
-    private fun load(context: Context): JSONObject {
-        val f = File(context.filesDir, FILE_NAME)
-        if (!f.exists()) return JSONObject()
-        return try { JSONObject(f.readText()) } catch (_: Exception) { JSONObject() }
-    }
+    private fun load(context: Context): JSONObject = AgentStore.load(context.filesDir, FILE_NAME)
 
-    private fun save(context: Context, root: JSONObject) {
-        try {
-            val f = File(context.filesDir, FILE_NAME)
-            val tmp = File(context.filesDir, "$FILE_NAME.tmp")
-            tmp.writeText(root.toString())
-            if (!tmp.renameTo(f)) f.writeText(root.toString())
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not save brain: ${e.message}")
-        }
-    }
+    private fun save(context: Context, root: JSONObject) = AgentStore.save(context.filesDir, FILE_NAME, root)
 }

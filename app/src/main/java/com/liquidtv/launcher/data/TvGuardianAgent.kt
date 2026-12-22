@@ -22,6 +22,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -29,15 +32,26 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Autonomous AI TV Guardian Agent powered by Google Gemini API.
- * Watches Wi-Fi / validated Internet connectivity, boots, and periodic intervals,
- * collects full live TV diagnostics, consults Gemini AI to decide optimization actions,
- * and executes safe system/RAM/cache/AdBlock/display/audio refinements autonomously.
+ * First autonomous agent ('Jarvis'), the TV's guardian: on boot, on a new network and at regular
+ * intervals he reads the TV's state and does safe upkeep by rule (memory, cache, Wi-Fi, ad-block,
+ * animations). He asks Gemini only when that state is new to him, once a day to reflect, or when the
+ * owner asks; then it is Friday's turn, and last come the jobs the two handed each other.
  */
 object TvGuardianAgent {
 
     private const val TAG = "LiquidTV_Agent"
     private const val MIN_AUTO_INTERVAL_MS = 15 * 60_000L
+
+    /** Allowance for timers that fire a moment early, so a 15-minute check isn't skipped to 30. */
+    private const val TIMER_SLACK_MS = 30_000L
+
+    /** One cycle at a time: two used to be able to mix up each other's proposals and jobs. */
+    private val cycleLock = Mutex()
+    /** Less than this is measuring noise, not freed memory. */
+    private const val MIN_TRIM_GAIN_MB = 5
+
+    @Volatile private var lastCycleEndMs = 0L
+    @Volatile private var lastCycleSummary = ""
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var callback: ConnectivityManager.NetworkCallback? = null
@@ -150,7 +164,8 @@ object TvGuardianAgent {
                 while (isActive) {
                     delay(MIN_AUTO_INTERVAL_MS)
                     val d = deps
-                    if (d != null && isInternetValidated(appCtx)) {
+                    // Offline too, with the screen on: that is when the connection needs looking at.
+                    if (d != null && (isInternetValidated(appCtx) || isScreenOn(appCtx))) {
                         maybeRunAuto(appCtx, d.catalog, d.artworkLoader, d.appRepo, d.prefs, d.appsProvider, lastNetworkKey)
                     }
                 }
@@ -237,59 +252,98 @@ object TvGuardianAgent {
             // Phone hotspot / metered link: every cycle downloads catalog, wallpaper and Gemini
             // calls, so space cycles out even when the hotspot reconnects as a "new" network.
             DataSaver.isMetered(context) -> DataSaver.METERED_AGENT_INTERVAL_MS
-            isNewNetwork -> 30_000L
-            else -> MIN_AUTO_INTERVAL_MS
+            isNewNetwork && isScreenOn(context) -> 30_000L
+            else -> TeamRules.cycleIntervalMs(metered = false, screenOn = isScreenOn(context))
         }
-        if (now - lastAutoRunAtMs < minWait) return
+        if (now - lastAutoRunAtMs < minWait - TIMER_SLACK_MS.coerceAtMost(minWait / 2) || cycleLock.isLocked) return
         lastAutoRunAtMs = now
         if (networkKey.isNotBlank()) lastNetworkKey = networkKey
         scope.launch {
-            runOptimizationCycle(context, catalog, artworkLoader, appRepo, prefs, appsProvider())
+            runOptimizationCycle(context, catalog, artworkLoader, appRepo, prefs, appsProvider().ifEmpty { cachedAppsOrLoad(appRepo) })
         }
     }
 
+    /**
+     * One full turn of both agents; returns what they have to say. [ownerAsked]: started by the owner
+     * (voice or the notes sheet), so both think with Gemini and answer in full.
+     */
     suspend fun runOptimizationCycle(
         context: Context,
         catalog: CatalogRepository,
         artworkLoader: ArtworkLoader,
         appRepo: AppRepository,
         prefs: PrefsManager,
-        apps: List<AppEntry>
+        apps: List<AppEntry>,
+        ownerAsked: Boolean = false
     ): String {
+        val waited = cycleLock.isLocked
+        return cycleLock.withLock {
+            // The cycle this one waited for has just looked at everything: its answer is current.
+            if (waited && System.currentTimeMillis() - lastCycleEndMs in 0..60_000L) return@withLock lastCycleSummary
+            if (ownerAsked) lastAutoRunAtMs = System.currentTimeMillis()
+            try {
+                runCycle(context, catalog, artworkLoader, appRepo, prefs, apps, ownerAsked).also {
+                    lastCycleSummary = it
+                    lastCycleEndMs = System.currentTimeMillis()
+                }
+            } finally {
+                AgentStore.flush()
+            }
+        }
+    }
+
+    private suspend fun runCycle(
+        context: Context,
+        catalog: CatalogRepository,
+        artworkLoader: ArtworkLoader,
+        appRepo: AppRepository,
+        prefs: PrefsManager,
+        apps: List<AppEntry>,
+        ownerAsked: Boolean
+    ): String = withContext(Dispatchers.IO) {
         val executed = mutableListOf<String>()
         try {
-            val diag = collectDiagnostics(context, catalog, prefs, apps.size)
+            TrustRecord.add(context)
+            // First a look at their own earlier changes: taken back if the TV got worse after them.
+            SelfCheck.review(context).forEach { AgentNotebook.recordDone(context, it, author = "Jarvis") }
+            val diag = collectDiagnostics(context, catalog, apps.size)
+            val usedSinceYesterday = AgentBrain.recordStorage(context, (diag.freeStorageGb * 1024).toLong())
             val apiKey = prefs.getGeminiApiKey()
+            val online = isInternetValidated(context)
+            val metered = DataSaver.isMetered(context)
             val watching = TeamRules.isWatching(com.liquidtv.launcher.MediaWatchService.playbackRank, isScreenOn(context))
-            // Internet health: measured only when idle (a download would compete with the show).
+            // Internet health: measured only when idle (a download would compete with the show), once an hour.
             var netLine = ""
-            var netAlert = ""
-            if (!watching && isInternetValidated(context)) {
-                NetHealth.measure(latencyOnly = DataSaver.isMetered(context))?.let { s ->
+            var netSample: NetHealth.Sample? = null
+            if (!watching && online && AgentBrain.netCheckDue(context)) {
+                NetHealth.measure(latencyOnly = metered)?.let { s ->
+                    netSample = s
                     AgentBrain.recordNetSample(context, Calendar.getInstance().get(Calendar.HOUR_OF_DAY), s.kbps)
-                    val slow = NetHealth.slowHours(AgentBrain.netSamples(context))
-                    netLine = "Internet: ${if (s.kbps > 0) "${s.kbps}kbps, " else ""}${s.latencyMs}ms latency; usually slow at hours: ${slow.ifEmpty { listOf("none") }}"
-                    if (slow.isNotEmpty() && AgentBrain.shouldMentionAlert(context, "net_slow_$slow")) {
-                        val med = AgentBrain.netSamples(context)[slow.first()]?.sorted()?.let { it[it.size / 2] } ?: 0
-                        netAlert = "Wi-Fi अक्सर ${slow.joinToString(", ") { "$it" }} बजे धीमा रहता है (${med} kbps)।"
-                    }
+                    netLine = "\n- Internet now: ${if (s.kbps > 0) "${s.kbps}kbps, " else ""}${s.latencyMs}ms latency"
                 }
             }
+            val slowHours = NetHealth.slowHours(AgentBrain.netSamples(context))
+            learnNormal(context, diag, watching, netSample, usedSinceYesterday)
             var geminiSummary: String? = null
             var plannedActions = emptySet<String>()
 
-            if (apiKey.isNotBlank() && isInternetValidated(context)) {
-                catalog.prewarmNetworkAndLocation(context)
-                val reflection = AgentBrain.needsReflection(context)
+            // Ask Gemini only about a state that is new to Jarvis, for the daily reflection, or for the owner.
+            val reflection = AgentBrain.needsReflection(context)
+            val state = notableState(context, diag, slowHours)
+            if (apiKey.isNotBlank() && online &&
+                AgentBrain.shouldAskGemini(context, "Jarvis", state, ownerAsked, reflection, metered)
+            ) {
                 val rawPlan = catalog.planTvGuardianActions(
                     apiKey,
-                    if (netLine.isBlank()) diag.reportText else "${diag.reportText}\n$netLine",
+                    diag.reportText + netLine + "\n- Hours when the internet is usually slow: ${slowHours.ifEmpty { listOf("none") }.joinToString(", ")}" +
+                        subscriptionLine(context, prefs, ownerAsked),
                     prefs.getLastAgentSummary(),
                     prefs.getAgentMemory(),
                     AgentNotebook.formatForAiPrompt(context),
                     brainPromptText = AgentBrain.formatForAiPrompt(context) + "\n" + AgentTeam.promptFor(context, "Jarvis"),
                     reflection = reflection
                 )
+                AgentBrain.recordGeminiCall(context, "Jarvis", state, answered = !rawPlan.isNullOrBlank())
                 if (!rawPlan.isNullOrBlank()) {
                     AgentTeam.markInboxRead(context, "Jarvis")
                     val afterNotes = AgentNotebook.applyAiDirectives(
@@ -310,7 +364,7 @@ object TvGuardianAgent {
             }
 
             // Merge Gemini AI decisions with essential baseline protections so TV stays optimal
-            val effectiveActions = buildEffectiveActions(context, plannedActions, diag)
+            val effectiveActions = buildEffectiveActions(context, plannedActions, diag, ownerAsked)
             // Quiet while the owner watches: heavy work waits for the next idle cycle.
             val (runNow, postponed) = TeamRules.splitHeavy(effectiveActions, watching)
             if (postponed.isNotEmpty()) Log.i(TAG, "Watching: postponed $postponed")
@@ -318,24 +372,20 @@ object TvGuardianAgent {
             val risky = runNow.filter { it in TeamRules.RISKY }.toSet()
             AgentTeam.propose(context, risky, "free RAM ${diag.availMb}MB, volume ${diag.musicVolumePct}%, screen timeout ${diag.screenTimeoutMs / 60_000}min")
             executeActions(context, runNow - risky, diag, catalog, artworkLoader, appRepo, prefs, apps, executed)
+            // What was already tried in this cycle, for the second look at its end.
+            val ran = (runNow - risky).toMutableSet()
 
             val stamp = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
-            val ramAfter = currentAvailMb(context)
-            AgentBrain.recordCycle(context, "Jarvis", diag.availMb, ramAfter, executed, isScreenOn(context))
-            val measuredLine = "नतीजा: फ्री RAM ${diag.availMb}MB से ${ramAfter}MB।"
-            val guardianSummary = (geminiSummary?.takeIf { it.isNotBlank() }?.let { "$it $measuredLine" }
-                ?: if (executed.isNotEmpty()) {
-                    "Jarvis ($stamp): ${executed.joinToString(", ")}."
-                } else {
-                    "Jarvis ($stamp): System healthy (${diag.availMb}MB free)."
-                }).let { if (netAlert.isBlank()) it else "$it $netAlert" }
-
-            AgentNotebook.recordDone(context, "Optimized TV (${executed.take(3).joinToString(", ")})", author = "Jarvis")
+            val guardianSummary = listOfNotNull(
+                geminiSummary?.takeIf { it.isNotBlank() }
+                    ?: "TV में अभी ${currentAvailMb(context)}MB memory और ${String.format(Locale.US, "%.1f", diag.freeStorageGb)}GB storage खाली है।",
+                slowHoursLine(context, slowHours).takeIf { ownerAsked && it.isNotBlank() }
+            ).joinToString(" ")
             // Tell Friday exactly what Jarvis just did, before her turn starts.
             AgentTeam.recordTurn(context, "Jarvis", executed, guardianSummary)
             // Friday hunts bugs every cycle; offline she still applies the safe fixes.
             val curatorSummary = TvContentOptimizerAgent.runPartnerCycle(
-                context, catalog, artworkLoader, prefs, guardianSummary, online = isInternetValidated(context)
+                context, catalog, prefs, guardianSummary, online = isInternetValidated(context), ownerAsked = ownerAsked
             )
             // Risky actions Friday approved (or, with no review, the offline rule allows) run now.
             val (proposed, reviews) = AgentTeam.takeProposalAndReviews(context)
@@ -351,9 +401,25 @@ object TvGuardianAgent {
                         AgentTeam.recordJobResult(context, "Jarvis", action, "not run: $how")
                         continue
                     }
+                    // Things the owner notices are theirs to allow, until they have said yes three times.
+                    val topic = OWNERS_CALL[action]
+                    if (topic != null) {
+                        val needed = if (action == "PROTECT_VOLUME_SAFE") diag.musicVolumePct > 92 && !diag.isMuted else diag.screenTimeoutMs < 1_200_000
+                        val next = Consent.next(context, topic)
+                        if (!needed || next == Consent.Next.LEAVE) {
+                            AgentTeam.recordJobResult(context, "Jarvis", action, if (needed) "not run: the owner said no to this" else "not needed")
+                            continue
+                        }
+                        if (next == Consent.Next.ASK) {
+                            askOwner(context, action, topic, diag) { scope.launch { executeActions(context, setOf(action), diag, catalog, artworkLoader, appRepo, prefs, apps, mutableListOf()) } }
+                            AgentTeam.recordJobResult(context, "Jarvis", action, "the owner is being asked")
+                            continue
+                        }
+                    }
                     val lines = mutableListOf<String>()
                     executeActions(context, setOf(action), diag, catalog, artworkLoader, appRepo, prefs, apps, lines)
-                    val did = lines.filterNot { it.endsWith("MB RAM free") }
+                    ran += action
+                    val did = TeamRules.realWork(lines)
                     executed += did
                     AgentTeam.recordJobResult(context, "Jarvis", action, "ran ($how): ${did.joinToString(", ").ifBlank { "nothing needed changing" }}")
                 }
@@ -361,41 +427,160 @@ object TvGuardianAgent {
             // Jobs Friday handed to Jarvis (low storage, low RAM, Wi-Fi without internet) run now,
             // in the same cycle, from his safe list only.
             val handedOver = AgentTeam.takeJobs(context, "Jarvis").map { it.job }.filter { it in AgentTeam.JARVIS_JOBS }.toSet()
-            var teamLine = ""
-            if (handedOver.isNotEmpty()) {
-                val did = mutableListOf<String>()
-                // One job at a time, so Friday hears exactly what came of each of her asks.
-                for (job in handedOver) {
-                    val helped = mutableListOf<String>()
-                    executeActions(context, setOf(job), diag, catalog, artworkLoader, appRepo, prefs, apps, helped)
-                    // executeActions always reports free RAM; keep only what the job actually did.
-                    val lines = helped.filterNot { it.endsWith("MB RAM free") }
-                    AgentTeam.recordJobResult(context, "Friday", job,
-                        if (lines.isEmpty()) "Jarvis ran it, nothing needed changing" else "done: ${lines.joinToString(", ")}")
-                    did += lines
+            val helped = mutableListOf<String>()
+            // One job at a time, so Friday hears exactly what came of each of her asks.
+            for (job in handedOver) {
+                if (job in TeamRules.HEAVY && TeamRules.isWatching(com.liquidtv.launcher.MediaWatchService.playbackRank, isScreenOn(context))) {
+                    AgentTeam.recordJobResult(context, "Friday", job, "not run: the owner is watching something")
+                    continue
                 }
-                if (did.isNotEmpty()) {
-                    teamLine = "Friday के कहने पर Jarvis ने: ${did.joinToString(", ")}।"
-                    AgentTeam.recordTurn(context, "Jarvis", did.map { "$it (Friday asked)" }, teamLine)
-                    AgentNotebook.recordDone(context, "Helped Friday: ${did.take(3).joinToString(", ")}", author = "Jarvis")
+                ran += job
+                val lines = mutableListOf<String>()
+                executeActions(context, setOf(job), diag, catalog, artworkLoader, appRepo, prefs, apps, lines)
+                val did = TeamRules.realWork(lines)
+                AgentTeam.recordJobResult(context, "Friday", job,
+                    if (did.isEmpty()) "Jarvis ran it, nothing needed changing" else "done: ${did.joinToString(", ")}")
+                helped += did
+            }
+            if (helped.isNotEmpty()) {
+                AgentTeam.recordTurn(context, "Jarvis", helped.map { "$it (Friday asked)" }, "Did what Friday asked: ${helped.joinToString(", ")}")
+                AgentNotebook.recordDone(context, "Helped Friday: ${helped.take(3).joinToString(", ")}", author = "Jarvis")
+            }
+
+            // Did it do any good? What is still wrong gets the next way of putting it right, now.
+            if (!TeamRules.isWatching(com.liquidtv.launcher.MediaWatchService.playbackRank, isScreenOn(context))) {
+                executed += secondLook(context, ran) { action ->
+                    mutableListOf<String>().also { executeActions(context, setOf(action), diag, catalog, artworkLoader, appRepo, prefs, apps, it) }
                 }
             }
-            val combinedSummary = listOf(guardianSummary, curatorSummary, teamLine).filter { it.isNotBlank() }.joinToString(" ")
+
+            // Only what really changed goes into the notebook: a routine note per cycle used to push
+            // the real ones out, and told the owner the TV was cleaned when nothing had been done.
+            val real = TeamRules.realWork(executed)
+            if (real.isNotEmpty()) AgentNotebook.recordDone(context, "Optimized TV (${real.take(4).joinToString(", ")})", author = "Jarvis")
+            TrustRecord.add(context, TrustRecord.What.FIXED, (real + helped).size)
+            // Measured once everything ran, including the approved actions and Friday's jobs.
+            val ramAfter = currentAvailMb(context)
+            AgentBrain.recordCycle(context, "Jarvis", diag.availMb, ramAfter, real + helped, isScreenOn(context))
+            val measuredLine = if ((real + helped).any { "MB free)" in it } && ramAfter - diag.availMb >= 10)
+                "खाली memory ${diag.availMb}MB से ${ramAfter}MB हो गई।" else ""
+            val combinedSummary = listOf(guardianSummary, curatorSummary, measuredLine).filter { it.isNotBlank() }.joinToString(" ")
             // Once a day (from 9 AM, not during a show): one joint report for the owner.
             if (!watching) DailyReport.makeIfDue(context, prefs)
             prefs.setLastAgentRunMs(System.currentTimeMillis())
             prefs.setLastAgentSummary(combinedSummary)
-            prefs.appendAgentMemory("$stamp | ram=${diag.availMb}MB | aiActions=$plannedActions | exec=${executed.take(4).joinToString()}")
-            Log.i(TAG, "Dual AI Cycle complete | aiActions=$plannedActions | executed=$executed | summary=$combinedSummary")
-            return combinedSummary
+            // The last five cycles in which something happened, not the last five quiet ones.
+            if (geminiSummary != null || real.isNotEmpty()) {
+                prefs.appendAgentMemory("$stamp | ram=${diag.availMb}MB | aiActions=$plannedActions | exec=${real.take(4).joinToString()}")
+            }
+            Log.i(TAG, "Cycle complete | state=[$state] askedGemini=${geminiSummary != null} | aiActions=$plannedActions | did=${real + helped} | $combinedSummary")
+            combinedSummary
         } catch (e: kotlinx.coroutines.CancellationException) {
             // Cancelled (e.g. the user asked Gemini something else): let the caller see it, instead of
             // reporting "check completed" for a run that was aborted.
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Optimization cycle warning: ${e.message}")
-            return "TV optimization check completed."
+            "TV की जाँच पूरी नहीं हो पाई।"
         }
+    }
+
+    /** Approved by Friday, but only the owner can say whether they want them. */
+    private val OWNERS_CALL = mapOf("PROTECT_VOLUME_SAFE" to Consent.Topic.LOWER_VOLUME, "COMFORT_SLEEP_TIMEOUT" to Consent.Topic.LONGER_SCREEN_TIME)
+
+    private fun askOwner(context: Context, action: String, topic: Consent.Topic, diag: TvDiagnostics, onYes: () -> Unit) {
+        val text = if (action == "PROTECT_VOLUME_SAFE") "आवाज़ ${diag.musicVolumePct}% पर है, जो speakers और कानों के लिए बहुत तेज़ है। 75% कर दें?"
+            else "TV बिना बटन दबाए ${diag.screenTimeoutMs / 60_000} मिनट में बंद हो जाता है। इसे 30 मिनट कर दें?"
+        com.liquidtv.launcher.Notices.ask(context, topic, text, onYes = onYes)
+    }
+
+    /** This check's readings go into what is normal for this TV; what ended is learned from. */
+    private suspend fun learnNormal(context: Context, diag: TvDiagnostics, watching: Boolean, net: NetHealth.Sample?, usedSinceYesterday: Long?) {
+        val now = System.currentTimeMillis()
+        val r = mutableMapOf<Normal.Measure, Double>()
+        // Memory and pace are compared like with like: the home screen, with nothing playing.
+        if (!watching && isLauncherInFront(context)) {
+            r[Normal.Measure.FREE_RAM] = diag.availMb.toDouble()
+            r[Normal.Measure.LATENESS] = TvSenses.lateness()
+        }
+        net?.let { s ->
+            r[Normal.Measure.LATENCY] = s.latencyMs.toDouble()
+            if (s.kbps > 0) r[Normal.Measure.SPEED] = s.kbps.toDouble()
+        }
+        usedSinceYesterday?.let { r[Normal.Measure.STORAGE_USED] = it.toDouble() }
+        if (isScreenOn(context)) r[Normal.Measure.APP_TROUBLE] = AppWatch.troubleSince(context, now - 24 * 3600_000L).toDouble()
+        val step = Normal.observe(context, r, now) { TvSenses.recentChanges(context, now) }
+        step.closed.forEach { o ->
+            Log.i(TAG, "Back to normal: ${o.describe()}")
+            Normal.lesson(o)?.let {
+                AgentBrain.learn(context, it, "Friday")
+                TrustRecord.add(context, TrustRecord.What.FIXED)
+            }
+        }
+        step.open.forEach { Log.i(TAG, "Unusual (${it.seen}x): ${it.describe()}") }
+    }
+
+    /**
+     * Memory, storage and internet looked at once more after the cycle's work. What is still short
+     * gets its next way, one after the other, each judged by measuring again; only when none is left
+     * is the owner told, with what they can do.
+     */
+    private suspend fun secondLook(context: Context, ran: Set<String>, act: suspend (String) -> List<String>): List<String> {
+        val did = mutableListOf<String>()
+        suspend fun reach(goal: String, ways: List<String>, reached: suspend () -> Boolean): Boolean {
+            val left = TeamRules.possible(ways, TvSenses.canCloseApps) - ran
+            val out = Ways.climb(left.map { n -> Ways.Way(n) { TeamRules.realWork(act(n)).joinToString(", ").ifBlank { null } } },
+                failsInARow = { AgentBrain.failsInARow(context, "$goal:$it") },
+                onResult = { n, ok -> AgentBrain.recordAction(context, "$goal:$n", ok) },
+                reached = reached)
+            did += out.did
+            if (out.tried.isNotEmpty()) Log.i(TAG, "Second look, $goal: tried ${out.tried}, solved by ${out.solvedBy}")
+            return out.solvedBy != null || reached()
+        }
+        val wantMb = AgentBrain.policy(context, AgentBrain.Tunable.RAM_TRIM_THRESHOLD_MB)
+        if (isScreenOn(context) && !reach("RAM", listOf("TRIM_RAM_SOFT", "KILL_BACKGROUND_APPS", "DROP_OWN_CACHES")) { TvSenses.freeMemoryMb(context) >= wantMb }) {
+            val mb = TvSenses.freeMemoryMb(context)
+            // A little under the mark is this TV's everyday life; well under it is worth a word.
+            if (mb < wantMb * 6 / 10) AppWatch.slowest(AppWatch.all(context), System.currentTimeMillis())?.let { (app, _) ->
+                val name = AppWatch.label(context, app.pkg)
+                com.liquidtv.launcher.Notices.tell(context, "ram", "TV की memory बहुत कम बची है। सबसे ज़्यादा असर $name का है, काम न हो तो उसे हटा दें।", com.liquidtv.launcher.Notices.Level.SOON)
+            }
+        }
+        if (!reach("STORAGE", listOf("SWEEP_STALE_CACHE", "CLEAR_OWN_CACHE", "FREE_APP_CACHES")) { TvSenses.freeStorageMb(context) >= BugHunter.LOW_STORAGE_MB }) {
+            val big = TvSenses.biggestApps(context, 2).joinToString(", ") { "${it.first} (${it.second} MB)" }
+            com.liquidtv.launcher.Notices.tell(context, "storage", "TV में सिर्फ़ ${TvSenses.freeStorageMb(context)} MB जगह बची है। जो app काम का न हो उसे हटा दें।${if (big.isBlank()) "" else " सबसे बड़े: $big।"}",
+                com.liquidtv.launcher.Notices.Level.SOON, showMs = 14_000L)
+        }
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (isScreenOn(context) && cm?.activeNetwork != null && !reach("INTERNET", listOf("RECHECK_INTERNET", "KEEP_WIFI_AWAKE")) { TvSenses.isOnline(context) }) {
+            com.liquidtv.launcher.Notices.tell(context, "offline", "Wi-Fi जुड़ा है पर internet नहीं आ रहा। Router को एक बार बंद करके चालू करें।", com.liquidtv.launcher.Notices.Level.SOON, showMs = 14_000L)
+        }
+        return did
+    }
+
+    /** What is worth a thought right now, by name; blank when all is well. */
+    private fun notableState(context: Context, diag: TvDiagnostics, slowHours: List<Int>): String = buildList {
+        if (diag.lowMemory || diag.availMb < AgentBrain.policy(context, AgentBrain.Tunable.RAM_TRIM_THRESHOLD_MB)) add("low_ram")
+        if (diag.freeStorageGb * 1024 < BugHunter.LOW_STORAGE_MB || AgentBrain.storageDaysLeft(context, BugHunter.LOW_STORAGE_MB) != null) add("storage")
+        if (slowHours.isNotEmpty()) add("slow_internet")
+        if (diag.musicVolumePct > 92 && !diag.isMuted) add("loud")
+        if (AgentTeam.hasMail(context, "Jarvis")) add("mail")
+    }.joinToString("+")
+
+    /** A plan's subscription reminder is only heard when the owner asked, so only then is it used up for the day. */
+    private fun subscriptionLine(context: Context, prefs: PrefsManager, ownerAsked: Boolean): String {
+        val alert = SubscriptionTracker.expiringSoonAlert(prefs).orEmpty()
+        return when {
+            alert.isBlank() -> ""
+            ownerAsked && AgentBrain.shouldMentionAlert(context, "sub:$alert") -> "\n- Subscriptions Alert (tell the user): $alert"
+            else -> "\n- Subscriptions: the owner sees the reminder in the daily report, do NOT mention it"
+        }
+    }
+
+    private fun slowHoursLine(context: Context, slowHours: List<Int>): String {
+        if (slowHours.isEmpty()) return ""
+        val med = AgentBrain.netSamples(context)[slowHours.first()]?.sorted()?.let { it[it.size / 2] } ?: 0
+        return "Internet अक्सर ${slowHours.joinToString(", ")} बजे धीमा रहता है ($med kbps)।"
     }
 
     private data class TvDiagnostics(
@@ -420,7 +605,6 @@ object TvGuardianAgent {
     private fun collectDiagnostics(
         context: Context,
         catalog: CatalogRepository,
-        prefs: PrefsManager,
         installedAppsCount: Int
     ): TvDiagnostics {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -439,7 +623,7 @@ object TvGuardianAgent {
         }
 
         val cacheDir = File(context.cacheDir, "posters_v2")
-        val staleDays = AgentBrain.policy(context, AgentBrain.Tunable.STALE_CACHE_DAYS)
+        val staleDays = staleCacheDays(context, (freeGb * 1024).toLong())
         val cutoff = System.currentTimeMillis() - staleDays * 24L * 60 * 60_000L
         var cacheFiles = 0
         var staleFiles = 0
@@ -489,10 +673,6 @@ object TvGuardianAgent {
         val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val hasLoc = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val city = catalog.getCachedCityName().orEmpty()
-        val rawSubAlert = SubscriptionTracker.expiringSoonAlert(prefs).orEmpty()
-        // Mention the same subscription alert to the user at most once a day.
-        val subAlert = if (rawSubAlert.isNotBlank() && AgentBrain.shouldMentionAlert(context, "sub:$rawSubAlert")) rawSubAlert else ""
-
         val report = buildString {
             append("- RAM: ${availMb}MB free / ${totalMb}MB total (lowMemory=${mi.lowMemory})\n")
             append("- Storage: ${String.format(Locale.US, "%.2f", freeGb)}GB free / ${String.format(Locale.US, "%.2f", totalGb)}GB total\n")
@@ -501,11 +681,6 @@ object TvGuardianAgent {
             append("- AdBlock DNS: ${AdBlockController.currentLabel(context)}, AnimationScale=$animScale\n")
             append("- LocationMode=$locationMode, CachedCity=${city.ifBlank { "none" }}\n")
             append("- ScreenOffTimeout=${timeoutMs / 60000}min, Volume=$volPct% (muted=$muted)\n")
-            if (subAlert.isNotBlank()) {
-                append("- Subscriptions Alert (tell the user): $subAlert\n")
-            } else if (rawSubAlert.isNotBlank()) {
-                append("- Subscriptions: already reminded the user today, do NOT mention it again\n")
-            }
             append("- ScreenOn=${isScreenOn(context)}, Hour=${java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)}, Uptime=${android.os.SystemClock.elapsedRealtime() / 3_600_000L}h\n")
             append("- Controls: WriteSettings=$canWriteSettings, Overlay=$canOverlay, Mic=$hasMic, Loc=$hasLoc, AccessibilityBound=$a11yBound, InstalledApps=$installedAppsCount")
         }
@@ -530,6 +705,15 @@ object TvGuardianAgent {
         )
     }
 
+    /** Posters older than this go. When storage runs short, a day is long enough: they can be loaded again. */
+    private fun staleCacheDays(context: Context, freeMb: Long): Int =
+        if (freeMb < BugHunter.LOW_STORAGE_MB || AgentBrain.storageDaysLeft(context, BugHunter.LOW_STORAGE_MB) != null) 1
+        else AgentBrain.policy(context, AgentBrain.Tunable.STALE_CACHE_DAYS)
+
+    /** The launcher is on screen: its posters are in use, so emptying their cache only makes them reload. */
+    private fun isLauncherInFront(context: Context): Boolean =
+        isScreenOn(context) && com.liquidtv.launcher.AutoPictureMode.screenApp.let { it == null || it == context.packageName }
+
     private fun parseAgentPlan(rawText: String): Pair<Set<String>, String> {
         val tagRegex = Regex("\\[AGENT_ACTIONS:\\s*([^\\]]+)\\]", RegexOption.IGNORE_CASE)
         val match = tagRegex.find(rawText)
@@ -543,7 +727,7 @@ object TvGuardianAgent {
         return actions to cleanText
     }
 
-    private fun buildEffectiveActions(context: Context, planned: Set<String>, diag: TvDiagnostics): Set<String> {
+    private fun buildEffectiveActions(context: Context, planned: Set<String>, diag: TvDiagnostics, ownerAsked: Boolean): Set<String> {
         val out = planned.toMutableSet()
         out.add("ENABLE_ADBLOCK")
         val animatorScale = try { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) } catch (_: Exception) { 1f }
@@ -559,7 +743,9 @@ object TvGuardianAgent {
         }
         // Gemini's plan asks for a RAM trim as one action: it covers both parts.
         if ("TRIM_RAM_SOFT" in planned) out.add("KILL_BACKGROUND_APPS")
-        out.add("SYNC_LOCATION_WEATHER")
+        if (!TvSenses.canCloseApps) out.remove("KILL_BACKGROUND_APPS")
+        // City and weather are for a screen someone may look at.
+        if (isScreenOn(context) || ownerAsked) out.add("SYNC_LOCATION_WEATHER")
         if (diag.wifiSleepPolicy != 2) out.add("KEEP_WIFI_AWAKE")
         return out
     }
@@ -583,8 +769,10 @@ object TvGuardianAgent {
         }
 
         if ("ENABLE_ADBLOCK" in actions) {
+            val before = AdBlockController.currentProfile(context)
             AdBlockController.ensureActiveIfPreferred(context, prefs)
-            executed.add("AdBlock: ${AdBlockController.currentLabel(context)}")
+            val label = AdBlockController.currentLabel(context)
+            executed.add(if (AdBlockController.currentProfile(context) != before) "AdBlock turned back on: $label" else "AdBlock: $label")
         }
 
         // Never undo "Remove animations" (scale 0), even when Gemini's plan asks for a speed-up.
@@ -594,54 +782,49 @@ object TvGuardianAgent {
         } catch (_: Exception) { false }
         if (userTurnedAnimationsOff) {
             // Leave the user's setting as it is.
-        } else if ("SET_ANIM_TURBO" in actions) {
-            try {
-                Settings.Global.putFloat(cr, Settings.Global.WINDOW_ANIMATION_SCALE, 0.25f)
-                Settings.Global.putFloat(cr, Settings.Global.TRANSITION_ANIMATION_SCALE, 0.25f)
-                // Keep animator duration >= 0.5f so focus pops, pill slides, and Genie animations stay fluid
-                Settings.Global.putFloat(cr, Settings.Global.ANIMATOR_DURATION_SCALE, 0.5f)
-                executed.add("Snappy 0.25x window / 0.5x focus animations")
-            } catch (_: Exception) {
-            }
         } else if ("SET_ANIM_SNAPPY" in actions) {
-            try {
-                Settings.Global.putFloat(cr, Settings.Global.WINDOW_ANIMATION_SCALE, 0.25f)
-                Settings.Global.putFloat(cr, Settings.Global.TRANSITION_ANIMATION_SCALE, 0.25f)
-                Settings.Global.putFloat(cr, Settings.Global.ANIMATOR_DURATION_SCALE, 0.5f)
-                executed.add("0.25x smooth animations")
-            } catch (_: Exception) {
-            }
+            // The animator stays at 0.5 so focus pops and pill slides look smooth.
+            val scales = mapOf(Settings.Global.WINDOW_ANIMATION_SCALE to "0.25", Settings.Global.TRANSITION_ANIMATION_SCALE to "0.25", Settings.Global.ANIMATOR_DURATION_SCALE to "0.5")
+            if (SelfCheck.put(context, "SET_ANIM_SNAPPY", SelfCheck.Table.GLOBAL, scales)) executed.add("0.25x smooth animations")
         }
 
         if ("SWEEP_STALE_CACHE" in actions) {
             val cacheDir = File(context.cacheDir, "posters_v2")
             var swept = 0
-            val staleDays = AgentBrain.policy(context, AgentBrain.Tunable.STALE_CACHE_DAYS)
+            var sweptBytes = 0L
+            val staleDays = staleCacheDays(context, (diag.freeStorageGb * 1024).toLong())
             val cutoff = System.currentTimeMillis() - staleDays * 24L * 60 * 60_000L
             cacheDir.listFiles()?.forEach { f ->
+                val size = f.length()
                 if (f.isFile && f.lastModified() < cutoff && f.delete()) {
                     swept++
+                    sweptBytes += size
                 }
             }
             AgentBrain.recordAction(context, "SWEEP_STALE_CACHE", swept > 0)
-            if (swept > 0) executed.add("Cleaned $swept old cache files")
+            if (swept > 0) executed.add("Cleaned $swept old cache files (${sweptBytes / (1024 * 1024)}MB)")
         }
 
-        if ("TRIM_RAM_SOFT" in actions) {
+        if ("TRIM_RAM_SOFT" in actions && !isLauncherInFront(context) && AgentBrain.isWorthIt(context, "TRIM_ARTWORK_MEMORY", MIN_TRIM_GAIN_MB)) {
             val beforeTrim = currentAvailMb(context)
             artworkLoader.trimForBackground()
+            // The freed pictures go back to the TV only when the garbage collector runs.
+            Runtime.getRuntime().gc()
+            delay(500)
             val afterArtwork = currentAvailMb(context)
-            AgentBrain.recordAction(context, "TRIM_ARTWORK_MEMORY", true, beforeTrim, afterArtwork)
-            executed.add("RAM tuned (${beforeTrim}->${afterArtwork}MB free)")
+            AgentBrain.recordAction(context, "TRIM_ARTWORK_MEMORY", afterArtwork > beforeTrim, beforeTrim, afterArtwork)
+            if (afterArtwork - beforeTrim >= MIN_TRIM_GAIN_MB) executed.add("RAM tuned (${beforeTrim}->${afterArtwork}MB free)")
         }
         // Killing background apps makes Netflix/YouTube cold-start next time; the Brain stops
         // doing it once measurements show it frees too little RAM on this TV.
-        if ("KILL_BACKGROUND_APPS" in actions && apps.isNotEmpty() && AgentBrain.isKillBackgroundWorthIt(context)) {
+        if ("KILL_BACKGROUND_APPS" in actions && TvSenses.canCloseApps && apps.isNotEmpty() &&
+            AgentBrain.isWorthIt(context, "KILL_BACKGROUND_APPS", AgentBrain.policy(context, AgentBrain.Tunable.KILL_BG_MIN_GAIN_MB))
+        ) {
             val beforeKill = currentAvailMb(context)
-            appRepo.killBackgroundProcesses(apps)
-            kotlinx.coroutines.delay(1500)
+            appRepo.killBackgroundProcesses(apps, gentle = true)
+            delay(1500)
             val afterKill = currentAvailMb(context)
-            AgentBrain.recordAction(context, "KILL_BACKGROUND_APPS", true, beforeKill, afterKill)
+            AgentBrain.recordAction(context, "KILL_BACKGROUND_APPS", afterKill > beforeKill, beforeKill, afterKill)
             executed.add("Background apps closed (${beforeKill}->${afterKill}MB free)")
         }
         if ("TRIM_RAM_SOFT" !in actions && "KILL_BACKGROUND_APPS" !in actions) {
@@ -654,13 +837,28 @@ object TvGuardianAgent {
             }
         }
 
-        if ("COMFORT_SLEEP_TIMEOUT" in actions && diag.screenTimeoutMs < 1_200_000) {
-            try {
-                Settings.System.putInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, 1_800_000)
-                executed.add("Screen timeout 30m")
-            } catch (_: Exception) {
-            }
+        if ("COMFORT_SLEEP_TIMEOUT" in actions && diag.screenTimeoutMs < 1_200_000 &&
+            SelfCheck.put(context, "COMFORT_SLEEP_TIMEOUT", SelfCheck.Table.SYSTEM, mapOf(Settings.System.SCREEN_OFF_TIMEOUT to "1800000"))
+        ) executed.add("Screen timeout 30m")
+
+        if ("DROP_OWN_CACHES" in actions) {
+            LiveTvRepository.trimMemory()
+            if (!isLauncherInFront(context)) artworkLoader.trimForBackground() else artworkLoader.trimToHalf()
+            Runtime.getRuntime().gc()
+            delay(500)
         }
+        if ("CLEAR_OWN_CACHE" in actions) {
+            // Everything LiquidTV can load again, not only what is old.
+            val files = context.cacheDir.walkBottomUp().filter { it.isFile }.toList()
+            val bytes = files.sumOf { it.length() }
+            val n = files.count { it.delete() }
+            if (n > 0) executed.add("Cleaned $n old cache files (${bytes / (1024 * 1024)}MB)")
+        }
+        if ("FREE_APP_CACHES" in actions) {
+            val mb = TvSenses.freeAppCaches(context, BugHunter.LOW_STORAGE_MB * 13 / 10)
+            if (mb > 0) executed.add("Cleared other apps' cache files (${mb}MB)")
+        }
+        if ("RECHECK_INTERNET" in actions && !isInternetValidated(context) && TvSenses.recheckInternet(context)) executed.add("Internet back after a new check")
 
         if ("PROTECT_VOLUME_SAFE" in actions && diag.musicVolumePct > 92) {
             try {
@@ -675,18 +873,10 @@ object TvGuardianAgent {
         if ("SYNC_LOCATION_WEATHER" in actions) {
             // Location is left as the user set it (it used to be forced to high accuracy every
             // cycle). With location off, weather falls back to the saved home city.
-            GoogleWallpaperController.ensureSystemBackdropActive(context)
+            // Shows and wallpaper are Friday's: both agents used to refresh them in every cycle.
             catalog.prewarmNetworkAndLocation(context)
-            catalog.refreshLiveCatalog(context)
             catalog.getCachedCityName()?.takeIf { it.isNotBlank() }?.let { city ->
                 executed.add("City synced: $city")
-            }
-        }
-
-        if ("WEB_SYNC_TECH" in actions && isInternetValidated(context)) {
-            val briefing = catalog.researchLiveTrendingShowsAndMovies(context)
-            if (briefing.isNotBlank()) {
-                executed.add("Live trending & web intel synced")
             }
         }
     }

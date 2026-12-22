@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,7 +34,31 @@ object AgentNotebook {
 
     private const val TAG = "LiquidTV_Notebook"
     private const val FILE_NAME = "tv_agent_notebook.json"
+    private const val MAX_DONE = 40
+    private const val KEEP_DONE_MS = 3 * 24 * 3600_000L
+    private const val SAME_NOTE_MS = 3 * 3600_000L
+    private const val MAX_TODOS = 10
+    private const val KEEP_CHORE_MS = 14 * 24 * 3600_000L
     private val lock = Any()
+
+    /** When a note was written, from its id ("d_<ms>", "t_<ms>"); 0 for older ids. */
+    fun writtenAt(item: AgentNoteItem): Long = item.id.substringAfter('_', "").toLongOrNull() ?: 0L
+
+    /**
+     * The finished notes worth keeping: three days, at most [MAX_DONE]. There used to be room for 18,
+     * which two routine notes per cycle filled in about two hours, so a real fix was gone from the
+     * list long before the next morning's report.
+     */
+    fun keepDone(done: List<AgentNoteItem>, now: Long): List<AgentNoteItem> =
+        done.filter { writtenAt(it) == 0L || now - writtenAt(it) < KEEP_DONE_MS }.takeLast(MAX_DONE)
+
+    /** Open notes: bugs stay until they are gone; the agents' own chores make room and expire after two weeks. */
+    fun keepTodos(todos: List<AgentNoteItem>, now: Long): List<AgentNoteItem> {
+        val (bugs, chores) = todos.partition { BugLedger.idIn(it.text) != null }
+        val kept = bugs.takeLast(MAX_TODOS)
+        val freshChores = chores.filter { writtenAt(it) == 0L || now - writtenAt(it) < KEEP_CHORE_MS }.takeLast(MAX_TODOS - kept.size)
+        return todos.filter { it in kept || it in freshChores }
+    }
 
     fun readSnapshot(context: Context): AgentNotebookSnapshot = synchronized(lock) {
         val obj = loadRawJson(context)
@@ -43,7 +66,7 @@ object AgentNotebook {
             "Jarvis: Monitoring 1GB RAM, Wi-Fi & AdBlock"
         }
         val agent2Working = obj.optString("agent2WorkingOn").ifBlank {
-            "Hunting bugs — remote service, picture tuning, mic & crashes"
+            "Hunting bugs — remote service, picture tuning, mic, freezes & crashes"
         }
         val handoff = obj.optString("handoffNote").ifBlank {
             "Jarvis & Friday (best friends): Team synced — helping each other keep TV smooth & daily shows fresh"
@@ -81,11 +104,6 @@ object AgentNotebook {
         }.trim()
     }
 
-    fun isWebIntelStale(context: Context, maxAgeMs: Long): Boolean {
-        val snap = readSnapshot(context)
-        return snap.webIntelAtMs <= 0L || (System.currentTimeMillis() - snap.webIntelAtMs) >= maxAgeMs
-    }
-
     fun setWebIntel(context: Context, intelText: String, author: String = "Team") = synchronized(lock) {
         val clean = intelText.trim().take(420)
         if (clean.isBlank()) return
@@ -109,14 +127,15 @@ object AgentNotebook {
         val labeled = if (clean.startsWith("[")) clean else "[$author] $clean"
         val obj = loadRawJson(context)
         val done = parseList(obj.optJSONArray("done")).toMutableList()
-        if (done.lastOrNull()?.text.equals(labeled, ignoreCase = true)) return
-        done.add(AgentNoteItem("d_${System.currentTimeMillis()}", currentStamp(), labeled))
+        val now = System.currentTimeMillis()
+        if (done.any { it.text.equals(labeled, ignoreCase = true) && now - writtenAt(it) < SAME_NOTE_MS }) return
+        done.add(AgentNoteItem("d_$now", currentStamp(), labeled))
         saveRawJson(
             context,
             obj.optString("workingOn"),
             obj.optString("agent2WorkingOn"),
             obj.optString("handoffNote"),
-            done.takeLast(18),
+            keepDone(done, now),
             parseList(obj.optJSONArray("todo"))
         )
     }
@@ -125,6 +144,7 @@ object AgentNotebook {
         val clean = workingText.trim()
         if (clean.isBlank()) return
         val obj = loadRawJson(context)
+        if (obj.optString(if (agentIndex == 1) "workingOn" else "agent2WorkingOn") == clean) return
         val w1 = if (agentIndex == 1) clean else obj.optString("workingOn")
         val w2 = if (agentIndex == 2) clean else obj.optString("agent2WorkingOn")
         saveRawJson(context, w1, w2, obj.optString("handoffNote"), parseList(obj.optJSONArray("done")), parseList(obj.optJSONArray("todo")))
@@ -150,14 +170,21 @@ object AgentNotebook {
         )
     }
 
-    fun addTodo(context: Context, todoText: String) = synchronized(lock) {
+    /** [refresh]: the text of an open note about the same bug is brought up to date (e.g. days left). */
+    fun addTodo(context: Context, todoText: String, refresh: Boolean = false) = synchronized(lock) {
         val clean = todoText.trim()
         if (clean.isBlank()) return
         val obj = loadRawJson(context)
         val todos = parseList(obj.optJSONArray("todo")).toMutableList()
+        // One note per bug, however it is worded (Friday and Gemini both write them).
+        val bug = BugLedger.idIn(clean)
         if (todos.any { it.text.equals(clean, ignoreCase = true) }) return
-        todos.add(AgentNoteItem("t_${System.currentTimeMillis()}", currentStamp(), clean))
-        saveRawJson(context, obj.optString("workingOn"), obj.optString("agent2WorkingOn"), obj.optString("handoffNote"), parseList(obj.optJSONArray("done")), todos.takeLast(10))
+        val now = System.currentTimeMillis()
+        val same = if (bug == null) -1 else todos.indexOfFirst { BugLedger.idIn(it.text) == bug }
+        if (same >= 0 && !refresh) return
+        if (same >= 0) todos[same] = todos[same].copy(stamp = currentStamp(), text = clean)
+        else todos.add(AgentNoteItem("t_$now", currentStamp(), clean))
+        saveRawJson(context, obj.optString("workingOn"), obj.optString("agent2WorkingOn"), obj.optString("handoffNote"), parseList(obj.optJSONArray("done")), keepTodos(todos, now))
     }
 
     fun completeTodo(context: Context, queryFragment: String, author: String = "Team") = synchronized(lock) {
@@ -170,7 +197,7 @@ object AgentNotebook {
         if (match != null) {
             todos.remove(match)
             done.add(AgentNoteItem("d_${System.currentTimeMillis()}", currentStamp(), "[$author] Completed: ${match.text}"))
-            saveRawJson(context, obj.optString("workingOn"), obj.optString("agent2WorkingOn"), obj.optString("handoffNote"), done.takeLast(18), todos)
+            saveRawJson(context, obj.optString("workingOn"), obj.optString("agent2WorkingOn"), obj.optString("handoffNote"), keepDone(done, System.currentTimeMillis()), todos)
         }
     }
 
@@ -238,15 +265,7 @@ object AgentNotebook {
 
     private fun currentStamp(): String = SimpleDateFormat("dd MMM hh:mm a", Locale.ENGLISH).format(Date())
 
-    private fun loadRawJson(context: Context): JSONObject {
-        val file = File(context.filesDir, FILE_NAME)
-        if (!file.exists()) return JSONObject()
-        return try {
-            JSONObject(file.readText())
-        } catch (_: Exception) {
-            JSONObject()
-        }
-    }
+    private fun loadRawJson(context: Context): JSONObject = AgentStore.load(context.filesDir, FILE_NAME)
 
     private fun saveRawJson(
         context: Context,
@@ -269,11 +288,7 @@ object AgentNotebook {
             put("done", serializeList(done))
             put("todo", serializeList(todo))
         }
-        try {
-            File(context.filesDir, FILE_NAME).writeText(obj.toString())
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not save agent notebook: ${e.message}")
-        }
+        AgentStore.save(context.filesDir, FILE_NAME, obj)
     }
 
     private fun parseList(arr: JSONArray?): List<AgentNoteItem> {
