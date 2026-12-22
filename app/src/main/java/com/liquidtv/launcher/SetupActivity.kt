@@ -202,9 +202,14 @@ class SetupActivity : Activity() {
         val s = text(sub, 14.5f, LiquidTheme.TEXT_SECONDARY).apply { setPadding(0, dp(2f), 0, 0) }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            isDuplicateParentStateEnabled = true
             addView(t)
             addView(s)
         }
+        // Black on the row's white focus pill, like every other button.
+        mark.isDuplicateParentStateEnabled = true
+        t.isDuplicateParentStateEnabled = true
+        s.isDuplicateParentStateEnabled = true
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -213,7 +218,7 @@ class SetupActivity : Activity() {
             setPadding(dp(16f), dp(12f), dp(20f), dp(12f))
             background = LiquidTheme.focusStateBackground(
                 LiquidTheme.glassDrawable(this@SetupActivity, 18f, focused = false),
-                LiquidTheme.glassDrawable(this@SetupActivity, 18f, focused = true, accentColor = LiquidTheme.FOCUS_PRIMARY)
+                LiquidTheme.buttonFocusPill(this@SetupActivity, 18f)
             )
             addView(mark)
             addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -233,13 +238,13 @@ class SetupActivity : Activity() {
         setPadding(dp(34f), dp(12f), dp(34f), dp(12f))
         background = LiquidTheme.focusStateBackground(
             LiquidTheme.glassDrawable(this@SetupActivity, 24f, focused = false),
-            LiquidTheme.glassDrawable(this@SetupActivity, 24f, focused = true, accentColor = LiquidTheme.FOCUS_PRIMARY)
+            LiquidTheme.buttonFocusPill(this@SetupActivity, 24f)
         )
         setOnClickListener { onClick() }
         setOnFocusChangeListener { v, f -> LiquidTheme.applyFocusSpring(v, f, targetScale = 1.05f) }
     }
 
-    private fun text(s: String, sp: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+    private fun text(s: String, sp: Float, color: Int, bold: Boolean = false) = com.liquidtv.launcher.ui.InkTextView(this).apply {
         text = s
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
         setTextColor(color)
