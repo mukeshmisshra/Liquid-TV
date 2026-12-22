@@ -10,9 +10,11 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.SupplicantState
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -41,6 +43,8 @@ object WifiAutoReconnectManager {
     private const val TAG = "LiquidTV_Wifi"
     private const val DISCONNECTED_POLL_MS = 10_000L
     private const val CONNECTED_POLL_MS = 30_000L
+    /** At most one scan/reconnect nudge per this window. */
+    private const val NUDGE_COOLDOWN_MS = 30_000L
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var started = false
@@ -53,6 +57,9 @@ object WifiAutoReconnectManager {
 
     @Volatile
     private var disconnectedWithCandidateSinceMs = 0L
+
+    @Volatile
+    private var lastNudgeMs = 0L
 
     @Volatile
     private var statusListener: ((connectedSsid: String?, availableKnownSsid: String?, wifiEnabled: Boolean) -> Unit)? = null
@@ -173,22 +180,60 @@ object WifiAutoReconnectManager {
             PrefsManager(appCtx).recordKnownWifiSsid(currentSsid)
             return "Connected to $currentSsid (auto-reconnect protection active)."
         }
-        @Suppress("DEPRECATION")
-        try {
-            wm.startScan()
-        } catch (_: Exception) {
+        if (osIsJoining(wm)) {
+            return "Connecting to saved Wi-Fi..."
         }
-        @Suppress("DEPRECATION")
-        try {
-            wm.reconnect()
-        } catch (_: Exception) {
-        }
+        nudge(wm, reconnect = true, ignoreCooldown = true)
         val best = findBestAvailableKnownSsid(appCtx, wm)
         return if (best != null) {
             "Scanning and connecting to saved Wi-Fi: ${best.first} (${best.second} dBm)"
         } else {
             "Scanning for saved Wi-Fi networks..."
         }
+    }
+
+    /**
+     * True while Android itself is joining a network: authenticating, handshaking, or
+     * waiting for its IP address (COMPLETED but not yet the active network). A scan or
+     * reconnect() at that moment takes the radio off channel and the DHCP request times
+     * out (CMD_IP_CONFIGURATION_LOST), so the join fails and starts over — on 22 Dec the
+     * TV failed three joins in a row this way and had to be connected by hand.
+     */
+    @Suppress("DEPRECATION")
+    private fun osIsJoining(wm: WifiManager): Boolean {
+        return when (wm.connectionInfo?.supplicantState) {
+            SupplicantState.AUTHENTICATING,
+            SupplicantState.ASSOCIATING,
+            SupplicantState.ASSOCIATED,
+            SupplicantState.FOUR_WAY_HANDSHAKE,
+            SupplicantState.GROUP_HANDSHAKE,
+            SupplicantState.COMPLETED -> true
+            else -> false
+        }
+    }
+
+    /**
+     * Scans (and optionally asks for a reconnect) only when Android is idle and not more
+     * often than [NUDGE_COOLDOWN_MS]. Android's own auto-join picks the network; this
+     * only wakes it from a long empty-scan backoff.
+     */
+    @Suppress("DEPRECATION")
+    private fun nudge(wm: WifiManager, reconnect: Boolean, ignoreCooldown: Boolean = false): Boolean {
+        if (osIsJoining(wm)) return false
+        val now = SystemClock.elapsedRealtime()
+        if (!ignoreCooldown && lastNudgeMs != 0L && now - lastNudgeMs < NUDGE_COOLDOWN_MS) return false
+        lastNudgeMs = now
+        try {
+            wm.startScan()
+        } catch (_: Exception) {
+        }
+        if (reconnect) {
+            try {
+                wm.reconnect()
+            } catch (_: Exception) {
+            }
+        }
+        return true
     }
 
     private fun runCheckCycle(context: Context): Long {
@@ -209,13 +254,13 @@ object WifiAutoReconnectManager {
             return CONNECTED_POLL_MS
         }
 
-        // Wi-Fi is ON but disconnected -> actively keep OS auto-join unthrottled and nudge scan
-        enforceAutoJoinSettings(context)
-        @Suppress("DEPRECATION")
-        try {
-            wm.startScan()
-        } catch (_: Exception) {
+        // Wi-Fi is ON but not the active network. If Android is already joining, leave it
+        // alone until it finishes or gives up.
+        if (osIsJoining(wm)) {
+            notifyStatus(context)
+            return DISCONNECTED_POLL_MS
         }
+        enforceAutoJoinSettings(context)
 
         val best = findBestAvailableKnownSsid(context, wm)
         if (best != null) {
@@ -223,17 +268,15 @@ object WifiAutoReconnectManager {
             if (disconnectedWithCandidateSinceMs == 0L) {
                 disconnectedWithCandidateSinceMs = now
             }
-            Log.i(TAG, "Wi-Fi ON & disconnected — saved network '${best.first}' available (${best.second} dBm); nudging reconnect")
-            @Suppress("DEPRECATION")
-            try {
-                wm.reconnect()
-            } catch (_: Exception) {
+            if (nudge(wm, reconnect = true)) {
+                Log.i(TAG, "Wi-Fi ON & idle — saved network '${best.first}' available (${best.second} dBm); nudged reconnect")
             }
             // No automatic clicking through TV Settings any more: driving the Settings Wi-Fi
             // screen via Accessibility crashed com.android.tv.settings (WifiConnectionActivity
             // ClassCastException, 10 Dec). The OS auto-join plus scan/reconnect nudges suffice.
         } else {
             disconnectedWithCandidateSinceMs = 0L
+            nudge(wm, reconnect = false)
         }
         notifyStatus(context)
         return DISCONNECTED_POLL_MS
@@ -247,12 +290,7 @@ object WifiAutoReconnectManager {
             for (delayMs in listOf(800L, 3500L, 8000L)) {
                 delay(delayMs)
                 if (!wm.isWifiEnabled || getConnectedSsid(appCtx) != null) break
-                @Suppress("DEPRECATION")
-                try {
-                    wm.startScan()
-                    wm.reconnect()
-                } catch (_: Exception) {
-                }
+                nudge(wm, reconnect = true)
             }
         }
     }
@@ -342,13 +380,11 @@ object WifiAutoReconnectManager {
                         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return@launch
                         if (wm.isWifiEnabled && getConnectedSsid(context) == null) {
                             val best = findBestAvailableKnownSsid(context, wm)
+                            // No reconnect() here: Android runs its own network selection on
+                            // every scan result, and reconnect() forces another scan, which
+                            // looped scan -> reconnect -> scan and broke DHCP mid-join.
                             if (best != null) {
                                 Log.i(TAG, "Scan available: saved Wi-Fi '${best.first}' seen (${best.second} dBm)")
-                                @Suppress("DEPRECATION")
-                                try {
-                                    wm.reconnect()
-                                } catch (_: Exception) {
-                                }
                             }
                         }
                         notifyStatus(context)
