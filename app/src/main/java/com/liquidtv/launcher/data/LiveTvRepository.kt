@@ -28,6 +28,8 @@ data class LiveChannel(
     val worldSports: Boolean = false,
     /** From the worldwide documentary / education lists, not an Indian channel: shown under Knowledge only. */
     val worldKnowledge: Boolean = false,
+    /** From the worldwide business list, an English channel from abroad (Bloomberg, CNBC World): shown under Business. */
+    val worldBusiness: Boolean = false,
     /** Country code from the playlist's tvg-id ("us" for "History.us@East"), or "". */
     val country: String = ""
 )
@@ -41,7 +43,7 @@ enum class LiveScope(val label: String) {
     fun next(): LiveScope = values()[(ordinal + 1) % values().size]
 
     fun includes(c: LiveChannel): Boolean {
-        val world = c.worldSports || c.worldKnowledge
+        val world = c.worldSports || c.worldKnowledge || c.worldBusiness
         return when (this) {
             HINDI -> c.isHindi && !world
             INDIA -> !world
@@ -58,6 +60,7 @@ enum class LiveScope(val label: String) {
 enum class LiveFilter(val label: String) {
     ALL("All"),
     NEWS("News"),
+    BUSINESS("Business"),
     SPORTS("Sports"),
     ENTERTAINMENT("Entertainment"),
     MOVIES("Movies"),
@@ -72,6 +75,10 @@ enum class LiveFilter(val label: String) {
         return when (this) {
             ALL -> true
             NEWS -> "news" in g || "business" in g
+            // Business news only, following the scope button like every filter: Hindi (CNBC
+            // Awaaz, Zee Business, CNBC Bajar), All India (+ CNBC TV18, NDTV Profit, BT TV), India +
+            // World (+ English ones from abroad: Bloomberg, CNBC World, Fox Business…).
+            BUSINESS -> "business" in g && !c.worldSports && !c.worldKnowledge
             SPORTS -> "sports" in g
             ENTERTAINMENT -> "entertainment" in g || "general" in g || "comedy" in g
             MOVIES -> "movies" in g
@@ -99,6 +106,7 @@ object LiveTvRepository {
     private const val SPORTS_URL = "https://iptv-org.github.io/iptv/categories/sports.m3u"
     private const val DOCUMENTARY_URL = "https://iptv-org.github.io/iptv/categories/documentary.m3u"
     private const val EDUCATION_URL = "https://iptv-org.github.io/iptv/categories/education.m3u"
+    private const val BUSINESS_URL = "https://iptv-org.github.io/iptv/categories/business.m3u"
     /** Knowledge channels from these countries come first: they are mostly in English. */
     private val ENGLISH_COUNTRIES = listOf("in", "us", "uk", "au", "ca", "sg", "ie", "nz")
     /** Feeds of English-country brands in another language ("Animal Planet Latin America"). */
@@ -122,8 +130,9 @@ object LiveTvRepository {
         val sportsFile = File(dir, "sports.m3u")
         val docFile = File(dir, "documentary.m3u")
         val eduFile = File(dir, "education.m3u")
+        val bizFile = File(dir, "business.m3u")
         val stale = forceRefresh || !indiaFile.exists() || !hindiFile.exists() || !sportsFile.exists() ||
-            !docFile.exists() || !eduFile.exists() ||
+            !docFile.exists() || !eduFile.exists() || !bizFile.exists() ||
             System.currentTimeMillis() - indiaFile.lastModified() > REFRESH_MS
         if (stale) coroutineScope {
             val a = async { refreshFile(INDIA_URL, indiaFile) }
@@ -131,7 +140,8 @@ object LiveTvRepository {
             val c = async { refreshFile(SPORTS_URL, sportsFile) }
             val d = async { refreshFile(DOCUMENTARY_URL, docFile) }
             val e = async { refreshFile(EDUCATION_URL, eduFile) }
-            a.await(); b.await(); c.await(); d.await(); e.await()
+            val f = async { refreshFile(BUSINESS_URL, bizFile) }
+            a.await(); b.await(); c.await(); d.await(); e.await(); f.await()
         }
         readAll(dir, stale)
     }
@@ -153,6 +163,7 @@ object LiveTvRepository {
         val sportsFile = File(dir, "sports.m3u")
         val docFile = File(dir, "documentary.m3u")
         val eduFile = File(dir, "education.m3u")
+        val bizFile = File(dir, "business.m3u")
         val india = readList(indiaFile)
         val hindi = readList(hindiFile)
         val sports = readList(sportsFile)
@@ -177,8 +188,15 @@ object LiveTvRepository {
                 },
                 { ch -> if (KNOWLEDGE_BRANDS.any { it in ch.name.lowercase() }) 0 else 1 }
             ))
-        val all = merged + worldKnowledge
-        Log.i(TAG, "Loaded ${all.size} channels (${all.count { it.isHindi }} Hindi, ${all.count { it.worldSports }} world sports, ${worldKnowledge.size} world knowledge), refreshed=$stale in ${System.currentTimeMillis() - started}ms")
+        // The world's business channels in English (English-speaking countries, no other-language
+        // feeds); India's own business channels are already in the India list.
+        val knownSoFar = mergedUrls + worldKnowledge.map { it.streamUrl }
+        val worldBusiness = readList(bizFile)
+            .filter { it.streamUrl !in knownSoFar && it.country in ENGLISH_COUNTRIES && it.country != "in" }
+            .filter { ch -> OTHER_LANGUAGE_FEEDS.none { it in ch.name.lowercase() } }
+            .map { it.copy(worldBusiness = true, group = if ("business" in it.group.lowercase()) it.group else "Business;" + it.group) }
+        val all = merged + worldKnowledge + worldBusiness
+        Log.i(TAG, "Loaded ${all.size} channels (${all.count { it.isHindi }} Hindi, ${all.count { it.worldSports }} world sports, ${worldKnowledge.size} world knowledge, ${worldBusiness.size} world business), refreshed=$stale in ${System.currentTimeMillis() - started}ms")
         channels = all
         return all
     }
