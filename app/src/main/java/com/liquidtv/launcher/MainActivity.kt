@@ -666,7 +666,8 @@ class MainActivity : android.app.Activity() {
             clipToPadding = false
         }
         topBar = buildTopBar()
-        mainCol.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 68f)))
+        // 60dp: the pills are 34-38dp; at 68dp the bar left ~15dp empty under them, above the greeting.
+        mainCol.addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 60f)))
 
         // Pages are clipped to their own area: without this, scrolled rows were drawn over the
         // top bar (the pages themselves don't clip so focused tiles can grow past their rows).
@@ -925,7 +926,7 @@ class MainActivity : android.app.Activity() {
             // Same glass as the tab capsule, so Gemini reads as part of the same top bar.
             background = LiquidTheme.focusStateBackground(
                 LiquidTheme.glassDrawable(context, 22f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8),
-                LiquidTheme.glassDrawable(context, 22f, true, LiquidTheme.FOCUS_PRIMARY)
+                LiquidTheme.buttonFocusPill(context, 22f)
             )
             setPadding(LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 6f))
             setOnFocusChangeListener { v, f ->
@@ -937,7 +938,9 @@ class MainActivity : android.app.Activity() {
         geminiMiniOrb = GeminiSparkleView(this)
         val miniSize = LiquidTheme.dp(this, 22f)
         geminiPill.addView(geminiMiniOrb, LinearLayout.LayoutParams(miniSize, miniSize))
-        val geminiLabel = TextView(this).apply {
+        val geminiLabel = com.liquidtv.launcher.ui.InkTextView(this).apply {
+            // Turns black with the pill's white focus look.
+            isDuplicateParentStateEnabled = true
             // Written like the tabs ("For You", "Trending"): title case, same size and weight.
             text = "Gemini"
             textSize = LiquidTheme.Type.BODY
@@ -1012,7 +1015,7 @@ class MainActivity : android.app.Activity() {
         navCapsule.addView(tabsRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // Theme Section Pill right next to For You • Trending • Apps
-        themeBtn = TextView(this).apply {
+        themeBtn = com.liquidtv.launcher.ui.InkTextView(this).apply {
             text = LiquidTheme.preset.pillText
             textSize = LiquidTheme.Type.CAPTION
             maxLines = 1
@@ -1023,7 +1026,7 @@ class MainActivity : android.app.Activity() {
             isClickable = true
             background = LiquidTheme.focusStateBackground(
                 LiquidTheme.glassDrawable(context, 22f, false, LiquidTheme.ACCENT_CYAN),
-                LiquidTheme.glassDrawable(context, 22f, true, LiquidTheme.FOCUS_PRIMARY)
+                LiquidTheme.buttonFocusPill(context, 22f)
             )
             setPadding(LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 6f))
             setOnFocusChangeListener { v, f ->
@@ -1104,7 +1107,7 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun makeTopIconButton(label: String, accent: Int, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
+        return com.liquidtv.launcher.ui.InkTextView(this).apply {
             text = label
             textSize = LiquidTheme.Type.LABEL
             maxLines = 1
@@ -1122,10 +1125,10 @@ class MainActivity : android.app.Activity() {
         }
     }
 
-    /** Top-bar button background: the accent tints it at rest; focus is the same blue everywhere. */
+    /** Top-bar button background: the accent tints it at rest; focus is the shared white pill. */
     private fun topButtonBackground(restAccent: Int) = LiquidTheme.focusStateBackground(
         LiquidTheme.glassDrawable(this, 18f, false, restAccent),
-        LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.FOCUS_PRIMARY)
+        LiquidTheme.buttonFocusPill(this, 18f)
     )
 
     /** A round top-bar button holding only a line icon (size comes from [iconButtonParams]). */
@@ -1459,21 +1462,11 @@ class MainActivity : android.app.Activity() {
         for ((key, btn) in buttons) {
             val selected = key == active
             val focused = btn.hasFocus()
-            btn.background = if (focused) {
-                LiquidTheme.glassDrawable(this, cornerDp, true, accent, if (LiquidTheme.isJetBlack) 0xFA else 0xFF)
-            } else {
-                null
-            }
-            btn.setTextColor(
-                when {
-                    focused -> if (LiquidTheme.isJetBlack) Color.WHITE else 0xFF0F172A.toInt()
-                    selected -> LiquidTheme.TEXT_PRIMARY
-                    else -> LiquidTheme.TEXT_MUTED
-                }
-            )
+            // Focus: the shared white pill with black text (the open one keeps its tint below).
+            btn.background = if (focused) LiquidTheme.buttonFocusPill(this, cornerDp) else null
             btn.setTypeface(LiquidTheme.labelFont(bold = selected || focused))
             LiquidTheme.applyFocusSpring(btn, focused, 1.16f, 2f)
-            LiquidTheme.legible(btn)
+            LiquidTheme.inkFocused(btn, focused, if (selected) LiquidTheme.TEXT_PRIMARY else LiquidTheme.TEXT_MUTED)
         }
         // Keep the sliding backdrop pill strictly underneath the text row so labels never vanish
         slidingPill.translationZ = 0f
@@ -1520,7 +1513,7 @@ class MainActivity : android.app.Activity() {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 32f))
+            setPadding(LiquidTheme.dp(context, PAGE_SIDE_DP), 0, LiquidTheme.dp(context, PAGE_SIDE_DP), LiquidTheme.dp(context, 32f))
         }
 
         // 0. Personal greeting line
@@ -1534,7 +1527,6 @@ class MainActivity : android.app.Activity() {
         }
         col.addView(greetingText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = LiquidTheme.dp(this@MainActivity, 10f)
-            marginStart = LiquidTheme.dp(this@MainActivity, 4f)
         })
 
         // 1. Live Internet-Trending Shows & Movies Spotlight
@@ -1542,7 +1534,7 @@ class MainActivity : android.app.Activity() {
         heroStage = heroRefs
         heroCardView = heroCard
         // Same height as the Trending hero, so the next row peeks in above the fold.
-        col.addView(heroCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 198f)))
+        col.addView(heroCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 206f)))
 
         // 2. Pinned Apps Dock + Live Subscription Expiry Countdown Pill
         val pinnedHeaderRow = LinearLayout(this).apply {
@@ -1578,6 +1570,9 @@ class MainActivity : android.app.Activity() {
             onLongClickApp = { if (it.packageName == MANAGE_PINS_PKG) showManagePinsSheet() else showAppActions(it) }
         )
         dockRv.adapter = dockAdapter
+        // Close under its heading (6dp, not 12dp) so "Pinned Apps" reads as this row's title
+        // rather than floating between the hero and the tiles.
+        dockRv.setPadding(dockRv.paddingLeft, LiquidTheme.dp(this, 6f), dockRv.paddingRight, dockRv.paddingBottom)
         col.addView(dockRv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         // Down from the hero's buttons lands on the pinned apps right below, not on the
         // "Subscriptions" pill at the far right (the nearest view by distance, so focus jumped across).
@@ -1645,7 +1640,7 @@ class MainActivity : android.app.Activity() {
         // 1. Trending Now Liquid Glass Spotlight
         val (spotCard, spotRefs) = buildSpotlightCard(matchPrefix = "TRENDING_NOW", accentStroke = 0xFF818CF8.toInt())
         trendingStage = spotRefs
-        col.addView(spotCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 198f)))
+        col.addView(spotCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 206f)))
 
         // 2. Sliding Trending Filter Capsule (All / TV & Web Series / Movies)
         val filterCapsule = FrameLayout(this).apply {
@@ -1880,7 +1875,11 @@ class MainActivity : android.app.Activity() {
         actionRow.addView(trailerBtn, marginEndParams(6f))
         actionRow.addView(watchlistBtn, marginEndParams(6f))
         actionRow.addView(geminiShortcutBtn)
-        leftInfo.addView(actionRow)
+        // 10dp between the synopsis and the buttons: the synopsis takes all spare height, so
+        // without this the buttons sat ~4dp under its second line.
+        leftInfo.addView(actionRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = LiquidTheme.dp(this@MainActivity, 10f)
+        })
 
         card.addView(leftInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
 
@@ -1932,40 +1931,23 @@ class MainActivity : android.app.Activity() {
         scaleTarget: Float = 1.14f,
         onClick: () -> Unit
     ): TextView {
-        // The brightest thing on a TV screen reads as "selected". The main button used to rest in
-        // white, so it looked focused while focus was elsewhere: now it rests in a deep accent tint
-        // and turns white (dark themes) or full accent (light theme) only when the remote is on it.
-        val primaryRestBg = if (LiquidTheme.isJetBlack) LiquidTheme.mix(LiquidTheme.FOCUS_CTA_FILL, 0xFF0B1220.toInt(), 0.55f)
-            else LiquidTheme.mix(LiquidTheme.FOCUS_CTA_FILL, Color.WHITE, 0.82f)
-        val primaryFocusBg = if (LiquidTheme.isJetBlack) Color.WHITE else LiquidTheme.FOCUS_CTA_FILL
-        val primaryText = if (LiquidTheme.isJetBlack) Color.WHITE else 0xFF0F172A.toInt()
-        val primaryFocusText = if (LiquidTheme.isJetBlack) 0xFF000000.toInt() else Color.WHITE
-        return TextView(this).apply {
+        // Owner's choice (22 Dec): every button, Play Now included, looks the same at rest and
+        // turns white with black text and icons only while the remote is on it. [primary] stays
+        // for callers; it no longer changes the look.
+        @Suppress("UNUSED_VARIABLE") val unused = primary
+        return com.liquidtv.launcher.ui.InkTextView(this).apply {
             text = label
             textSize = LiquidTheme.Type.LABEL
-            setTextColor(if (primary) primaryText else LiquidTheme.TEXT_PRIMARY)
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isFocusable = true
             isClickable = true
-            background = if (primary) {
-                LiquidTheme.focusStateBackground(
-                    LiquidTheme.solidPill(context, primaryRestBg, 14f, focused = false),
-                    LiquidTheme.solidPill(context, primaryFocusBg, 14f, focused = true, focusRingColor = LiquidTheme.FOCUS_PRIMARY)
-                )
-            } else {
-                LiquidTheme.focusStateBackground(
-                    LiquidTheme.glassDrawable(context, 14f, false),
-                    LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.FOCUS_PRIMARY)
-                )
-            }
+            background = LiquidTheme.focusStateBackground(
+                LiquidTheme.glassDrawable(context, 14f, false),
+                LiquidTheme.buttonFocusPill(context, 14f)
+            )
             setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 8f))
             setOnFocusChangeListener { v, f ->
-                val tv = v as TextView
-                if (primary) {
-                    tv.setTextColor(if (f) primaryFocusText else primaryText)
-                } else {
-                    tv.setTextColor(if (f) (if (LiquidTheme.isJetBlack) Color.WHITE else 0xFF0F172A.toInt()) else LiquidTheme.TEXT_PRIMARY)
-                }
                 LiquidTheme.applyFocusSpring(v, f, scaleTarget, 2f)
             }
             setOnClickListener { onClick() }
@@ -2332,11 +2314,10 @@ class MainActivity : android.app.Activity() {
         if (!::liveScopeButton.isInitialized) return
         val b = liveScopeButton
         b.text = "🌐 ${activeLiveScope.label}"
-        b.background = LiquidTheme.glassDrawable(this, 18f, b.hasFocus(), LiquidTheme.ACCENT_CYAN,
-            if (b.hasFocus()) 0xE6 else if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
-        b.setTextColor(if (b.hasFocus() && !LiquidTheme.isJetBlack) 0xFF000000.toInt() else LiquidTheme.TEXT_PRIMARY)
+        b.background = if (b.hasFocus()) LiquidTheme.buttonFocusPill(this, 18f)
+            else LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
+        LiquidTheme.inkFocused(b, b.hasFocus(), LiquidTheme.TEXT_PRIMARY)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
-        LiquidTheme.legible(b)
         b.scaleY = b.scaleX
     }
 
@@ -2346,14 +2327,13 @@ class MainActivity : android.app.Activity() {
         val lit = b.hasFocus() || liveSearchQuery != null
         // While a search is shown the button names it, as the hint beside it may have no room.
         b.text = liveSearchQuery?.let { "🔍 ${it.take(14)}" } ?: "🔍 Search"
-        b.background = if (lit) {
-            LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_CYAN, if (b.hasFocus()) 0xE6 else 0x8C)
-        } else {
-            LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
+        b.background = when {
+            b.hasFocus() -> LiquidTheme.buttonFocusPill(this, 18f)
+            lit -> LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_CYAN, 0x8C)
+            else -> LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
         }
-        b.setTextColor(if (b.hasFocus() && !LiquidTheme.isJetBlack) 0xFF000000.toInt() else LiquidTheme.TEXT_PRIMARY)
+        LiquidTheme.inkFocused(b, b.hasFocus(), LiquidTheme.TEXT_PRIMARY)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
-        LiquidTheme.legible(b)
         b.scaleY = b.scaleX
     }
 
@@ -2547,12 +2527,13 @@ class MainActivity : android.app.Activity() {
         val b = uninstallAppsButton
         val on = activeAppCategory == AppCategory.UNINSTALL
         b.text = if (on) "✓ Done" else "Uninstall Apps"
-        b.background = if (b.hasFocus() || on) LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_ROSE,
-            if (b.hasFocus()) 0xF0 else 0xA0)
-        else LiquidTheme.glassDrawable(this, 18f, false)
-        b.setTextColor(if (b.hasFocus() || on) Color.WHITE else LiquidTheme.TEXT_SECONDARY)
+        b.background = when {
+            b.hasFocus() -> LiquidTheme.buttonFocusPill(this, 18f)
+            on -> LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_ROSE, 0xA0)
+            else -> LiquidTheme.glassDrawable(this, 18f, false)
+        }
+        LiquidTheme.inkFocused(b, b.hasFocus(), if (on) Color.WHITE else LiquidTheme.TEXT_SECONDARY)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
-        LiquidTheme.legible(b)
         b.scaleY = b.scaleX
     }
 
@@ -2606,7 +2587,7 @@ class MainActivity : android.app.Activity() {
             itemAnimator = null
             clipToPadding = false
             clipChildren = false
-            setPadding(LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 18f), LiquidTheme.dp(context, 12f))
+            setPadding(0, LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 18f), LiquidTheme.dp(context, 12f))
         }
     }
 
@@ -3240,12 +3221,6 @@ class MainActivity : android.app.Activity() {
             icons?.getOrNull(i)?.let { iconRes ->
                 setLineIcon(btn, iconRes, 18f)
                 btn.compoundDrawablePadding = LiquidTheme.dp(this, 10f)
-                // The button changes its text colour on focus; keep the icon the same colour.
-                val baseFocus = btn.onFocusChangeListener
-                btn.setOnFocusChangeListener { v, f ->
-                    baseFocus?.onFocusChange(v, f)
-                    btn.compoundDrawablesRelative[0]?.setTint(btn.currentTextColor)
-                }
             }
             buttons.add(btn)
             buttonHost.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

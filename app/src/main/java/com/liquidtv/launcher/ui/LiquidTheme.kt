@@ -287,6 +287,25 @@ object LiquidTheme {
         }
     }
 
+    /**
+     * One focus look for every button (owner's choice, 22 Dec): the button the remote is on turns
+     * white with black text and icons, as Play Now always did. On the light theme a white pill
+     * would vanish, so there it is the accent fill with white text.
+     */
+    val BUTTON_FOCUS_FILL: Int
+        get() = if (isJetBlack) Color.WHITE else FOCUS_CTA_FILL
+    val BUTTON_FOCUS_INK: Int
+        get() = if (isJetBlack) Color.BLACK else Color.WHITE
+
+    fun buttonFocusPill(context: Context, cornerDp: Float): Drawable =
+        solidPill(context, BUTTON_FOCUS_FILL, cornerDp, focused = true, focusRingColor = FOCUS_PRIMARY)
+
+    /** For buttons that set their own colours by hand: focus look on, or back to [restText]. */
+    fun inkFocused(tv: TextView, focused: Boolean, restText: Int) {
+        tv.setTextColor(if (focused) BUTTON_FOCUS_INK else restText)
+        if (focused) tv.setShadowLayer(0f, 0f, 0f, 0) else legible(tv)
+    }
+
     /** "This one is open": the selected tab or filter. A solid accent tint, never white (white = focus). */
     fun selectedPill(context: Context, cornerDp: Float): Drawable = GradientDrawable().apply {
         cornerRadius = dpF(context, cornerDp)

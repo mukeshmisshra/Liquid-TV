@@ -576,7 +576,8 @@ class GeminiOverlay(
             setPadding(LiquidTheme.dp(context, 18f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 18f), LiquidTheme.dp(context, 10f))
             background = GeminiColors.gradientPill(context, false)
             setOnFocusChangeListener { v, f ->
-                v.background = GeminiColors.gradientPill(context, f)
+                v.background = if (f) LiquidTheme.buttonFocusPill(context, 20f) else GeminiColors.gradientPill(context, false)
+                (v as TextView).setTextColor(if (f) LiquidTheme.BUTTON_FOCUS_INK else Color.WHITE)
                 LiquidTheme.applyFocusSpring(v, f, 1.14f, 2f)
             }
             setOnClickListener { submitTypedQuery() }
@@ -606,7 +607,8 @@ class GeminiOverlay(
             setPadding(LiquidTheme.dp(context, 20f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 20f), LiquidTheme.dp(context, 10f))
             background = LiquidTheme.solidPill(context, LiquidTheme.ACCENT_GREEN, 16f, false)
             setOnFocusChangeListener { v, f ->
-                v.background = LiquidTheme.solidPill(context, if (f) 0xFF047857.toInt() else LiquidTheme.ACCENT_GREEN, 16f, focused = f)
+                v.background = if (f) LiquidTheme.buttonFocusPill(context, 16f) else LiquidTheme.solidPill(context, LiquidTheme.ACCENT_GREEN, 16f, false)
+                (v as TextView).setTextColor(if (f) LiquidTheme.BUTTON_FOCUS_INK else Color.WHITE)
                 LiquidTheme.applyFocusSpring(v, f, 1.10f, 2f)
             }
             setOnClickListener {
@@ -626,7 +628,8 @@ class GeminiOverlay(
             setPadding(LiquidTheme.dp(context, 20f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 20f), LiquidTheme.dp(context, 10f))
             background = LiquidTheme.solidPill(context, 0xFFE11D48.toInt(), 16f, false)
             setOnFocusChangeListener { v, f ->
-                v.background = LiquidTheme.solidPill(context, if (f) 0xFFBE123C.toInt() else 0xFFE11D48.toInt(), 16f, focused = f)
+                v.background = if (f) LiquidTheme.buttonFocusPill(context, 16f) else LiquidTheme.solidPill(context, 0xFFE11D48.toInt(), 16f, false)
+                (v as TextView).setTextColor(if (f) LiquidTheme.BUTTON_FOCUS_INK else Color.WHITE)
                 LiquidTheme.applyFocusSpring(v, f, 1.10f, 2f)
             }
             setOnClickListener {
@@ -700,9 +703,9 @@ class GeminiOverlay(
             setPadding(LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 8f))
             background = GeminiColors.rounded(context, GeminiColors.CHIP, 18f, GeminiColors.OUTLINE, 1f)
             setOnFocusChangeListener { v, f ->
-                v.background = if (f) GeminiColors.rounded(context, GeminiColors.ACCENT, 18f, 0, 0f)
+                v.background = if (f) LiquidTheme.buttonFocusPill(context, 18f)
                     else GeminiColors.rounded(context, GeminiColors.CHIP, 18f, GeminiColors.OUTLINE, 1f)
-                (v as TextView).setTextColor(if (f) GeminiColors.ON_ACCENT else GeminiColors.ON_SURFACE)
+                (v as TextView).setTextColor(if (f) LiquidTheme.BUTTON_FOCUS_INK else GeminiColors.ON_SURFACE)
                 LiquidTheme.applyFocusSpring(v, f, 1.14f, 2f)
             }
             setOnClickListener { onClick() }
