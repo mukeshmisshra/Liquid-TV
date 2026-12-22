@@ -87,7 +87,7 @@ class MediaWatchService : NotificationListenerService() {
         com.liquidtv.launcher.data.AppWatch.onPlayback(this, c?.packageName, c?.playbackState?.state)
         // The show stopped: what was held back may be shown now.
         if (rankBefore >= 2 && playbackRank < 2) Notices.next(this)
-        AutoPictureMode.onMedia(this, c?.packageName, title, active)
+        AutoPictureMode.onMedia(this, c?.packageName, title, md?.description?.subtitle?.toString(), active)
     }
 
     /** 3 playing, 2 loading or moving (buffering, seeking, next item), 1 paused, 0 stopped/none/error. */

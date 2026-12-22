@@ -15,6 +15,7 @@ import com.liquidtv.launcher.data.OwnerRules
 import com.liquidtv.launcher.data.OwnerRules.Kind
 import com.liquidtv.launcher.data.TeamRules
 import com.liquidtv.launcher.data.TrustRecord
+import com.liquidtv.launcher.data.YouTubeAdSkip
 import java.util.Calendar
 
 /**
@@ -38,8 +39,8 @@ object RuleKeeper {
         override fun onReceive(c: Context?, i: Intent?) {
             when (i?.action) {
                 // The clock may have moved past a night, evening or morning change while the TV slept.
-                Intent.ACTION_SCREEN_ON -> { RemoteButtonService.service()?.checkTimeOfDay(); AppWatch.onScreen(true); handler.removeCallbacks(tick); handler.postDelayed(tick, 6_000L) }
-                Intent.ACTION_SCREEN_OFF -> AppWatch.onScreen(false)
+                Intent.ACTION_SCREEN_ON -> { RemoteButtonService.service()?.checkTimeOfDay(); AppWatch.onScreen(true); c?.let { YouTubeAdSkip.onScreen(it) }; handler.removeCallbacks(tick); handler.postDelayed(tick, 6_000L) }
+                Intent.ACTION_SCREEN_OFF -> { AppWatch.onScreen(false); c?.let { YouTubeAdSkip.onScreen(it) } }
                 Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> refresh()
                 VOLUME_CHANGED -> onVolumeChanged()
             }

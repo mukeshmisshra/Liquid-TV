@@ -60,6 +60,7 @@ import com.liquidtv.launcher.data.SubscriptionTracker
 import com.liquidtv.launcher.data.TrackedSubscription
 import com.liquidtv.launcher.data.TvGuardianAgent
 import com.liquidtv.launcher.data.WifiAutoReconnectManager
+import com.liquidtv.launcher.data.YouTubeAdSkip
 import com.liquidtv.launcher.ui.AppTileAdapter
 import com.liquidtv.launcher.ui.GeminiOverlay
 import com.liquidtv.launcher.ui.GeminiSparkleView
@@ -3724,6 +3725,16 @@ class MainActivity : android.app.Activity() {
             "Test it now" to { runLiveAdBlockCheck(openSheet = true, back = lastSheetBack) }
         )
         val icons = mutableListOf<Int?>(null, null, null, null)
+        // Its own switch: YouTube's ads come from YouTube itself, so blocking by name can't stop them.
+        val skipping = YouTubeAdSkip.isEnabled(this)
+        val skipped = YouTubeAdSkip.skippedCount(this)
+        actions.add((if (skipping) "✓  Skip YouTube ads" + (if (skipped > 0) "  •  $skipped skipped" else "") else "Skip YouTube ads") to {
+            val back = lastSheetBack
+            YouTubeAdSkip.setEnabled(this, !skipping)
+            showAdBlockSheet()
+            sheetBack = back
+        })
+        icons.add(null)
         if (on) {
             actions.add("Pause ad blocking" to { confirmPauseAdBlock(lastSheetBack) })
             icons.add(R.drawable.ic_line_pause)

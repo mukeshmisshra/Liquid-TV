@@ -45,6 +45,7 @@ class RemoteButtonService : AccessibilityService() {
     private val pictureModeObserver = object : android.database.ContentObserver(pictureHandler) {
         override fun onChange(selfChange: Boolean) {
             PictureTuning.lastModeChangeMs = System.currentTimeMillis()
+            AutoPictureMode.onPictureMode(this@RemoteButtonService, PictureTuning.currentMode(this@RemoteButtonService))
             pictureHandler.removeCallbacks(applyTuning)
             pictureHandler.removeCallbacks(applyTuningLate)
             pictureHandler.postDelayed(applyTuning, 1500L)
@@ -99,10 +100,12 @@ class RemoteButtonService : AccessibilityService() {
             )
         } catch (_: Exception) {
         }
+        AutoPictureMode.onPictureMode(this, PictureTuning.currentMode(this))
         MediaWatchService.ensureEnabled(this)
         RuleKeeper.start(this)
         rootInActiveWindow?.packageName?.toString()?.let { activePkg ->
             AutoPictureMode.onForegroundApp(this, activePkg, null)
+            com.liquidtv.launcher.data.YouTubeAdSkip.onApp(this, AutoPictureMode.screenApp)
         }
         pictureHandler.removeCallbacks(nightCheck)
         pictureHandler.postDelayed(nightCheck, 5_000L)
@@ -181,6 +184,7 @@ class RemoteButtonService : AccessibilityService() {
         pictureModePopup?.hide()
         noticePopup?.close()
         RuleKeeper.stop(this)
+        com.liquidtv.launcher.data.YouTubeAdSkip.onApp(this, null)
         try { unregisterReceiver(pictureTestReceiver) } catch (_: Exception) { }
         if (activeInstance?.get() === this) activeInstance = null
         super.onDestroy()
@@ -191,6 +195,7 @@ class RemoteButtonService : AccessibilityService() {
         val pkg = evt.packageName?.toString()
         if (evt.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             AutoPictureMode.onForegroundApp(this, pkg, evt.className?.toString())
+            com.liquidtv.launcher.data.YouTubeAdSkip.onApp(this, AutoPictureMode.screenApp)
             com.liquidtv.launcher.data.AppWatch.onWindow(this, pkg, evt.className?.toString(), evt.text)
             if (pkg != null) foregroundPkg = pkg
         }

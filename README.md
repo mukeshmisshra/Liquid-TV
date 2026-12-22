@@ -7,6 +7,8 @@ A home-screen launcher for Android TV / Google TV (Android 8+, built and tested 
   that hang or close by themselves), follow rules you speak ("keep the volume low after 10 at night"), ask before
   they restart an app, and report in plain Hindi what they really did
 - **Ad blocking** through the TV's Private DNS (HaGeZi lists via ControlD's free resolvers)
+- **Skips YouTube ads** the moment YouTube turns their Skip button on (ads without one play on). LiquidTV joins the
+  YouTube app on the same TV like a phone used as its remote; switch it off in **Status → Ad blocking**
 - **Picture & sound modes** popup on the remote's ☰ button, automatic picture mode per app and per Live TV channel,
   softer light in the evening and less bass at night
 - **Gemini assistant** (bring your own API key), clock, sleep timer, screensaver

@@ -130,6 +130,38 @@ class PictureOwnerTest {
         assertEquals(6, PictureTuning.hardwareModeForCurrent(cur = 5, logicalMode = PictureTuning.MOVIE))
     }
 
+    @Test fun hlgSongs_useTheSlotsThisTvGivesThem() {
+        // Read on the TV with an HLG song playing: 55 Standard, 56 Vivid, 57 Sport, 58 Movie, 59 Game, 60 Energy.
+        val slots = listOf(PictureTuning.MUSIC, PictureTuning.STANDARD, PictureTuning.VIVID, PictureTuning.SPORT,
+            PictureTuning.MOVIE, PictureTuning.GAME, PictureTuning.ENERGY)
+        slots.forEachIndexed { i, mode ->
+            assertEquals(mode, PictureTuning.baseMode(54 + i))
+            assertEquals(54 + i, PictureTuning.hardwareModeForCurrent(cur = 55, logicalMode = mode))
+            assertTrue(PictureTuning.isHdrMode(54 + i) && PictureTuning.isManaged(54 + i))
+            // Back on ordinary video the ordinary number is used again.
+            assertEquals(mode, PictureTuning.hardwareModeForCurrent(cur = 0, logicalMode = 54 + i))
+        }
+        listOf(35, 53, 61).forEach { assertFalse(PictureTuning.isHdrMode(it) || PictureTuning.isManaged(it)) }
+        // Each kind of signal is told apart, so a new kind makes Auto decide again.
+        assertEquals(4, listOf(9, 18, 58, 6).map { PictureTuning.signalOf(it) }.toSet().size)
+        assertEquals(PictureTuning.signalOf(0), PictureTuning.signalOf(9))
+    }
+
+    @Test fun songs_areKnownByTheirLabelToo() {
+        val yt = "com.google.android.youtube.tv"
+        fun song(title: String, channel: String?) = AutoPictureMode.isMusicVideo(yt, " ${title.lowercase()} ", channel)
+        val daddy = "Daddy Cool (KING Version) | Shah Rukh Khan, Kareena | Sachin-Jigar, Arijit, Boney M, Shilpa, Kumaar"
+        assertTrue(song(daddy, "T-Series and 3 more"))
+        assertFalse("the title alone doesn't say it", song(daddy, null))
+        for (c in listOf("Zee Music Company", "Sony Music India", "SonyMusicIndiaVEVO", "Saregama Music", "Tips Official", "Arijit Singh - Topic", "Speed Records"))
+            assertTrue(c, song("Some Name | Some Singer", c))
+        // The same labels' trailers, and channels that only sound like one, are not songs.
+        assertFalse(song("Baaghi 4 | Official Trailer", "T-Series"))
+        assertFalse(song("Animal Planet OLED Demo HDR 8K Ultra HD Dolby Vision 60fps", "8K Clarity"))
+        assertFalse(song("Kohli in the nets", "Musical Chairs Productions"))
+        assertFalse(AutoPictureMode.isMusicVideo("com.netflix.ninja", " x ", "T-Series"))
+    }
+
     @Test fun youtubeMovieScene_routesToMovieNotMusicOrSport() {
         assertTrue(AutoPictureMode.isMovieTitle("com.google.android.youtube.tv", " bumblebee vs optimus prime [4k] transformers scene hdr "))
     }

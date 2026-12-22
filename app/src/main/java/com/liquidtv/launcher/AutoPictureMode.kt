@@ -19,7 +19,7 @@ import android.provider.Settings
  *  2. The mode you last picked yourself in this app (per-app memory).
  *  3. Games → Game.  Music apps (YouTube Music, Spotify, JioSaavn…) → Music.
  *     Movie/series apps (Netflix, Prime, Hotstar, SonyLIV, VLC…) → Movie.
- *     YouTube: song / "ft." / official video / lyrical in the title → Music;
+ *     YouTube: song / "ft." / official video / lyrical in the title, or a music label's channel → Music;
  *     trailer / movie / episode → Movie.
  *  4. Otherwise your home default (the mode you picked on the launcher; Vivid at first).
  *
@@ -75,8 +75,21 @@ object AutoPictureMode {
     private val MUSIC_WORDS = listOf(
         " ft. ", " ft ", " feat. ", " feat ", "official video", "music video", "official audio", "lyric",
         "video song", "full song", "audio song", " song ", "songs", "remix", "unplugged", "jukebox",
+        "mashup", "lofi", "lo-fi", "reprise",
         "official mv", " mv ", "गाना", "गीत"
     )
+    /**
+     * Channels that put out songs: many of their titles name only the song and the singers ("Daddy Cool
+     * (KING Version) | Shah Rukh Khan…" by T-Series), so the title alone sent them to the app's own mode.
+     */
+    private val MUSIC_CHANNEL_REGEX = Regex(
+        "\\b(?:music|songs?|records|\\w*vevo|t-series|saregama|tips official|coke studio|sony music\\w*|zee music\\w*)\\b| - topic\\b"
+    )
+    /** The same labels also show these, which are not songs. */
+    private val NOT_A_SONG = listOf(
+        "trailer", "teaser", "full movie", "web series", "episode", "scene", "interview", "podcast", "making of"
+    )
+
     private val MOVIE_WORDS = listOf(
         "trailer", "teaser", "movie", "film", "episode", "season", "full movie", "web series",
         "scene", "imax", "dolby", "fight", "clips", "4k", "hdr"
@@ -86,6 +99,8 @@ object AutoPictureMode {
     private var foregroundPkg: String? = null
     private var mediaPkg: String? = null
     private var mediaTitle: String? = null
+    /** Who the video is by (YouTube: the channel). */
+    private var mediaChannel: String? = null
     private var lastDecisionKey: String? = null
     var popupOpen = false
 
@@ -153,22 +168,47 @@ object AutoPictureMode {
      * [active]: playing, or only paused/buffering. The title is kept while paused, so pausing a match
      * no longer switches Sport to the app's own mode (and back on resume).
      */
-    fun onMedia(c: Context, pkg: String?, title: String?, active: Boolean) {
+    fun onMedia(c: Context, pkg: String?, title: String?, channel: String?, active: Boolean) {
         val t = if (active) title else null
-        if (pkg == mediaPkg && t == mediaTitle) return
+        val by = if (active) channel else null
+        if (pkg == mediaPkg && t == mediaTitle && by == mediaChannel) return
         mediaPkg = pkg
         mediaTitle = t
+        mediaChannel = by
+        schedule(c)
+    }
+
+    private var lastSignal: Int? = null
+
+    /**
+     * The picture mode changed. When a video of another kind starts (ordinary, HDR10, HLG), the TV goes to
+     * the mode last used for that kind, whatever was decided for this video a moment before: decide again.
+     */
+    fun onPictureMode(c: Context, mode: Int) {
+        val signal = PictureTuning.signalOf(mode)
+        val before = lastSignal
+        lastSignal = signal
+        if (before == null || before == signal || !isEnabled(c)) return
+        lastDecisionKey = null
         schedule(c)
     }
 
     private fun currentTitle(app: String) =
         if (mediaPkg == app) mediaTitle?.lowercase()?.let { " $it " } else null
 
+    private fun currentChannel(app: String) = if (mediaPkg == app) mediaChannel else null
+
     private fun isSport(title: String?) = title != null && SPORT_REGEX.containsMatchIn(title)
 
-    /** A song playing in YouTube (title words), like sport this beats the app's remembered pick. */
-    private fun isMusicVideo(app: String, title: String?) =
-        app in YOUTUBE_APPS && title != null && MUSIC_WORDS.any { title.contains(it) }
+    /**
+     * A song playing in YouTube (title words, or a music label's channel), like sport this beats the app's
+     * remembered pick. [title] in lower case with a space at both ends.
+     */
+    fun isMusicVideo(app: String, title: String?, channel: String?): Boolean {
+        if (app !in YOUTUBE_APPS || title == null) return false
+        if (MUSIC_WORDS.any { title.contains(it) }) return true
+        return channel != null && MUSIC_CHANNEL_REGEX.containsMatchIn(channel.lowercase()) && NOT_A_SONG.none { title.contains(it) }
+    }
 
     /**
      * Remember a mode the user picked in the popup. Picked while sport is playing → used for all
@@ -180,7 +220,7 @@ object AutoPictureMode {
         val title = currentTitle(app)
         val kind = liveKindIn(app)
         val sport = kind == null && app != HOME && isSport(title)
-        val music = kind == null && !sport && app != HOME && isMusicVideo(app, title)
+        val music = kind == null && !sport && app != HOME && isMusicVideo(app, title, currentChannel(app))
         prefs(c).edit().putInt(
             when { kind != null -> kind.pickKey; sport -> "pick_sport"; music -> "pick_music"; else -> "pick_$app" }, mode
         ).apply()
@@ -245,7 +285,7 @@ object AutoPictureMode {
         val p = prefs(c)
         if (live != null) return p.getInt(live.pickKey, live.mode)
         if (isSport(title)) return p.getInt("pick_sport", PictureTuning.SPORT)
-        if (isMusicVideo(app, title)) return p.getInt("pick_music", PictureTuning.MUSIC)
+        if (isMusicVideo(app, title, currentChannel(app))) return p.getInt("pick_music", PictureTuning.MUSIC)
         if (isMovieTitle(app, title)) return PictureTuning.MOVIE
         if (p.contains("pick_$app")) return p.getInt("pick_$app", PictureTuning.STANDARD)
         if (app in GAME_APPS || isGame(c, app)) return PictureTuning.GAME

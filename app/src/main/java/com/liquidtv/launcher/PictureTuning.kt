@@ -34,22 +34,28 @@ object PictureTuning {
      */
     const val MUSIC = 0
 
-    // Hardware slots for HDR10 (14..20), HDR10+ (21..27) and HLG (28..34), in TvSettingsPlus order:
+    // Hardware slots, seven to each kind of HDR signal, always in this order:
     // [0]=User/Music, [1]=Standard, [2]=Vivid, [3]=Sport, [4]=Movie, [5]=Game, [6]=Energy Saving
     private val SLOT_ORDER = listOf(MUSIC, STANDARD, VIVID, SPORT, MOVIE, GAME, ENERGY)
-    private val HDR10_RANGE = 14..20
-    private val HDR10PLUS_RANGE = 21..27
-    private val HLG_RANGE = 28..34
+
+    /**
+     * First slot of each kind: HDR10 (14), HDR10+ (21) and HLG (28) as in TvSettingsPlus, and 54, where this
+     * TV puts HLG video with ordinary colours (many "HDR" songs on YouTube; seen on 2026-12-22). The TV
+     * refuses a slot of another kind, so an unknown kind means modes, tuning and sound do nothing.
+     */
+    private val HDR_STARTS = listOf(14, 21, 28, 54)
     private val DOVI_MODES = setOf(5, 6, 13) // 5=DV Bright, 6=DV Dark, 13=DV Vivid
 
-    fun isHdrMode(mode: Int): Boolean = mode in 14..34
+    private fun hdrStart(mode: Int): Int? = HDR_STARTS.firstOrNull { mode in it until it + SLOT_ORDER.size }
+
+    fun isHdrMode(mode: Int): Boolean = hdrStart(mode) != null
     fun isDolbyVisionMode(mode: Int): Boolean = mode in DOVI_MODES
 
-    /** Maps any SDR, HDR10, HDR10+, or HLG hardware slot to its canonical base mode (MOVIE, MUSIC, ...). */
-    fun baseMode(mode: Int): Int = when (mode) {
-        in HDR10_RANGE -> SLOT_ORDER[mode - 14]
-        in HDR10PLUS_RANGE -> SLOT_ORDER[mode - 21]
-        in HLG_RANGE -> SLOT_ORDER[mode - 28]
+    /** The kind of picture signal [mode] belongs to: 0 for ordinary video, else a number of its own. */
+    fun signalOf(mode: Int): Int = if (isDolbyVisionMode(mode)) 5 else hdrStart(mode) ?: 0
+
+    /** Maps any SDR or HDR hardware slot to its canonical base mode (MOVIE, MUSIC, ...). */
+    fun baseMode(mode: Int): Int = hdrStart(mode)?.let { SLOT_ORDER[mode - it] } ?: when (mode) {
         6 -> MOVIE
         13 -> VIVID
         5 -> STANDARD
@@ -63,17 +69,12 @@ object PictureTuning {
         val base = baseMode(logicalMode)
         val idx = SLOT_ORDER.indexOf(base)
         if (idx < 0) return base
-        return when (cur) {
-            in HDR10_RANGE -> 14 + idx
-            in HDR10PLUS_RANGE -> 21 + idx
-            in HLG_RANGE -> 28 + idx
-            in DOVI_MODES -> when (base) {
-                MOVIE, ENERGY -> 6
-                VIVID, SPORT -> 13
-                else -> 5
-            }
-            else -> base
-        }
+        hdrStart(cur)?.let { return it + idx }
+        return if (isDolbyVisionMode(cur)) when (base) {
+            MOVIE, ENERGY -> 6
+            VIVID, SPORT -> 13
+            else -> 5
+        } else base
     }
 
     private const val K_BACKLIGHT = "picture_backlight"
