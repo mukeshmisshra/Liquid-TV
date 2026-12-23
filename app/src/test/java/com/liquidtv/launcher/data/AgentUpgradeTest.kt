@@ -54,7 +54,9 @@ class AgentUpgradeTest {
     @Test fun cycles_areRareWhileTheTvSleeps() {
         assertEquals(15 * min, TeamRules.cycleIntervalMs(metered = false, screenOn = true))
         assertEquals(hour, TeamRules.cycleIntervalMs(metered = false, screenOn = false))
-        assertEquals(2 * hour, TeamRules.cycleIntervalMs(metered = true, screenOn = false))
+        assertEquals(2 * hour, TeamRules.cycleIntervalMs(metered = true, screenOn = true))
+        assertEquals("a sleeping TV on a hotspot", 4 * hour, TeamRules.cycleIntervalMs(metered = true, screenOn = false))
+        assertTrue("switched on 37 min after the last check", 37 * min >= TeamRules.WAKE_CHECK_GAP_MS)
     }
 
     @Test fun content_refreshesBeforeTheUsualStart_andAvoidsSlowHours() {

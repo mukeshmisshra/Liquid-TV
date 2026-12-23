@@ -65,7 +65,9 @@ class MediaCardAdapter(
     private val artworkLoader: ArtworkLoader,
     private val onFocusItem: (MediaItem) -> Unit,
     private val onClickItem: (MediaItem, View) -> Unit,
-    private val onLongClickItem: ((MediaItem) -> Unit)? = null
+    private val onLongClickItem: ((MediaItem) -> Unit)? = null,
+    /** The "90% MATCH" badge: advice on what to watch, so not for titles that were already played. */
+    private val showMatch: Boolean = true
 ) : ListAdapter<MediaItem, MediaCardAdapter.Holder>(MEDIA_DIFF) {
 
     /**
@@ -117,7 +119,11 @@ class MediaCardAdapter(
 
         // Only behind the text at the bottom: a full-card see-through layer was drawn over every
         // poster pixel (overdraw on the TV's small GPU), though its top half was nearly clear.
-        val scrim = View(ctx).apply {
+        // One plain fill, so its fading needs no separate layer: ten cards on screen meant ten
+        // extra layers on every single frame.
+        val scrim = object : View(ctx) {
+            override fun hasOverlappingRendering() = false
+        }.apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(0x00020408, 0xE0020408.toInt())
@@ -199,7 +205,7 @@ class MediaCardAdapter(
         // Match % only on strong matches; a number on every card stops meaning anything.
         val match = catalog.computeMatchPercent(item)
         holder.matchText.text = "$match% MATCH"
-        holder.matchText.visibility = if (expired || match < TOP_MATCH_PERCENT) View.GONE else View.VISIBLE
+        holder.matchText.visibility = if (!showMatch || expired || match < TOP_MATCH_PERCENT) View.GONE else View.VISIBLE
         holder.container.alpha = if (expired) 0.72f else 1f
         holder.title.text = item.title
         // The poster is the whole card for TalkBack: read its title (the title text only shows on focus).
@@ -220,7 +226,10 @@ class MediaCardAdapter(
         val showText = { focused: Boolean ->
             val full = focused || !holder.hasArt
             holder.textBlock.visibility = View.VISIBLE
-            holder.sub.visibility = if (full) View.VISIBLE else View.GONE
+            // Hidden but still measured, with the title moved down over its place: taking the line
+            // out of the layout made the whole row lay itself out again on every focus change.
+            holder.sub.visibility = if (full) View.VISIBLE else View.INVISIBLE
+            holder.textBlock.translationY = if (full) 0f else holder.sub.lineHeight.toFloat()
             holder.scrim.alpha = if (full) 1f else 0.8f
             // Two lines of text need a taller dark band: with only the title's 76dp, the second
             // line sat on the poster's own lettering. Scaled from the bottom edge, no relayout.
@@ -258,6 +267,7 @@ class MediaCardAdapter(
                 expired -> 0.72f
                 else -> 1f
             }
+            LiquidTheme.restAsPicture(holder.container, active = focused)
             LiquidTheme.applyFocusSpring(holder.container, focused, 1.13f, 6f)
             if (focused) holder.sheen.triggerSweep() else holder.sheen.clearSweep()
             // Gemini's reason replaces the meta line while the card is focused.
@@ -457,7 +467,8 @@ class AppTileAdapter(
         val label = TextView(ctx).apply {
             textSize = LiquidTheme.Type.BODY
             typeface = LiquidTheme.labelFont()
-            setTextColor(LiquidTheme.TEXT_SECONDARY)
+            setTextColor(LiquidTheme.TILE_LABEL)
+            LiquidTheme.legible(this)
             letterSpacing = 0.01f
             gravity = Gravity.CENTER
             maxLines = 1
@@ -475,7 +486,12 @@ class AppTileAdapter(
         val ctx = holder.card.context
         holder.label.text = app.label
         val pinned = app.isFavorite && !compactDock && !uninstallMode
-        holder.pinBadge.visibility = if (pinned && holder.card.hasFocus()) View.VISIBLE else View.GONE
+        // Badges that come and go with focus turn invisible, not "gone": that would lay the whole
+        // grid out again in the middle of its scroll.
+        val onFocusOnly = { shown: Boolean, focused: Boolean ->
+            if (!shown) View.GONE else if (focused) View.VISIBLE else View.INVISIBLE
+        }
+        holder.pinBadge.visibility = onFocusOnly(pinned, holder.card.hasFocus())
         holder.uninstallBadge.visibility = if (uninstallMode) View.VISIBLE else View.GONE
         val badgeInfo = if (!uninstallMode) SubscriptionTracker.getBadgeForApp(prefs, app) else null
         // "Set Plan" (no expiry entered yet) only shows on the focused tile, so a row of
@@ -484,7 +500,7 @@ class AppTileAdapter(
         if (badgeInfo != null) {
             holder.expiryBadge.text = badgeInfo.first
             holder.expiryBadge.background = LiquidTheme.solidPill(ctx, badgeInfo.second, 8f)
-            holder.expiryBadge.visibility = if (setPlanOnly && !holder.card.hasFocus()) View.GONE else View.VISIBLE
+            holder.expiryBadge.visibility = if (setPlanOnly) onFocusOnly(true, holder.card.hasFocus()) else View.VISIBLE
         } else {
             holder.expiryBadge.visibility = View.GONE
         }
@@ -518,11 +534,11 @@ class AppTileAdapter(
             }
             if (dim == 0) holder.image.clearColorFilter()
             else holder.image.setColorFilter(Color.argb(dim, 0, 0, 0), android.graphics.PorterDuff.Mode.SRC_ATOP)
-            holder.label.setTextColor(
-                if (hasFocus) activeAccent else LiquidTheme.TEXT_SECONDARY
-            )
-            if (setPlanOnly) holder.expiryBadge.visibility = if (hasFocus) View.VISIBLE else View.GONE
-            holder.pinBadge.visibility = if (pinned && hasFocus) View.VISIBLE else View.GONE
+            // White, not the accent: blue on a bright part of the wallpaper was 2.2:1.
+            holder.label.setTextColor(if (hasFocus) LiquidTheme.TEXT_PRIMARY else LiquidTheme.TILE_LABEL)
+            if (setPlanOnly) holder.expiryBadge.visibility = onFocusOnly(true, hasFocus)
+            holder.pinBadge.visibility = onFocusOnly(pinned, hasFocus)
+            LiquidTheme.restAsPicture(holder.root, active = hasFocus)
             LiquidTheme.applyFocusSpring(holder.root, hasFocus, 1.16f, 5f)
             if (hasFocus) holder.sheen.triggerSweep() else holder.sheen.clearSweep()
         }

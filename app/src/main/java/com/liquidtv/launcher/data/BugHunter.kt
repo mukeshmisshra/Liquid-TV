@@ -203,7 +203,10 @@ object BugHunter {
         // 3. Picture values drifted from the chosen tuning (skip while the mode is changing or the popup is open).
         val mode = PictureTuning.currentMode(context)
         val settled = System.currentTimeMillis() - PictureTuning.lastModeChangeMs > 15_000L
-        if (PictureTuning.isManaged(mode) && settled && !AutoPictureMode.popupOpen) {
+        // Not while the TV sleeps: the evening steps stand still then and are caught up on switching on,
+        // which looked like a fault here and was counted as a repair.
+        val screenOn = (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
+        if (screenOn && PictureTuning.isManaged(mode) && settled && !AutoPictureMode.popupOpen) {
             val drift = PictureTuning.drift(context, mode)
             val repeats = AgentBrain.recentRuns(context, "FRIDAY_REAPPLY_PICTURE_TUNING", PICTURE_REPEAT_WINDOW_MS)
             if (drift.isEmpty()) PictureTuning.lastCleanScanMs = System.currentTimeMillis()

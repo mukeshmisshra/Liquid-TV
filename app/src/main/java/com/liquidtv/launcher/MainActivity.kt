@@ -186,6 +186,7 @@ class MainActivity : android.app.Activity() {
     private lateinit var recentAdapter: MediaCardAdapter
     private var lastUserHeroMs = 0L
     private var heroCardView: View? = null
+    private var trendingCardView: View? = null
     private var heroRotateIdx = 0
     private val heroRotateHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val heroRotateTick = object : Runnable {
@@ -689,8 +690,8 @@ class MainActivity : android.app.Activity() {
         val underBarShade = View(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                if (LiquidTheme.isJetBlack) intArrayOf(0x73000000, 0x00000000)
-                else intArrayOf(0x73F2F5FA, 0x00F2F5FA)
+                if (LiquidTheme.isJetBlack) intArrayOf(0x40000000, 0x00000000)
+                else intArrayOf(0x40F2F5FA, 0x00F2F5FA)
             )
             isFocusable = false
             isClickable = false
@@ -703,8 +704,13 @@ class MainActivity : android.app.Activity() {
         // Gemini's overlay is built the first time it opens: see gemini().
 
         // App & Media Long-Press / Theme Chooser Overlay (blocks background D-pad focus leaks)
-        appActionOverlay = FrameLayout(this).apply {
-            setBackgroundColor(if (LiquidTheme.isJetBlack) 0xDA000000.toInt() else 0x9CE2E8F0.toInt())
+        appActionOverlay = object : FrameLayout(this) {
+            override fun setVisibility(visibility: Int) {
+                super.setVisibility(visibility)
+                syncPageBehindGlass()
+            }
+        }.apply {
+            setBackgroundColor(LiquidTheme.SHEET_VEIL)
             visibility = View.GONE
             isClickable = true
             isFocusable = true
@@ -721,6 +727,7 @@ class MainActivity : android.app.Activity() {
         rootFrame.addView(standbyOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         LiquidTheme.applyNewYorkTree(rootFrame)
+        LiquidTheme.legibleTree(rootFrame)
         // The hero's meta line and synopsis in sans: easier to read small, from across the room.
         useLabelFonts(heroStage)
         val initialTab = Tab.values().getOrElse(savedInstanceState?.getInt("active_tab", 0) ?: 0) { Tab.FOR_YOU }
@@ -888,12 +895,23 @@ class MainActivity : android.app.Activity() {
             }
         )
         LiquidTheme.applyNewYorkTree(geminiOverlay)
+        LiquidTheme.legibleTree(geminiOverlay)
+        geminiOverlay.onShownChange = { syncPageBehindGlass() }
         rootFrame.addView(
             geminiOverlay,
             rootFrame.indexOfChild(appActionOverlay).takeIf { it >= 0 } ?: rootFrame.childCount,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
         return geminiOverlay
+    }
+
+    /**
+     * Sheets and Gemini are clear glass. While one is open the page behind it is not drawn, so it
+     * floats on the wallpaper; the page's own text would show through and mix with the sheet's.
+     */
+    private fun syncPageBehindGlass() {
+        val open = (::appActionOverlay.isInitialized && appActionOverlay.visibility == View.VISIBLE) || isGeminiShowing()
+        mainCol.alpha = if (open) 0f else 1f
     }
 
     private fun isGeminiShowing(): Boolean = ::geminiOverlay.isInitialized && geminiOverlay.visibility == View.VISIBLE
@@ -929,7 +947,7 @@ class MainActivity : android.app.Activity() {
             isClickable = true
             // Same glass as the tab capsule, so Gemini reads as part of the same top bar.
             background = LiquidTheme.focusStateBackground(
-                LiquidTheme.glassDrawable(context, 22f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8),
+                LiquidTheme.glassDrawable(context, 22f, false, LiquidTheme.ACCENT_CYAN),
                 LiquidTheme.buttonFocusPill(context, 22f)
             )
             setPadding(LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 6f), LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 6f))
@@ -966,17 +984,16 @@ class MainActivity : android.app.Activity() {
                 context,
                 22f,
                 false,
-                LiquidTheme.ACCENT_CYAN,
-                if (LiquidTheme.isJetBlack) 0x8C else 0xB4
+                LiquidTheme.ACCENT_CYAN
             )
             val p = LiquidTheme.dp(context, 4f)
             setPadding(p, p, p, p)
         }
         slidingTabPill = View(this).apply {
             background = if (LiquidTheme.isJetBlack) {
-                LiquidTheme.glassDrawable(context, 18f, true, LiquidTheme.ACCENT_CYAN, 0xC8)
+                LiquidTheme.glassDrawable(context, 18f, true, LiquidTheme.ACCENT_CYAN)
             } else {
-                LiquidTheme.glassDrawable(context, 18f, true, 0xFFFFFFFF.toInt(), 0xFA)
+                LiquidTheme.glassDrawable(context, 18f, true, 0xFFFFFFFF.toInt())
             }
         }
         navCapsule.addView(slidingTabPill, FrameLayout.LayoutParams(LiquidTheme.dp(this, 80f), LiquidTheme.dp(this, 30f), Gravity.START or Gravity.CENTER_VERTICAL))
@@ -1091,7 +1108,7 @@ class MainActivity : android.app.Activity() {
         val blocked = lastAdBlockResult?.let { "  (${it.blockedCount} of ${it.totalTested})" } ?: ""
         val rows = listOf(
             Triple(R.drawable.ic_line_tune, "Picture & sound modes   ›") {
-                if (!RemoteButtonService.showPictureModePopup()) showGlassActionSheet(
+                if (!RemoteButtonService.showPictureModePopup(onBack = { showStatusSheet(0) })) showGlassActionSheet(
                     heading = "Picture modes need Accessibility ON",
                     accent = LiquidTheme.FOCUS_PRIMARY,
                     returnFocus = statusChip,
@@ -1124,6 +1141,7 @@ class MainActivity : android.app.Activity() {
             isSingleLine = true
             setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
+            LiquidTheme.legible(this)
             isFocusable = true
             isClickable = true
             background = topButtonBackground(accent)
@@ -1162,7 +1180,7 @@ class MainActivity : android.app.Activity() {
             textSize = LiquidTheme.Type.LABEL
             typeface = LiquidTheme.labelFont(bold = true)
             setTextColor(LiquidTheme.TEXT_PRIMARY)
-            background = LiquidTheme.glassDrawable(this@MainActivity, 10f, false, fillAlpha = 0xF0)
+            background = LiquidTheme.tintedGlass(this@MainActivity, 10f)
             setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 4f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 4f))
             LiquidTheme.legible(this)
             rootFrame.addView(this, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1346,6 +1364,7 @@ class MainActivity : android.app.Activity() {
     private fun attachLazyPage(page: View) {
         page.visibility = View.GONE
         LiquidTheme.applyNewYorkTree(page)
+        LiquidTheme.legibleTree(page)
         pageHost.addView(page, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
@@ -1476,11 +1495,11 @@ class MainActivity : android.app.Activity() {
             btn.background = if (focused) LiquidTheme.buttonFocusPill(this, cornerDp) else null
             btn.setTypeface(LiquidTheme.labelFont(bold = selected || focused))
             LiquidTheme.applyFocusSpring(btn, focused, 1.16f, 2f)
-            LiquidTheme.inkFocused(btn, focused, if (selected) LiquidTheme.TEXT_PRIMARY else LiquidTheme.TEXT_MUTED)
+            LiquidTheme.inkFocused(btn, focused, if (selected) LiquidTheme.TEXT_PRIMARY else LiquidTheme.TILE_LABEL)
         }
         // Keep the sliding backdrop pill strictly underneath the text row so labels never vanish
         slidingPill.translationZ = 0f
-        // The open page / filter keeps a solid accent fill, so it stays obvious after focus moves
+        // The open page / filter keeps its accent tint, so it stays obvious after focus moves
         // down into the page (it used to be the same plain glass as every other button).
         slidingPill.background = LiquidTheme.selectedPill(this, cornerDp)
     }
@@ -1530,11 +1549,28 @@ class MainActivity : android.app.Activity() {
         val current = currentFocus ?: return false
         if (tabButtons.values.any { it === current }) return false
         if (!::topBar.isInitialized || !isInside(current, topBar)) return false
-        val next = current.focusSearch(direction) ?: return false
+        val next = nextInTopBar(current, direction) ?: return false
         if (tabButtons.values.none { it === next }) return false
         val active = tabButtons[activeTab] ?: return false
         if (next === active) return false
         active.requestFocus()
+        return true
+    }
+
+    private fun nextInTopBar(current: View, direction: Int): View? =
+        android.view.FocusFinder.getInstance().findNextFocus(topBar as ViewGroup, current, direction)
+
+    /**
+     * LEFT and RIGHT in the top bar stay in the top bar. Android looks for the nearest view at the
+     * same height, and a row of a scrolled grid reaches up behind the bar, unseen: RIGHT from the
+     * "Live TV" tab went into the channels instead of on to the next button.
+     */
+    private fun moveAlongTopBar(direction: Int): Boolean {
+        val current = currentFocus ?: return false
+        if (!::topBar.isInitialized || !isInside(current, topBar)) return false
+        val next = current.focusSearch(direction)
+        if (next == null || isInside(next, topBar)) return false
+        nextInTopBar(current, direction)?.requestFocus()
         return true
     }
 
@@ -1627,7 +1663,7 @@ class MainActivity : android.app.Activity() {
         col.addView(picksSection)
 
         // 2.6 Recently played from this launcher, to jump straight back in
-        recentAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { userFocusHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
+        recentAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { userFocusHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) }, showMatch = false)
         recentSection = buildTrendingSection("Recently Played", recentAdapter, 18f, R.drawable.ic_line_history)
         recentSection.visibility = View.GONE
         col.addView(recentSection)
@@ -1636,6 +1672,7 @@ class MainActivity : android.app.Activity() {
         watchlistAdapter = MediaCardAdapter(scope, catalog, artworkLoader, { userFocusHero(it) }, { item, view -> launchMediaWithGenie(item, view) }, { showMediaActions(it) })
         watchlistSection = buildTrendingSection("★  My Watchlist", watchlistAdapter, 18f)
         col.addView(watchlistSection)
+        scroll.sections = listOfNotNull(greetingText, pinnedHeaderRow, picksSection, recentSection, watchlistSection)
 
         // Genre rows were removed at the user's request: For You now shows only the hero,
         // pinned apps, Gemini's daily picks and the watchlist. (Their four hidden adapters, still
@@ -1679,21 +1716,22 @@ class MainActivity : android.app.Activity() {
         // 1. Trending Now Liquid Glass Spotlight
         val (spotCard, spotRefs) = buildSpotlightCard(matchPrefix = "TRENDING_NOW", accentStroke = 0xFF818CF8.toInt())
         trendingStage = spotRefs
+        trendingCardView = spotCard
         col.addView(spotCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, LiquidTheme.dp(this, 206f)))
 
         // 2. Sliding Trending Filter Capsule (All / TV & Web Series / Movies)
         val filterCapsule = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            background = LiquidTheme.glassDrawable(context, 18f, false, 0xFF4F46E5.toInt(), if (LiquidTheme.isJetBlack) 0x8C else 0xB4)
+            background = LiquidTheme.glassDrawable(context, 18f, false, 0xFF4F46E5.toInt())
             val p = LiquidTheme.dp(context, 4f)
             setPadding(p, p, p, p)
         }
         slidingTrendingPill = View(this).apply {
             background = if (LiquidTheme.isJetBlack) {
-                LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_CYAN, 0xC8)
+                LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_CYAN)
             } else {
-                LiquidTheme.glassDrawable(context, 14f, true, 0xFFFFFFFF.toInt(), 0xFA)
+                LiquidTheme.glassDrawable(context, 14f, true, 0xFFFFFFFF.toInt())
             }
         }
         filterCapsule.addView(slidingTrendingPill, FrameLayout.LayoutParams(LiquidTheme.dp(this, 100f), LiquidTheme.dp(this, 28f)))
@@ -1757,6 +1795,10 @@ class MainActivity : android.app.Activity() {
         trendingPlatformSection = buildTrendingSection("Curated Highlights", trendingPlatformAdapter, 12f, R.drawable.ic_line_trending)
         trendingPlatformSection.visibility = View.GONE
         col.addView(trendingPlatformSection)
+        scroll.sections = listOf(
+            spotCard, filterCapsule, trendingSeriesSection, trendingMoviesSection,
+            trendingSciFiSection, trendingActionSection, trendingPlatformSection
+        )
 
         scroll.addView(col)
         return scroll
@@ -1805,7 +1847,7 @@ class MainActivity : android.app.Activity() {
             orientation = LinearLayout.HORIZONTAL
             clipChildren = false
             clipToPadding = false
-            background = LiquidTheme.glassDrawable(context, 24f, false, accentStroke, if (LiquidTheme.isJetBlack) 0xA8 else 0xD8)
+            background = LiquidTheme.glassDrawable(context, 24f, false, accentStroke)
             val pad = LiquidTheme.dp(context, 16f)
             setPadding(pad, pad, pad, pad)
         }
@@ -1824,11 +1866,11 @@ class MainActivity : android.app.Activity() {
         }
         val matchPill = TextView(this).apply {
             textSize = LiquidTheme.Type.CAPTION
-            // Info (trending, match) in the accent; green is kept for "subscription OK" only.
-            setTextColor(LiquidTheme.INFO_TEXT)
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            LiquidTheme.legible(this)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 3f))
-            background = LiquidTheme.solidPill(context, LiquidTheme.INFO_FILL, 10f)
+            background = LiquidTheme.glassDrawable(context, 10f)
             tag = matchPrefix
         }
         badges.addView(platformPill)
@@ -1932,18 +1974,6 @@ class MainActivity : android.app.Activity() {
         }
         posterFrame.addView(poster, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
-        val leftBlendScrim = View(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                if (LiquidTheme.isJetBlack) {
-                    intArrayOf(0xEE000000.toInt(), 0x66000000, 0x00000000)
-                } else {
-                    intArrayOf(0xCCF3F7FC.toInt(), 0x4DF3F7FC, 0x00F3F7FC)
-                }
-            )
-        }
-        posterFrame.addView(leftBlendScrim, FrameLayout.LayoutParams(LiquidTheme.dp(this, 96f), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START))
-
         val topRim = View(this).apply {
             background = GradientDrawable().apply {
                 cornerRadius = LiquidTheme.dpF(context, 18f)
@@ -1973,19 +2003,7 @@ class MainActivity : android.app.Activity() {
         @Suppress("UNUSED_VARIABLE") val unused = primary
         return com.liquidtv.launcher.ui.InkTextView(this).apply {
             text = label
-            textSize = LiquidTheme.Type.LABEL
-            setTextColor(LiquidTheme.TEXT_PRIMARY)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            isFocusable = true
-            isClickable = true
-            background = LiquidTheme.focusStateBackground(
-                LiquidTheme.glassDrawable(context, 14f, false),
-                LiquidTheme.buttonFocusPill(context, 14f)
-            )
-            setPadding(LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 14f), LiquidTheme.dp(context, 8f))
-            setOnFocusChangeListener { v, f ->
-                LiquidTheme.applyFocusSpring(v, f, scaleTarget, 2f)
-            }
+            LiquidTheme.stylePill(this, scaleTarget)
             setOnClickListener { onClick() }
         }
     }
@@ -2013,15 +2031,15 @@ class MainActivity : android.app.Activity() {
         val catCapsule = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
+            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN)
             val p = LiquidTheme.dp(context, 4f)
             setPadding(p, p, p, p)
         }
         slidingCatPill = View(this).apply {
             background = if (LiquidTheme.isJetBlack) {
-                LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_CYAN, 0xC8)
+                LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_CYAN)
             } else {
-                LiquidTheme.glassDrawable(context, 14f, true, 0xFFFFFFFF.toInt(), 0xFA)
+                LiquidTheme.glassDrawable(context, 14f, true, 0xFFFFFFFF.toInt())
             }
         }
         catCapsule.addView(slidingCatPill, FrameLayout.LayoutParams(LiquidTheme.dp(this, 90f), LiquidTheme.dp(this, 28f), Gravity.START or Gravity.CENTER_VERTICAL))
@@ -2100,10 +2118,7 @@ class MainActivity : android.app.Activity() {
 
         // 2. 5-Column Smooth Glass App Grid
         val rv = RecyclerView(this).apply {
-            layoutManager = GridLayoutManager(context, 5)
-            clipToPadding = false
-            clipChildren = false
-            setPadding(0, LiquidTheme.dp(context, 8f), 0, LiquidTheme.dp(context, 16f))
+            setUpTileGrid(this)
         }
         appsGridAdapter = AppTileAdapter(
             compactDock = false,
@@ -2164,9 +2179,9 @@ class MainActivity : android.app.Activity() {
         }
         slidingLivePill = View(this).apply {
             background = if (LiquidTheme.isJetBlack) {
-                LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_CYAN, 0xC8)
+                LiquidTheme.glassDrawable(context, 14f, true, LiquidTheme.ACCENT_CYAN)
             } else {
-                LiquidTheme.glassDrawable(context, 14f, true, 0xFFFFFFFF.toInt(), 0xFA)
+                LiquidTheme.glassDrawable(context, 14f, true, 0xFFFFFFFF.toInt())
             }
         }
         capsule.addView(slidingLivePill, FrameLayout.LayoutParams(LiquidTheme.dp(this, 70f), LiquidTheme.dp(this, 28f), Gravity.START or Gravity.CENTER_VERTICAL))
@@ -2252,7 +2267,7 @@ class MainActivity : android.app.Activity() {
                     outline.setRoundRect(0, 0, view.width, view.height, LiquidTheme.dpF(context, 18f))
                 }
             }
-            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
+            background = LiquidTheme.glassDrawable(context, 18f, false, LiquidTheme.ACCENT_CYAN)
             addView(filterScroller)
         }
         headerRow.addView(filterClip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -2293,10 +2308,7 @@ class MainActivity : android.app.Activity() {
         page.addView(headerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         liveGrid = RecyclerView(this).apply {
-            layoutManager = GridLayoutManager(context, 5)
-            clipToPadding = false
-            clipChildren = false
-            setPadding(0, LiquidTheme.dp(context, 8f), 0, LiquidTheme.dp(context, 16f))
+            setUpTileGrid(this)
         }
         liveAdapter = LiveChannelAdapter(scope) { ch, view -> playLiveChannel(ch, view) }
         liveGrid.adapter = liveAdapter
@@ -2313,6 +2325,22 @@ class MainActivity : android.app.Activity() {
             topMargin = LiquidTheme.dp(this@MainActivity, 24f)
         })
         return page
+    }
+
+    /** The five-column grid of the Apps and Live TV pages. */
+    private fun setUpTileGrid(grid: RecyclerView) {
+        grid.layoutManager = com.liquidtv.launcher.ui.SteadyGridLayoutManager(this, 5, LiquidTheme.dp(this, 150f))
+        grid.clipToPadding = false
+        grid.clipChildren = false
+        grid.setPadding(0, LiquidTheme.dp(this, 8f), 0, LiquidTheme.dp(this, 16f))
+        // Cards scrolled up stop just under the filter bar (they were drawn over it, and its text
+        // showed between them). A little room above, and the page's sides, stay open for the
+        // focused card, which grows past the grid's own edge.
+        val above = LiquidTheme.dp(this, 8f)
+        val side = LiquidTheme.dp(this, PAGE_SIDE_DP)
+        grid.addOnLayoutChangeListener { v, left, top, right, bottom, _, _, _, _ ->
+            v.clipBounds = android.graphics.Rect(-side, -above, right - left + side, bottom - top + side)
+        }
     }
 
     private fun loadLiveChannels(forceRefresh: Boolean) {
@@ -2350,7 +2378,7 @@ class MainActivity : android.app.Activity() {
         val b = liveScopeButton
         b.text = activeLiveScope.label
         b.background = if (b.hasFocus()) LiquidTheme.buttonFocusPill(this, 18f)
-            else LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
+            else LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN)
         LiquidTheme.inkFocused(b, b.hasFocus(), LiquidTheme.TEXT_PRIMARY)
         setLineIcon(b, R.drawable.ic_line_globe)
         b.scaleX = if (b.hasFocus()) 1.06f else 1f
@@ -2365,8 +2393,8 @@ class MainActivity : android.app.Activity() {
         b.text = liveSearchQuery?.take(14) ?: "Search"
         b.background = when {
             b.hasFocus() -> LiquidTheme.buttonFocusPill(this, 18f)
-            lit -> LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_CYAN, 0x8C)
-            else -> LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN, if (LiquidTheme.isJetBlack) 0xB8 else 0xC8)
+            lit -> LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_CYAN)
+            else -> LiquidTheme.glassDrawable(this, 18f, false, LiquidTheme.ACCENT_CYAN)
         }
         LiquidTheme.inkFocused(b, b.hasFocus(), LiquidTheme.TEXT_PRIMARY)
         setLineIcon(b, R.drawable.ic_line_search)
@@ -2569,7 +2597,7 @@ class MainActivity : android.app.Activity() {
         b.text = if (on) "✓ Done" else "Uninstall Apps"
         b.background = when {
             b.hasFocus() -> LiquidTheme.buttonFocusPill(this, 18f)
-            on -> LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_ROSE, 0xA0)
+            on -> LiquidTheme.glassDrawable(this, 18f, true, LiquidTheme.ACCENT_ROSE)
             else -> LiquidTheme.glassDrawable(this, 18f, false)
         }
         LiquidTheme.inkFocused(b, b.hasFocus(), if (on) Color.WHITE else LiquidTheme.TEXT_SECONDARY)
@@ -2595,16 +2623,7 @@ class MainActivity : android.app.Activity() {
      * Replaces the colour emoji that used to act as icons and clashed with the glass UI.
      */
     private fun setLineIcon(tv: TextView, iconRes: Int?, sizeDp: Float = 15f) {
-        if (iconRes == null) {
-            tv.setCompoundDrawablesRelative(null, null, null, null)
-            return
-        }
-        val d = getDrawable(iconRes)?.mutate() ?: return
-        val px = LiquidTheme.dp(this, sizeDp)
-        d.setBounds(0, 0, px, px)
-        d.setTint(tv.currentTextColor)
-        tv.setCompoundDrawablesRelative(d, null, null, null)
-        tv.compoundDrawablePadding = LiquidTheme.dp(this, 6f)
+        LiquidTheme.lineIcon(tv, iconRes, sizeDp)
     }
 
     private fun sectionHeaderParams(topDp: Float): LinearLayout.LayoutParams {
@@ -3080,9 +3099,9 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun showAppActions(app: AppEntry) {
-        val actions = mutableListOf<Pair<String, () -> Unit>>(
-            "▶  Open ${app.label}" to { launchAppWithGenie(app.packageName, appActionOverlay) },
-            (if (app.isFavorite) "★  Unpin from Home Dock" else "☆  Pin to Home Dock") to {
+        val actions = mutableListOf<Triple<Int, String, () -> Unit>>(
+            Triple(R.drawable.ic_line_play, "Open ${app.label}") { launchAppWithGenie(app.packageName, appActionOverlay) },
+            Triple(R.drawable.ic_line_star, if (app.isFavorite) "Unpin from Home" else "Pin to Home") {
                 prefs.togglePinnedPackage(app.packageName)
                 loadApps()
             }
@@ -3091,13 +3110,13 @@ class MainActivity : android.app.Activity() {
             val pinned = prefs.getPinnedPackages()
             val idx = pinned.indexOf(app.packageName)
             if (idx > 0) {
-                actions.add("◀  Move Earlier on Dock" to {
+                actions.add(Triple(R.drawable.ic_line_arrow_left, "Move left") {
                     prefs.movePinnedPackage(app.packageName, -1)
                     loadApps()
                 })
             }
             if (idx in 0 until pinned.lastIndex) {
-                actions.add("▶  Move Later on Dock" to {
+                actions.add(Triple(R.drawable.ic_line_arrow_right, "Move right") {
                     prefs.movePinnedPackage(app.packageName, +1)
                     loadApps()
                 })
@@ -3106,27 +3125,28 @@ class MainActivity : android.app.Activity() {
         val trackedSvc = SubscriptionTracker.serviceForApp(app.packageName, app.label)
         val hasSavedPlan = SubscriptionTracker.getStatus(prefs, trackedSvc).expiryMs != null
         if (app.category == AppCategory.STREAMING || SubscriptionTracker.serviceForPackage(app.packageName) != null || hasSavedPlan) {
-            actions.add("Set ${app.label} Countdown / Expiry" to {
+            actions.add(Triple(R.drawable.ic_line_ticket, "Subscription end date") {
                 showSubscriptionDurationPicker(trackedSvc)
             })
         }
-        actions.add("ℹ  App Info / Force Stop" to {
+        actions.add(Triple(R.drawable.ic_line_info, "App info / Force stop") {
             pendingAppsRefresh = true
             appRepo.openAppInfo(app.packageName)
         })
         if (app.isUninstallable) {
-            actions.add("Uninstall ${app.label}" to {
+            actions.add(Triple(R.drawable.ic_line_trash, "Uninstall ${app.label}") {
                 pendingAppsRefresh = true
                 appRepo.uninstallApp(app.packageName)
             })
         }
-        actions.add("Close" to {})
+        actions.add(Triple(R.drawable.ic_line_close, "Close") {})
 
         showGlassActionSheet(
             heading = app.label,
             accent = LiquidTheme.ACCENT_CYAN,
             returnFocus = currentFocus,
-            actions = actions
+            actions = actions.map { (_, label, fn) -> label to fn },
+            icons = actions.map { it.first }
         )
     }
 
@@ -3140,12 +3160,13 @@ class MainActivity : android.app.Activity() {
                     pendingAppsRefresh = true
                     appRepo.uninstallApp(app.packageName)
                 },
-                "ℹ  App Info & Storage" to {
+                "App info & storage" to {
                     pendingAppsRefresh = true
                     appRepo.openAppInfo(app.packageName)
                 },
                 "Cancel" to {}
-            )
+            ),
+            icons = listOf(R.drawable.ic_line_trash, R.drawable.ic_line_info, R.drawable.ic_line_close)
         )
     }
 
@@ -3165,10 +3186,14 @@ class MainActivity : android.app.Activity() {
             returnFocus = returnFocus,
             body = page(item.synopsis, ""),
             actions = listOf(
-                "▶  Play on ${item.platform.displayName}" to { launchMediaWithGenie(item, heroStage.playBtn) },
-                "▶  Watch Trailer" to { launchTrailerWithGenie(item, heroStage.trailerBtn) },
-                (if (inWatchlist) "✓  Remove from Watchlist" else "＋  Save to Watchlist") to { toggleWatchlistItem(item) },
+                "Play on ${item.platform.displayName}" to { launchMediaWithGenie(item, heroStage.playBtn) },
+                "Watch trailer" to { launchTrailerWithGenie(item, heroStage.trailerBtn) },
+                (if (inWatchlist) "Remove from Watchlist" else "Save to Watchlist") to { toggleWatchlistItem(item) },
                 "Close" to {}
+            ),
+            icons = listOf(
+                R.drawable.ic_line_play, R.drawable.ic_line_movie,
+                if (inWatchlist) R.drawable.ic_line_check else R.drawable.ic_line_plus, R.drawable.ic_line_close
             )
         ) ?: return
         // The longer story and the cast join the open sheet once they are found.
@@ -3186,9 +3211,9 @@ class MainActivity : android.app.Activity() {
             accent = item.accentColor,
             returnFocus = currentFocus,
             actions = listOf(
-                "▶  Play on ${item.platform.displayName}" to { launchMediaWithGenie(item, heroStage.playBtn) },
-                "▶  Watch YouTube Trailer" to { launchTrailerWithGenie(item, heroStage.trailerBtn) },
-                (if (inWatchlist) "✓  Remove from Watchlist" else "＋  Save to My Watchlist") to { toggleWatchlistItem(item) },
+                "Play on ${item.platform.displayName}" to { launchMediaWithGenie(item, heroStage.playBtn) },
+                "Watch trailer" to { launchTrailerWithGenie(item, heroStage.trailerBtn) },
+                (if (inWatchlist) "Remove from Watchlist" else "Save to Watchlist") to { toggleWatchlistItem(item) },
                 "Already watched (don't suggest again)" to { markAlreadyWatched(item) },
                 "Ask Gemini about ${item.title}" to {
                     TasteProfile.record(item, TasteProfile.Signal.GEMINI_ASK)
@@ -3197,6 +3222,11 @@ class MainActivity : android.app.Activity() {
                     openGeminiWithQuery("${item.title} ${if (item.isMovie) "movie" else "series"} ke baare mein batao?")
                 },
                 "Close" to {}
+            ),
+            icons = listOf(
+                R.drawable.ic_line_play, R.drawable.ic_line_movie,
+                if (inWatchlist) R.drawable.ic_line_check else R.drawable.ic_line_plus,
+                R.drawable.ic_line_history, R.drawable.ic_line_spark, R.drawable.ic_line_close
             )
         )
     }
@@ -3340,6 +3370,7 @@ class MainActivity : android.app.Activity() {
 
         appActionOverlay.addView(panel, FrameLayout.LayoutParams(LiquidTheme.dp(this, if (bodyText != null) 700f else 420f), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         LiquidTheme.applyNewYorkTree(panel)
+        LiquidTheme.legibleTree(panel)
         bodyText?.typeface = LiquidTheme.labelFont()
         appActionOverlay.visibility = View.VISIBLE
         appActionOverlay.bringToFront()
@@ -4175,6 +4206,7 @@ class MainActivity : android.app.Activity() {
         mainCol.clearFocus()
         appActionOverlay.addView(panel, FrameLayout.LayoutParams(dp(560f), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         LiquidTheme.applyNewYorkTree(panel)
+        LiquidTheme.legibleTree(panel)
         reportText.typeface = LiquidTheme.labelFont()
         appActionOverlay.visibility = View.VISIBLE
         appActionOverlay.bringToFront()
@@ -4324,11 +4356,11 @@ class MainActivity : android.app.Activity() {
 
     /** The list and adapter position the remote last rested on, to put focus back if it is lost. */
     private var lastListFocus: Pair<RecyclerView, Int>? = null
-    private var lastSideKeyAt = 0L
+    private var lastMoveKeyAt = 0L
     private var focusGuardInstalled = false
 
     /**
-     * When a list lays itself out mid-scroll (RIGHT / LEFT held down) it can remove the tile that
+     * When a list lays itself out mid-scroll (an arrow key held down) it can remove the tile that
      * has focus; Android then hands focus to the first view on screen, the top bar's Wi-Fi button.
      * Focus goes back to the same item instead.
      */
@@ -4337,6 +4369,7 @@ class MainActivity : android.app.Activity() {
         focusGuardInstalled = true
         window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener { old, new ->
             if (new == null) return@addOnGlobalFocusChangeListener
+            restUnusedParts(new)
             if (old != null) rewindLeftRow(old, new)
             val row = rowOf(new) as? RecyclerView
             if (row != null) {
@@ -4347,12 +4380,33 @@ class MainActivity : android.app.Activity() {
                 return@addOnGlobalFocusChangeListener
             }
             val lost = old == null || !old.isAttachedToWindow
-            val recent = android.os.SystemClock.uptimeMillis() - lastSideKeyAt < 1500
+            val recent = android.os.SystemClock.uptimeMillis() - lastMoveKeyAt < 1500
             val (list, pos) = lastListFocus ?: return@addOnGlobalFocusChangeListener
-            if (lost && recent && ::topBar.isInitialized && isInside(new, topBar) && list.isShown) {
+            if (lost && recent && ::topBar.isInitialized && isInside(new, topBar) && list.isShown &&
+                appActionOverlay.visibility != View.VISIBLE
+            ) {
                 focusRowItemWhenReady(list, pos)
             }
         }
+    }
+
+    /** The top bar and the heroes are drawn as one picture each while the remote is elsewhere. */
+    private fun restUnusedParts(focused: View) {
+        val parts = listOfNotNull(if (::topBar.isInitialized) topBar else null, heroCardView, trendingCardView)
+        for (part in parts) LiquidTheme.restAsPicture(part, active = isInside(focused, part))
+    }
+
+    /**
+     * UP or DOWN held in a grid moves focus faster than the grid can scroll. While the focused card
+     * is still off the screen the next repeat waits, so focus never runs away from what is shown.
+     */
+    private fun gridIsCatchingUp(): Boolean {
+        val current = currentFocus ?: return false
+        val grid = rowOf(current) as? RecyclerView ?: return false
+        if (grid.layoutManager?.canScrollVertically() != true || grid.scrollState == RecyclerView.SCROLL_STATE_IDLE) return false
+        var item: View = current
+        while (item.parent !== grid) item = item.parent as? View ?: return false
+        return item.top < 0 || item.bottom > grid.height
     }
 
     /**
@@ -4369,9 +4423,10 @@ class MainActivity : android.app.Activity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         installListFocusGuard()
-        if (event.action == KeyEvent.ACTION_DOWN &&
-            (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
-        ) lastSideKeyAt = android.os.SystemClock.uptimeMillis()
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
+            lastMoveKeyAt = android.os.SystemClock.uptimeMillis()
+            if ((event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) && gridIsCatchingUp()) return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN) {
             // DOWN or OK on a tab that is still waiting to switch: switch now, so DOWN enters the
             // page the user is looking at.
@@ -4382,9 +4437,9 @@ class MainActivity : android.app.Activity() {
             }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT ->
-                    if (focusActiveTabWhenEnteringTabs(View.FOCUS_LEFT) || holdFocusAtRowEdge(View.FOCUS_LEFT)) return true
+                    if (focusActiveTabWhenEnteringTabs(View.FOCUS_LEFT) || moveAlongTopBar(View.FOCUS_LEFT) || holdFocusAtRowEdge(View.FOCUS_LEFT)) return true
                 KeyEvent.KEYCODE_DPAD_RIGHT ->
-                    if (focusActiveTabWhenEnteringTabs(View.FOCUS_RIGHT) || holdFocusAtRowEdge(View.FOCUS_RIGHT)) return true
+                    if (focusActiveTabWhenEnteringTabs(View.FOCUS_RIGHT) || moveAlongTopBar(View.FOCUS_RIGHT) || holdFocusAtRowEdge(View.FOCUS_RIGHT)) return true
             }
         }
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
@@ -4605,7 +4660,11 @@ class MainActivity : android.app.Activity() {
 
     /** HOME while already on the launcher: close sheets and go to the top of For You. */
     private fun goHomeTop() {
-        if (appActionOverlay.visibility == View.VISIBLE) hideActionOverlay()
+        if (appActionOverlay.visibility == View.VISIBLE) {
+            // Not back to the button that opened the sheet: HOME goes to For You, focus included.
+            overlayReturnFocus = tabButtons[Tab.FOR_YOU]
+            hideActionOverlay()
+        }
         if (isGeminiShowing()) geminiOverlay.dismiss()
         pendingTab = null
         if (activeTab != Tab.FOR_YOU) selectTab(Tab.FOR_YOU, animated = true)

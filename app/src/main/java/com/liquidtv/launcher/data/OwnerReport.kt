@@ -25,7 +25,7 @@ object OwnerReport {
     private val PENDING = listOf(
         rule("mic की permission बंद है, इसलिए आवाज़ से कुछ नहीं होगा", "mic_permission"),
         rule("Gemini की key नहीं डाली गई है", "no_gemini_key"),
-        rule("mic से आवाज़ पहचानने में गड़बड़ी हो रही है", "voice_errors", "voice"),
+        rule("mic से आवाज़ पहचानने में गड़बड़ी हो रही है", "voice_errors"),
         rule("रिमोट के mic और picture बटन काम नहीं कर रहे", "remote_service"),
         rule("Auto picture mode बंद पड़ा है", "media_watch"),
         rule("पिक्चर की सेटिंग बार-बार बदल रही है", "picture_drift"),
@@ -108,8 +108,13 @@ object OwnerReport {
         return match(DONE, note)
     }
 
-    /** What an open note means to the owner, or null for the agents' own chores. */
+    /**
+     * What an open note means to the owner, or null for the agents' own chores: only Friday's "Bug <ID>:"
+     * notes are faults she found and crosses off when they are gone. A chore that merely had the word
+     * "voice" in it told the owner for days that the mic was failing.
+     */
     fun pending(note: String): String? {
+        if (BugLedger.idIn(note) == null) return null
         FILLING.find(note.lowercase())?.let { m ->
             val days = m.groupValues[1].toInt()
             return if (days <= 1) "TV की storage एक-दो दिन में भर जाएगी" else "TV की storage करीब $days दिन में भर जाएगी"

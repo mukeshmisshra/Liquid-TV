@@ -117,8 +117,22 @@ class LiquidBackdropView(context: Context) : View(context) {
         c.drawRect(0f, 0f, bw.toFloat(), bh.toFloat(), scrim)
         drawAccentTint(c, bw, bh)
         drawReadabilityScrim(c, bw, bh)
+        // Every panel is clear glass, so the wallpaper itself has to carry the white text.
+        val dim = LiquidTheme.extraDim(brightPart(out))
+        if (LiquidTheme.isJetBlack && dim > 0) c.drawColor(dim shl 24)
         bakedWallpaper = out
         return out
+    }
+
+    /** How bright (0..255) the picture's bright parts are: only a 33rd of it is brighter than this. */
+    private fun brightPart(bmp: Bitmap): Int {
+        val seen = ArrayList<Int>(32 * 18)
+        for (y in 0 until 18) for (x in 0 until 32) {
+            val c = bmp.getPixel(x * bmp.width / 32, y * bmp.height / 18)
+            seen.add((Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000)
+        }
+        seen.sort()
+        return seen[seen.size * 97 / 100]
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

@@ -79,13 +79,13 @@ class RemoteButtonService : AccessibilityService() {
         return 15 * 60_000L - intoQuarter + 5_000L
     }
 
-    fun showPictureModeOverlay() {
+    fun showPictureModeOverlay(onBack: (() -> Unit)? = null) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { showPictureModeOverlay() }
+            mainHandler.post { showPictureModeOverlay(onBack) }
             return
         }
         val p = pictureModePopup ?: PictureModePopup(this).also { pictureModePopup = it }
-        p.show()
+        p.show(onBack)
     }
 
     override fun onServiceConnected() {
@@ -433,10 +433,13 @@ class RemoteButtonService : AccessibilityService() {
         private const val MIC_LONG_PRESS_MS = 600L
         const val ACTION_SHOW_PICTURE_MODE = "com.liquidtv.launcher.SHOW_PICTURE_MODE"
 
-        /** Opens the picture-mode popup over whatever is on screen. False if the service is off. */
-        fun showPictureModePopup(): Boolean {
+        /**
+         * Opens the picture-mode popup over whatever is on screen. False if the service is off.
+         * [onBack] runs when the user leaves it with BACK (not after picking a mode, or on its own).
+         */
+        fun showPictureModePopup(onBack: (() -> Unit)? = null): Boolean {
             val svc = activeInstance?.get() ?: return false
-            svc.showPictureModeOverlay()
+            svc.showPictureModeOverlay(onBack)
             return true
         }
         @Volatile

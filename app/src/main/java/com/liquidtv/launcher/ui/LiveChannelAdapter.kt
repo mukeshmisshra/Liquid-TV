@@ -101,7 +101,8 @@ class LiveChannelAdapter(
         val label = TextView(ctx).apply {
             textSize = LiquidTheme.Type.BODY_LARGE
             typeface = LiquidTheme.labelFont()
-            setTextColor(LiquidTheme.TEXT_SECONDARY)
+            setTextColor(LiquidTheme.TILE_LABEL)
+            LiquidTheme.legible(this)
             gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -144,7 +145,8 @@ class LiveChannelAdapter(
 
     private fun showBadge(holder: Holder, focused: Boolean) {
         val shown = holder.badge.text.isNotEmpty() && (!holder.qualityOnly || focused)
-        holder.badge.visibility = if (shown) View.VISIBLE else View.GONE
+        // Invisible, not "gone": that would lay the grid out again in the middle of its scroll.
+        holder.badge.visibility = if (shown) View.VISIBLE else View.INVISIBLE
     }
 
     private fun bindSkeleton(holder: Holder) {
@@ -208,7 +210,8 @@ class LiveChannelAdapter(
             LiquidTheme.focusBorderDrawable(ctx, 14f, true, LiquidTheme.FOCUS_PRIMARY, normalStroke)
         )
         val applyFocus = { focused: Boolean ->
-            holder.label.setTextColor(if (focused) LiquidTheme.FOCUS_PRIMARY else LiquidTheme.TEXT_SECONDARY)
+            holder.label.setTextColor(if (focused) LiquidTheme.TEXT_PRIMARY else LiquidTheme.TILE_LABEL)
+            LiquidTheme.restAsPicture(holder.root, active = focused)
             LiquidTheme.applyFocusSpring(holder.root, focused, 1.12f, 5f)
             showBadge(holder, focused)
         }

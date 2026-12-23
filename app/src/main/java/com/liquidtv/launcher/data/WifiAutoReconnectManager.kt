@@ -151,16 +151,25 @@ object WifiAutoReconnectManager {
         notifyStatus(appCtx)
     }
 
+    private val AUTO_JOIN = mapOf(
+        "wifi_scan_always_enabled" to 1,
+        "wifi_wakeup_enabled" to 1,
+        "wifi_sleep_policy" to 2,
+        "wifi_scan_throttle_enabled" to 0,
+        "auto_wifi" to 1,
+        "wifi_networks_available_notification_on" to 1
+    )
+
+    /**
+     * Puts right the Wi-Fi settings that are not as they should be; true only when one had to be
+     * changed. It used to rewrite all of them and say yes every time, which the agents counted as a repair.
+     */
     fun enforceAutoJoinSettings(context: Context): Boolean {
         val cr = context.contentResolver
         return try {
-            Settings.Global.putInt(cr, "wifi_scan_always_enabled", 1)
-            Settings.Global.putInt(cr, "wifi_wakeup_enabled", 1)
-            Settings.Global.putInt(cr, "wifi_sleep_policy", 2)
-            Settings.Global.putInt(cr, "wifi_scan_throttle_enabled", 0)
-            Settings.Global.putInt(cr, "auto_wifi", 1)
-            Settings.Global.putInt(cr, "wifi_networks_available_notification_on", 1)
-            true
+            val wrong = AUTO_JOIN.filter { (k, v) -> Settings.Global.getInt(cr, k, Int.MIN_VALUE) != v }
+            wrong.forEach { (k, v) -> Settings.Global.putInt(cr, k, v) }
+            wrong.isNotEmpty()
         } catch (e: Exception) {
             Log.w(TAG, "Could not update Wi-Fi global flags: ${e.message}")
             false

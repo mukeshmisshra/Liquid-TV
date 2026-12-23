@@ -45,6 +45,11 @@ object TvGuardianAgent {
     /** Allowance for timers that fire a moment early, so a 15-minute check isn't skipped to 30. */
     private const val TIMER_SLACK_MS = 30_000L
 
+    /** After switching on, the home screen comes first; the agents look a minute and a half later. */
+    private const val WAKE_CHECK_DELAY_MS = 90_000L
+    /** The longest a check may keep a sleeping TV awake. */
+    private const val STAY_AWAKE_MS = 3 * 60_000L
+
     /** One cycle at a time: two used to be able to mix up each other's proposals and jobs. */
     private val cycleLock = Mutex()
     /** Less than this is measuring noise, not freed memory. */
@@ -56,6 +61,7 @@ object TvGuardianAgent {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var periodicJob: Job? = null
+    private var wakeCheck: Job? = null
 
     /**
      * What the network callback and the periodic job work with. The launcher's own objects while it
@@ -217,6 +223,32 @@ object TvGuardianAgent {
         }
     }
 
+    /** The TV was switched on or off: soon after it comes on, the agents look at it. */
+    @Synchronized
+    fun onScreen(context: Context, on: Boolean) {
+        wakeCheck?.cancel()
+        wakeCheck = null
+        if (!on) return
+        val appCtx = context.applicationContext
+        wakeCheck = scope.launch {
+            delay(WAKE_CHECK_DELAY_MS)
+            // Wi-Fi can take a while to come back.
+            for (i in 0 until 6) if (!isInternetValidated(appCtx)) delay(10_000L)
+            val d = deps ?: return@launch
+            if (isScreenOn(appCtx)) maybeRunAuto(appCtx, d.catalog, d.artworkLoader, d.appRepo, d.prefs, d.appsProvider, lastNetworkKey, TeamRules.WAKE_CHECK_GAP_MS)
+        }
+    }
+
+    /** Keeps the TV from falling asleep in the middle of a check: one stood still for half an hour that way. */
+    private fun stayAwake(context: Context): android.os.PowerManager.WakeLock? = try {
+        (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)
+            ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "LiquidTV:agents")
+            ?.apply { setReferenceCounted(false); acquire(STAY_AWAKE_MS) }
+    } catch (e: Exception) {
+        Log.w(TAG, "Could not stay awake for the check: ${e.message}")
+        null
+    }
+
     private fun currentAvailMb(context: Context): Long {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return -1
         val mi = ActivityManager.MemoryInfo()
@@ -244,14 +276,15 @@ object TvGuardianAgent {
         appRepo: AppRepository,
         prefs: PrefsManager,
         appsProvider: () -> List<AppEntry>,
-        networkKey: String = ""
+        networkKey: String = "",
+        gapMs: Long? = null
     ) {
         val now = System.currentTimeMillis()
         val isNewNetwork = networkKey.isNotBlank() && networkKey != lastNetworkKey
-        val minWait = when {
+        val minWait = gapMs ?: when {
             // Phone hotspot / metered link: every cycle downloads catalog, wallpaper and Gemini
             // calls, so space cycles out even when the hotspot reconnects as a "new" network.
-            DataSaver.isMetered(context) -> DataSaver.METERED_AGENT_INTERVAL_MS
+            DataSaver.isMetered(context) -> TeamRules.cycleIntervalMs(metered = true, screenOn = isScreenOn(context))
             isNewNetwork && isScreenOn(context) -> 30_000L
             else -> TeamRules.cycleIntervalMs(metered = false, screenOn = isScreenOn(context))
         }
@@ -281,6 +314,7 @@ object TvGuardianAgent {
             // The cycle this one waited for has just looked at everything: its answer is current.
             if (waited && System.currentTimeMillis() - lastCycleEndMs in 0..60_000L) return@withLock lastCycleSummary
             if (ownerAsked) lastAutoRunAtMs = System.currentTimeMillis()
+            val awake = stayAwake(context)
             try {
                 runCycle(context, catalog, artworkLoader, appRepo, prefs, apps, ownerAsked).also {
                     lastCycleSummary = it
@@ -288,6 +322,7 @@ object TvGuardianAgent {
                 }
             } finally {
                 AgentStore.flush()
+                awake?.release()
             }
         }
     }
@@ -303,6 +338,7 @@ object TvGuardianAgent {
     ): String = withContext(Dispatchers.IO) {
         val executed = mutableListOf<String>()
         try {
+            TrustRecord.recountOnce(context)
             TrustRecord.add(context)
             // First a look at their own earlier changes: taken back if the TV got worse after them.
             SelfCheck.review(context).forEach { AgentNotebook.recordDone(context, it, author = "Jarvis") }

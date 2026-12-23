@@ -86,10 +86,14 @@ object LiquidTheme {
         get() = if (isJetBlack) 0xFFFFFFFF.toInt() else 0xFF0F172A.toInt()
 
     val TEXT_SECONDARY: Int
-        get() = if (isJetBlack) 0xFFD4D4D8.toInt() else 0xFF1E293B.toInt()
+        get() = if (isJetBlack) 0xFFE8E8EC.toInt() else 0xFF1E293B.toInt()
+
+    /** Names under app and channel tiles. They sit on the wallpaper itself, so they are brighter than other secondary text. */
+    val TILE_LABEL: Int
+        get() = if (isJetBlack) 0xFFF4F4F5.toInt() else TEXT_SECONDARY
 
     val TEXT_MUTED: Int
-        get() = if (isJetBlack) 0xFFC9CAD2.toInt() else 0xFF475569.toInt()
+        get() = if (isJetBlack) 0xFFE0E0E6.toInt() else 0xFF475569.toInt()
 
     val ACCENT_CYAN: Int
         get() = when (preset) {
@@ -146,87 +150,72 @@ object LiquidTheme {
         value * context.resources.displayMetrics.density
 
     /**
-     * Builds an iOS/tvOS Liquid Glass capsule/card drawable adapting cleanly to Jet Black or Light.
-     */
-    /**
      * A soft shadow under text that sits on clear glass, so it stays readable over a bright
-     * wallpaper (the glass itself no longer hides what is behind it).
+     * wallpaper (the glass itself hides nothing of what is behind it).
      */
     fun legible(tv: android.widget.TextView) {
         if (isJetBlack) tv.setShadowLayer(7f, 0f, 1.5f, 0xC0000000.toInt())
         else tv.setShadowLayer(5f, 0f, 1f, 0x80FFFFFF.toInt())
     }
 
+    /**
+     * Clear glass (owner's choice, 23 Dec): a pill, panel or card is only its thin rim, and the
+     * wallpaper shows through all of it. Text on it is kept readable by its own soft shadow
+     * ([legible]) and by the wallpaper, which is dimmed where it is too bright for white text
+     * ([extraDim]). With [focused] it is lit: a see-through tint of [accentColor] and its rim.
+     */
     fun glassDrawable(
         context: Context,
         cornerDp: Float = 20f,
         focused: Boolean = false,
-        accentColor: Int = ACCENT_CYAN,
-        fillAlpha: Int = if (isJetBlack) {
-            if (focused) 0xD4 else 0xA8
+        accentColor: Int = ACCENT_CYAN
+    ): Drawable = GradientDrawable().apply {
+        cornerRadius = dpF(context, cornerDp)
+        if (focused) {
+            setColor(withAlpha(if (isJetBlack) mix(accentColor, Color.BLACK, 0.55f) else mix(accentColor, Color.WHITE, 0.6f), 0x80))
+            setStroke(dp(context, 3.6f), accentColor)
         } else {
-            if (focused) 0xF2 else 0xC8
-        }
-    ): Drawable {
-        val r = dpF(context, cornerDp)
-        // Flat and opaque: one gradient with a rim, nothing see-through. The old clear "liquid
-        // glass" was three stacked layers (see-through fill, white sheen, inner rim) over the
-        // backdrop on every pill and panel, which this TV's small GPU paid for on every frame.
-        // fillAlpha still orders panels: a denser panel is a little lighter than a plain one.
-        val lift = ((fillAlpha - 0xA8) / 6).coerceIn(-6, 10)
-        val top: Int
-        val bottom: Int
-        val strokeColor: Int
-        if (isJetBlack) {
-            if (focused) {
-                val ar = Color.red(accentColor)
-                val ag = Color.green(accentColor)
-                val ab = Color.blue(accentColor)
-                top = Color.rgb(ar * 3 / 10, ag * 3 / 10, ab * 3 / 10)
-                bottom = Color.rgb(ar / 5, ag / 5, ab / 5)
-            } else {
-                val (tr, tg, tb) = when (preset) {
-                    ThemePreset.MIDNIGHT_OCEAN -> Triple(14, 28, 50)
-                    ThemePreset.WARM_CINEMA -> Triple(34, 18, 14)
-                    else -> Triple(22, 26, 34)
-                }
-                top = Color.rgb(tr + lift, tg + lift, tb + lift)
-                bottom = Color.rgb((tr - 6 + lift).coerceAtLeast(0), (tg - 7 + lift).coerceAtLeast(0), (tb - 8 + lift).coerceAtLeast(0))
-            }
-            strokeColor = if (focused) accentColor else Color.rgb(70, 76, 88)
-        } else {
-            top = if (focused) Color.rgb(224, 242, 254) else Color.rgb(255, 255, 255)
-            bottom = if (focused) Color.rgb(165, 216, 255) else Color.rgb(240, 246, 252)
-            strokeColor = if (focused) accentColor else Color.rgb(203, 213, 225)
-        }
-        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(top, bottom)).apply {
-            cornerRadius = r
-            setStroke(dp(context, if (focused) 3.6f else 1.2f), strokeColor)
+            // No fill at all, so the GPU paints the rim and nothing else.
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(context, 1.2f), if (isJetBlack) 0x73FFFFFF else 0x80475569.toInt())
         }
     }
 
     /**
-     * The one panel every popup sheet uses (Status, Clock & Sleep, app actions…): a nearly opaque,
-     * even fill with no white sheen, so the white title on top stays readable (the focused glass
-     * it used before was light at the top: about 2.7:1 under the title). One colour for all
-     * sheets, with the theme's focus colour as the rim.
+     * The one panel every popup sheet uses (Status, Clock & Sleep, app actions, Gemini…): clear
+     * glass with the theme's focus colour as the rim. The page behind an open sheet steps aside
+     * (see MainActivity.syncPageBehindGlass), so what shows through is the wallpaper, not text.
      */
-    fun sheetDrawable(context: Context): Drawable {
-        val r = dpF(context, 24f)
-        val (top, bottom) = if (isJetBlack) {
-            when (preset) {
-                ThemePreset.MIDNIGHT_OCEAN -> 0xF20A1628.toInt() to 0xF5050C18.toInt()
-                ThemePreset.WARM_CINEMA -> 0xF21C120C.toInt() to 0xF5100A06.toInt()
-                else -> 0xF2141A24.toInt() to 0xF50A0E15.toInt()
-            }
-        } else {
-            0xFAFFFFFF.toInt() to 0xFAF1F5F9.toInt()
-        }
-        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(top, bottom)).apply {
-            cornerRadius = r
-            setStroke(dp(context, 2f), FOCUS_PRIMARY)
-        }
+    fun sheetDrawable(context: Context): Drawable = GradientDrawable().apply {
+        cornerRadius = dpF(context, 24f)
+        setColor(Color.TRANSPARENT)
+        setStroke(dp(context, 2f), FOCUS_PRIMARY)
     }
+
+    /** Behind an open sheet: a light veil over the wallpaper, so long text on it stays readable. */
+    val SHEET_VEIL: Int
+        get() = if (isJetBlack) 0x73000000 else 0x66F2F5FA
+
+    /**
+     * A small panel that lies over other text or over a film (a button's name tip, the picture-mode
+     * popup, a question from the agents): see-through, but tinted enough to read white text on it.
+     */
+    fun tintedGlass(context: Context, cornerDp: Float): Drawable = GradientDrawable().apply {
+        cornerRadius = dpF(context, cornerDp)
+        setColor(if (isJetBlack) 0xD00B1220.toInt() else 0xE0FFFFFF.toInt())
+        setStroke(dp(context, 1.2f), if (isJetBlack) 0x73FFFFFF else 0x80475569.toInt())
+    }
+
+    fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or (alpha shl 24)
+
+    /**
+     * How much black (0..255) to lay over a wallpaper whose bright parts are [bright] (0..255), so
+     * white text on clear glass keeps about 5:1 against them. Dark wallpapers are left as they are.
+     */
+    fun extraDim(bright: Int): Int =
+        if (bright <= READABLE_BRIGHT) 0 else ((1f - READABLE_BRIGHT.toFloat() / bright) * 255f).toInt()
+
+    private const val READABLE_BRIGHT = 108
 
     /**
      * Two-layer glowing border for media posters and app tiles (unfocused thin glass rim vs
@@ -300,18 +289,60 @@ object LiquidTheme {
     fun buttonFocusPill(context: Context, cornerDp: Float): Drawable =
         solidPill(context, BUTTON_FOCUS_FILL, cornerDp, focused = true, focusRingColor = FOCUS_PRIMARY)
 
+    /**
+     * The look of every button outside the top bar: the same outlined pill at rest, white with
+     * black text while the remote is on it. [scaleTarget] is how much it grows on focus.
+     */
+    fun stylePill(tv: InkTextView, scaleTarget: Float = 1.14f) {
+        val ctx = tv.context
+        tv.textSize = Type.LABEL
+        tv.setTextColor(TEXT_PRIMARY)
+        tv.setTypeface(tv.typeface, Typeface.BOLD)
+        legible(tv)
+        tv.isFocusable = true
+        tv.isClickable = true
+        tv.background = focusStateBackground(glassDrawable(ctx, 14f, false), buttonFocusPill(ctx, 14f))
+        tv.setPadding(dp(ctx, 14f), dp(ctx, 8f), dp(ctx, 14f), dp(ctx, 8f))
+        tv.setOnFocusChangeListener { v, f -> applyFocusSpring(v, f, scaleTarget, 2f) }
+    }
+
+    /** A line icon before the text of [tv], in the text's own colour; null takes it away. */
+    fun lineIcon(tv: TextView, iconRes: Int?, sizeDp: Float = 15f) {
+        val d = iconRes?.let { tv.context.getDrawable(it)?.mutate() }
+        if (d == null) {
+            tv.setCompoundDrawablesRelative(null, null, null, null)
+            return
+        }
+        val px = dp(tv.context, sizeDp)
+        d.setBounds(0, 0, px, px)
+        d.setTint(tv.currentTextColor)
+        tv.setCompoundDrawablesRelative(d, null, null, null)
+        tv.compoundDrawablePadding = dp(tv.context, 6f)
+    }
+
+    /**
+     * Keeps a part of the screen that is not in use as one ready-made picture. This TV redraws the
+     * whole screen on every frame of any movement, and each card costs it about ten separate
+     * drawings (poster, shade, badge, texts, rim), over a hundred in all; as pictures they cost one
+     * each. The part the remote is on ([active]) is drawn normally, so it stays sharp as it grows.
+     */
+    fun restAsPicture(view: View, active: Boolean) {
+        val type = if (active) View.LAYER_TYPE_NONE else View.LAYER_TYPE_HARDWARE
+        if (view.layerType != type) view.setLayerType(type, null)
+    }
+
     /** For buttons that set their own colours by hand: focus look on, or back to [restText]. */
     fun inkFocused(tv: TextView, focused: Boolean, restText: Int) {
         tv.setTextColor(if (focused) BUTTON_FOCUS_INK else restText)
         if (focused) tv.setShadowLayer(0f, 0f, 0f, 0) else legible(tv)
     }
 
-    /** "This one is open": the selected tab or filter. A solid accent tint, never white (white = focus). */
+    /** "This one is open": the selected tab or filter. A see-through accent tint, never white (white = focus). */
     fun selectedPill(context: Context, cornerDp: Float): Drawable = GradientDrawable().apply {
         cornerRadius = dpF(context, cornerDp)
         if (isJetBlack) {
-            setColor(mix(FOCUS_CTA_FILL, 0xFF0B1220.toInt(), 0.35f))
-            setStroke(dp(context, 1.5f), mix(ACCENT_CYAN, 0xFF0B1220.toInt(), 0.2f))
+            setColor(withAlpha(FOCUS_CTA_FILL, 0x8C))
+            setStroke(dp(context, 1.5f), ACCENT_CYAN)
         } else {
             setColor(mix(FOCUS_CTA_FILL, Color.WHITE, 0.78f))
             setStroke(dp(context, 1.5f), FOCUS_CTA_FILL)
@@ -418,6 +449,15 @@ object LiquidTheme {
         }
         // Dark parts would vanish on the dark plate instead, so a logo with both keeps the plain card.
         return edge > 12 && pale > edge * 0.15 && dark < edge * 0.2
+    }
+
+    /** [legible] for every text under [view] that has no shadow of its own yet. */
+    fun legibleTree(view: View) {
+        if (view is TextView) {
+            if (view.shadowRadius == 0f) legible(view)
+        } else if (view is ViewGroup) {
+            for (i in 0 until view.childCount) legibleTree(view.getChildAt(i))
+        }
     }
 
     private var nyRegular: Typeface? = null

@@ -23,6 +23,9 @@ class LiquidSheenView(context: Context) : View(context) {
         visibility = GONE
     }
 
+    /** One plain fill: without this, fading it made the GPU paint every frame of the sweep into a separate layer first. */
+    override fun hasOverlappingRendering() = false
+
     fun triggerSweep() {
         val w = width.toFloat().takeIf { it > 0f } ?: 200f
         animate().cancel()

@@ -43,10 +43,17 @@ object TeamRules {
 
     /** Spacing of background cycles: a sleeping TV needs far fewer checks than one in use. */
     fun cycleIntervalMs(metered: Boolean, screenOn: Boolean): Long = when {
-        metered -> DataSaver.METERED_AGENT_INTERVAL_MS
+        metered -> if (screenOn) DataSaver.METERED_AGENT_INTERVAL_MS else 2 * DataSaver.METERED_AGENT_INTERVAL_MS
         !screenOn -> 60 * 60_000L
         else -> 15 * 60_000L
     }
+
+    /**
+     * A TV that was just switched on is checked when the last check is at least this old, on a phone
+     * hotspot too: the regular two hours there could leave the first half hour of use unwatched.
+     * What costs data (new shows, Gemini, speed test) keeps its own, longer spacing.
+     */
+    const val WAKE_CHECK_GAP_MS = 30 * 60_000L
 
     private const val MIN_THINK_GAP_MS = 45 * 60_000L
     private const val SAME_STATE_THINK_MS = 6 * 3600_000L
@@ -105,7 +112,7 @@ object TeamRules {
     /** Newer results count more: a running average that leans 30% on the latest one. */
     fun blendGain(previous: Double?, latestMb: Long): Double = if (previous == null) latestMb.toDouble() else previous * 0.7 + latestMb * 0.3
 
-    private val STATUS_LINE = Regex("""^(AdBlock: |City synced: )|MB RAM free$|^Live trending""")
+    private val STATUS_LINE = Regex("""^(AdBlock: |City synced: )|MB RAM free$|^Live trending|^Cleaned \d+ old cache files \(0MB\)""")
 
     /** The lines that say something was changed, without the ones that only state how things are. */
     fun realWork(lines: List<String>): List<String> = lines.filterNot { STATUS_LINE.containsMatchIn(it) }

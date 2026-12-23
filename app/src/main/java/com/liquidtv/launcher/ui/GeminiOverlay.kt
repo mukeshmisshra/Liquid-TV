@@ -36,6 +36,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.liquidtv.launcher.R
 import com.liquidtv.launcher.data.AdBlockController
 import com.liquidtv.launcher.data.AgentNotebook
 import com.liquidtv.launcher.data.AssistantMemory
@@ -203,36 +204,11 @@ class GeminiSparkleView(context: Context) : View(context), Choreographer.FrameCa
     }
 }
 
-/** Gemini's own look: dark surfaces, light-blue accent, blue-purple-pink sparkle gradient. */
+/** Gemini's own colours, for its sparkle only: the rest of the panel looks like every other sheet. */
 object GeminiColors {
     const val SPARK_BLUE = 0xFF4796E3.toInt()
     const val SPARK_PURPLE = 0xFF9177C7.toInt()
     const val SPARK_PINK = 0xFFCA6673.toInt()
-    const val SURFACE = 0xFF131314.toInt()
-    const val SURFACE_HIGH = 0xFF1E1F20.toInt()
-    const val CHIP = 0xFF282A2C.toInt()
-    const val OUTLINE = 0xFF444746.toInt()
-    const val ON_SURFACE = 0xFFE3E3E3.toInt()
-    const val ON_SURFACE_VARIANT = 0xFFC4C7C5.toInt()
-    const val HINT = 0xFF8E918F.toInt()
-    const val ACCENT = 0xFFA8C7FA.toInt()
-    const val ON_ACCENT = 0xFF062E6F.toInt()
-
-    fun rounded(c: android.content.Context, fill: Int, radiusDp: Float, stroke: Int, strokeDp: Float) =
-        android.graphics.drawable.GradientDrawable().apply {
-            setColor(fill)
-            cornerRadius = LiquidTheme.dp(c, radiusDp).toFloat()
-            if (strokeDp > 0f) setStroke(LiquidTheme.dp(c, strokeDp).coerceAtLeast(1), stroke)
-        }
-
-    fun gradientPill(c: android.content.Context, focused: Boolean) =
-        android.graphics.drawable.GradientDrawable(
-            android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
-            if (focused) intArrayOf(0xFF669DF6.toInt(), 0xFFB28CDB.toInt()) else intArrayOf(SPARK_BLUE, SPARK_PURPLE)
-        ).apply {
-            cornerRadius = LiquidTheme.dp(c, 24f).toFloat()
-            if (focused) setStroke(LiquidTheme.dp(c, 2f), Color.WHITE)
-        }
 }
 
 data class GeminiVoiceOption(
@@ -275,10 +251,10 @@ class GeminiOverlay(
     /** A recipe or other long answer is showing: the orb hides and the answer area grows. */
     private var longAnswer = false
     private val queryInput = EditText(context)
-    private val askButton = TextView(context)
+    private val askButton = InkTextView(context)
     private val actionsRow = LinearLayout(context)
-    private val resultButton = TextView(context)
-    private val trailerButton = TextView(context)
+    private val resultButton = InkTextView(context)
+    private val trailerButton = InkTextView(context)
     private val picksRow = LinearLayout(context)
     private var apiKeyMode = false
     private var firstChip: TextView? = null
@@ -435,9 +411,16 @@ class GeminiOverlay(
         }
     }
 
+    /** Runs whenever the panel opens or closes. */
+    var onShownChange: (() -> Unit)? = null
+
+    override fun setVisibility(visibility: Int) {
+        super.setVisibility(visibility)
+        onShownChange?.invoke()
+    }
+
     init {
-        val dark = LiquidTheme.isJetBlack
-        setBackgroundColor(0xD9000000.toInt())
+        setBackgroundColor(LiquidTheme.SHEET_VEIL)
         isClickable = true
         isFocusable = true
 
@@ -446,25 +429,17 @@ class GeminiOverlay(
             gravity = Gravity.CENTER_HORIZONTAL
             clipChildren = false
             clipToPadding = false
-            background = GeminiColors.rounded(context, GeminiColors.SURFACE, 30f, GeminiColors.OUTLINE, 1.5f)
+            background = LiquidTheme.sheetDrawable(context)
             val pad = LiquidTheme.dp(context, 24f)
             setPadding(pad, pad, pad, pad)
         }
 
         val title = TextView(context).apply {
-            text = "✦  GEMINI  TV ASSISTANT"
-            textSize = LiquidTheme.Type.BODY
-            letterSpacing = 0.14f
+            text = "Gemini"
+            textSize = LiquidTheme.Type.TITLE
             gravity = Gravity.CENTER
-            setTextColor(GeminiColors.SPARK_BLUE)
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                val tv = v as TextView
-                val w = tv.paint.measureText(tv.text.toString())
-                val x0 = (tv.width - w) / 2f
-                tv.paint.shader = LinearGradient(x0, 0f, x0 + w, 0f,
-                    intArrayOf(GeminiColors.SPARK_BLUE, GeminiColors.SPARK_PURPLE, GeminiColors.SPARK_PINK), null, Shader.TileMode.CLAMP)
-            }
         }
         panel.addView(title, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
@@ -474,10 +449,9 @@ class GeminiOverlay(
         })
 
         statusLabel.apply {
-            text = "GEMINI READY"
+            text = "Ready"
             textSize = LiquidTheme.Type.LABEL
-            letterSpacing = 0.14f
-            setTextColor(GeminiColors.ACCENT)
+            setTextColor(LiquidTheme.TEXT_SECONDARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
         }
@@ -488,8 +462,9 @@ class GeminiOverlay(
         transcriptLabel.apply {
             text = "Speak via remote mic or type any movie, series, trailer, or command below"
             textSize = LiquidTheme.Type.BODY_LARGE
-            setTextColor(GeminiColors.ON_SURFACE)
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
+            LiquidTheme.legible(this)
             gravity = Gravity.CENTER
             maxLines = 2
         }
@@ -500,7 +475,8 @@ class GeminiOverlay(
         answerLabel.apply {
             visibility = View.GONE
             textSize = LiquidTheme.Type.LABEL
-            setTextColor(GeminiColors.ON_SURFACE_VARIANT)
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            LiquidTheme.legible(this)
             gravity = Gravity.CENTER
             // No small line cap: the box below scrolls, and recipes/how-tos run past 24 lines
             // (their last steps were cut off and could not be scrolled to).
@@ -526,7 +502,7 @@ class GeminiOverlay(
             outlineProvider = android.view.ViewOutlineProvider.BOUNDS
             clipToOutline = true
             setOnFocusChangeListener { v, f ->
-                v.background = if (f) GeminiColors.rounded(context, 0x14FFFFFF, 12f, GeminiColors.SPARK_BLUE, 1.5f) else null
+                v.background = if (f) LiquidTheme.glassDrawable(context, 12f, true) else null
             }
             addView(answerLabel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
@@ -543,8 +519,8 @@ class GeminiOverlay(
         }
         queryInput.apply {
             hint = "Ask Gemini: e.g. \"Play Dark\", \"Squid Game trailer\", \"Inception\"..."
-            setHintTextColor(GeminiColors.HINT)
-            setTextColor(GeminiColors.ON_SURFACE)
+            setHintTextColor(LiquidTheme.TEXT_MUTED)
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
             textSize = LiquidTheme.Type.BODY
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT
@@ -552,9 +528,9 @@ class GeminiOverlay(
             isFocusable = true
             isFocusableInTouchMode = true
             setPadding(LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 16f), LiquidTheme.dp(context, 10f))
-            background = GeminiColors.rounded(context, GeminiColors.SURFACE_HIGH, 24f, GeminiColors.OUTLINE, 1f)
+            background = LiquidTheme.glassDrawable(context, 14f, false)
             setOnFocusChangeListener { v, f ->
-                v.background = GeminiColors.rounded(context, GeminiColors.SURFACE_HIGH, 24f, if (f) GeminiColors.ACCENT else GeminiColors.OUTLINE, if (f) 2f else 1f)
+                v.background = LiquidTheme.glassDrawable(context, 14f, f)
                 LiquidTheme.applyFocusSpring(v, f, 1.03f, 0f, pulse = false)
             }
             setOnClickListener {
@@ -567,19 +543,8 @@ class GeminiOverlay(
             }
         }
         askButton.apply {
-            text = "✦ Ask"
-            textSize = LiquidTheme.Type.LABEL
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            isFocusable = true
-            isClickable = true
-            setPadding(LiquidTheme.dp(context, 18f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 18f), LiquidTheme.dp(context, 10f))
-            background = GeminiColors.gradientPill(context, false)
-            setOnFocusChangeListener { v, f ->
-                v.background = if (f) LiquidTheme.buttonFocusPill(context, 20f) else GeminiColors.gradientPill(context, false)
-                (v as TextView).setTextColor(if (f) LiquidTheme.BUTTON_FOCUS_INK else Color.WHITE)
-                LiquidTheme.applyFocusSpring(v, f, 1.14f, 2f)
-            }
+            text = "Ask"
+            LiquidTheme.stylePill(this)
             setOnClickListener { submitTypedQuery() }
         }
         inputRow.addView(queryInput, LinearLayout.LayoutParams(LiquidTheme.dp(context, 520f), LayoutParams.WRAP_CONTENT).apply {
@@ -599,18 +564,8 @@ class GeminiOverlay(
             visibility = View.GONE
         }
         resultButton.apply {
-            textSize = LiquidTheme.Type.BODY
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            isFocusable = true
-            isClickable = true
-            setPadding(LiquidTheme.dp(context, 20f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 20f), LiquidTheme.dp(context, 10f))
-            background = LiquidTheme.solidPill(context, LiquidTheme.ACCENT_GREEN, 16f, false)
-            setOnFocusChangeListener { v, f ->
-                v.background = if (f) LiquidTheme.buttonFocusPill(context, 16f) else LiquidTheme.solidPill(context, LiquidTheme.ACCENT_GREEN, 16f, false)
-                (v as TextView).setTextColor(if (f) LiquidTheme.BUTTON_FOCUS_INK else Color.WHITE)
-                LiquidTheme.applyFocusSpring(v, f, 1.10f, 2f)
-            }
+            LiquidTheme.stylePill(this)
+            LiquidTheme.lineIcon(this, R.drawable.ic_line_play)
             setOnClickListener {
                 matchedItem?.let {
                     dismiss()
@@ -619,19 +574,9 @@ class GeminiOverlay(
             }
         }
         trailerButton.apply {
-            text = "▶  YouTube Trailer"
-            textSize = LiquidTheme.Type.BODY
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            isFocusable = true
-            isClickable = true
-            setPadding(LiquidTheme.dp(context, 20f), LiquidTheme.dp(context, 10f), LiquidTheme.dp(context, 20f), LiquidTheme.dp(context, 10f))
-            background = LiquidTheme.solidPill(context, 0xFFE11D48.toInt(), 16f, false)
-            setOnFocusChangeListener { v, f ->
-                v.background = if (f) LiquidTheme.buttonFocusPill(context, 16f) else LiquidTheme.solidPill(context, 0xFFE11D48.toInt(), 16f, false)
-                (v as TextView).setTextColor(if (f) LiquidTheme.BUTTON_FOCUS_INK else Color.WHITE)
-                LiquidTheme.applyFocusSpring(v, f, 1.10f, 2f)
-            }
+            text = "Watch trailer"
+            LiquidTheme.stylePill(this)
+            LiquidTheme.lineIcon(this, R.drawable.ic_line_movie)
             setOnClickListener {
                 matchedItem?.let {
                     dismiss()
@@ -665,19 +610,19 @@ class GeminiOverlay(
             clipToPadding = false
         }
         val samples = listOf(
-            "✦ Listen Again" to { listenAgainFromUser() },
-            "🔥 Picks" to { handleCommand("best sci-fi thriller") },
-            "🎙 Voice" to {
+            Triple(R.drawable.ic_line_mic, "Listen again") { listenAgainFromUser() },
+            Triple(R.drawable.ic_line_spark, "Picks") { handleCommand("best sci-fi thriller") },
+            Triple(R.drawable.ic_line_volume, "Voice") {
                 dismiss(stopTts = false)
                 onNavigateAction("VOICE_PICKER")
             },
-            "🔑 Key" to { toggleApiKeyMode() },
-            "🌐 Web" to { openGeminiWeb(lastQueryText) },
-            "Close" to { dismiss() }
+            Triple(R.drawable.ic_line_key, "Key") { toggleApiKeyMode() },
+            Triple(R.drawable.ic_line_globe, "Web") { openGeminiWeb(lastQueryText) },
+            Triple(R.drawable.ic_line_close, "Close") { dismiss() }
         )
-        for ((i, pair) in samples.withIndex()) {
-            val (label, action) = pair
-            val chip = makeMiniChip(label) { action() }
+        for ((i, sample) in samples.withIndex()) {
+            val (icon, label, action) = sample
+            val chip = makeMiniChip(label, icon) { action() }
             if (firstChip == null) firstChip = chip
             // Space between chips only (none after the last), so the row is truly centred.
             chipsRow.addView(chip, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
@@ -692,22 +637,11 @@ class GeminiOverlay(
         visibility = View.GONE
     }
 
-    private fun makeMiniChip(label: String, onClick: () -> Unit): TextView {
-        return TextView(context).apply {
+    private fun makeMiniChip(label: String, icon: Int? = null, onClick: () -> Unit): TextView {
+        return InkTextView(context).apply {
             text = label
-            textSize = LiquidTheme.Type.LABEL
-            setTextColor(GeminiColors.ON_SURFACE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            isFocusable = true
-            isClickable = true
-            setPadding(LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 8f), LiquidTheme.dp(context, 12f), LiquidTheme.dp(context, 8f))
-            background = GeminiColors.rounded(context, GeminiColors.CHIP, 18f, GeminiColors.OUTLINE, 1f)
-            setOnFocusChangeListener { v, f ->
-                v.background = if (f) LiquidTheme.buttonFocusPill(context, 18f)
-                    else GeminiColors.rounded(context, GeminiColors.CHIP, 18f, GeminiColors.OUTLINE, 1f)
-                (v as TextView).setTextColor(if (f) LiquidTheme.BUTTON_FOCUS_INK else GeminiColors.ON_SURFACE)
-                LiquidTheme.applyFocusSpring(v, f, 1.14f, 2f)
-            }
+            LiquidTheme.stylePill(this)
+            if (icon != null) LiquidTheme.lineIcon(this, icon)
             setOnClickListener { onClick() }
         }
     }
@@ -715,17 +649,17 @@ class GeminiOverlay(
     private fun toggleApiKeyMode() {
         apiKeyMode = !apiKeyMode
         if (apiKeyMode) {
-            statusLabel.text = "OPTIONAL GEMINI API KEY SETUP"
+            statusLabel.text = "Gemini API key (optional)"
             val hasKey = prefs.getGeminiApiKey().isNotBlank()
-            transcriptLabel.text = if (hasKey) "API Key saved. Paste a new key or submit 'clear' to remove:" else "Paste your Gemini AI Studio API key and click ✦ Ask (optional):"
+            transcriptLabel.text = if (hasKey) "API Key saved. Paste a new key or submit 'clear' to remove:" else "Paste your Gemini AI Studio API key and press Ask (optional):"
             queryInput.hint = "AIza... or AQ..."
             askButton.text = "Save Key"
             queryInput.setText("")
             queryInput.requestFocus()
         } else {
             queryInput.hint = "Ask Gemini: e.g. \"Play Dark\", \"best hindi thriller\", \"Inception\"..."
-            askButton.text = "✦ Ask"
-            statusLabel.text = "GEMINI READY"
+            askButton.text = "Ask"
+            statusLabel.text = "Ready"
         }
     }
 
@@ -743,14 +677,14 @@ class GeminiOverlay(
         if (apiKeyMode) {
             if (text.equals("clear", ignoreCase = true)) {
                 prefs.setGeminiApiKey("")
-                statusLabel.text = "GEMINI API KEY CLEARED"
+                statusLabel.text = "API key removed"
             } else if (text.length > 12) {
                 prefs.setGeminiApiKey(text)
-                statusLabel.text = "GEMINI AI KEY SAVED — LIVE CONVERSATIONAL MODE ON"
+                statusLabel.text = "API key saved"
             }
             apiKeyMode = false
             queryInput.hint = "Ask Gemini: e.g. \"Play Dark\", \"Sleep 30 min\", \"Midnight Ocean\"..."
-            askButton.text = "✦ Ask"
+            askButton.text = "Ask"
             queryInput.setText("")
             firstChip?.requestFocus()
             return
@@ -777,7 +711,7 @@ class GeminiOverlay(
     fun openAndListen(hasMicPermission: Boolean) {
         apiKeyMode = false
         queryInput.hint = "Ask Gemini: e.g. \"Play Dark\", \"Sleep 30 min\", \"Midnight Ocean\"..."
-        askButton.text = "✦ Ask"
+        askButton.text = "Ask"
         queryInput.setText("")
         visibility = View.VISIBLE
         matchedItem = null
@@ -825,7 +759,7 @@ class GeminiOverlay(
         if (!hasMicPermission) {
             isListeningActive = false
             orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-            statusLabel.text = "MICROPHONE PERMISSION NEEDED"
+            statusLabel.text = "Microphone permission needed"
             transcriptLabel.text = "Grant mic access on TV to speak with Gemini, or choose a quick option below."
             onRequestMicPermission()
             return
@@ -862,7 +796,7 @@ class GeminiOverlay(
                             isListeningActive = true
                             micRetryCount = 0
                             orbView.setOrbState(GeminiSparkleView.State.LISTENING)
-                            statusLabel.text = if (keepAnswerVisible) "🎙 LISTENING FOR FOLLOW-UP..." else "🎙 GEMINI LISTENING VIA REMOTE MIC..."
+                            statusLabel.text = if (keepAnswerVisible) "Listening for your next question…" else "Listening…"
                             if (!keepAnswerVisible) {
                                 transcriptLabel.text = "Speak now — e.g. \"Kya haal chaal hai\", \"Weather\", \"Play Dark\""
                             }
@@ -871,7 +805,7 @@ class GeminiOverlay(
 
                         override fun onBeginningOfSpeech() {
                             isListeningActive = true
-                            statusLabel.text = "HEARING VOICE..."
+                            statusLabel.text = "Hearing you…"
                         }
 
                         override fun onRmsChanged(rmsdB: Float) {
@@ -883,7 +817,7 @@ class GeminiOverlay(
                         override fun onEndOfSpeech() {
                             isListeningActive = false
                             orbView.setOrbState(GeminiSparkleView.State.THINKING)
-                            statusLabel.text = "GEMINI THINKING..."
+                            statusLabel.text = "Thinking…"
                         }
 
                         override fun onError(error: Int) {
@@ -926,9 +860,9 @@ class GeminiOverlay(
                             }
                             orbView.setOrbState(GeminiSparkleView.State.STANDBY)
                             statusLabel.text = if (noSpeech) {
-                                "NO SPEECH DETECTED — TAP '✦ LISTEN AGAIN'"
+                                "Heard nothing. Press Listen again."
                             } else {
-                                "READY (TAP '✦ LISTEN AGAIN' OR PICK BELOW)"
+                                "Ready. Press Listen again, or pick below."
                             }
                         }
 
@@ -949,7 +883,7 @@ class GeminiOverlay(
                                 handleCommand(spoken)
                             } else {
                                 orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-                                statusLabel.text = "DIDN'T CATCH THAT"
+                                statusLabel.text = "Didn't catch that"
                             }
                         }
 
@@ -979,14 +913,14 @@ class GeminiOverlay(
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 6000)
                 }
                 orbView.setOrbState(GeminiSparkleView.State.LISTENING)
-                statusLabel.text = if (keepAnswerVisible) "🎙 STARTING FOLLOW-UP MIC..." else "🎙 ACTIVATING MIC..."
+                statusLabel.text = if (keepAnswerVisible) "Starting the microphone…" else "Starting the microphone…"
                 lastPartialSpeech = ""
                 speechRecognizer?.startListening(intent)
                 srActive = true
             } catch (_: Exception) {
                 isListeningActive = false
                 orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-                statusLabel.text = "MIC INIT FAILED — USE QUICK COMMANDS"
+                statusLabel.text = "The microphone did not start. Use the buttons below."
             }
         }
 
@@ -1130,7 +1064,7 @@ class GeminiOverlay(
         if (aboutAgents != null) {
             playChime(ToneGenerator.TONE_PROP_ACK)
             orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-            statusLabel.text = "✦ JARVIS & FRIDAY"
+            statusLabel.text = "Jarvis & Friday"
             answerLabel.text = aboutAgents
             answerLabel.visibility = View.VISIBLE
             recordConversationTurn(rawText, aboutAgents)
@@ -1186,7 +1120,7 @@ class GeminiOverlay(
             recordConversationTurn(rawText, reply)
             playChime(ToneGenerator.TONE_PROP_ACK)
             orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-            statusLabel.text = "✦ TIME & DATE"
+            statusLabel.text = "Time and date"
             answerLabel.text = reply
             answerLabel.visibility = View.VISIBLE
             speakOut(reply, listenForFollowUp = true)
@@ -1213,7 +1147,7 @@ class GeminiOverlay(
             recordConversationTurn(rawText, statusReply)
             playChime(ToneGenerator.TONE_PROP_ACK)
             orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-            statusLabel.text = "✦ TV SYSTEM STATUS"
+            statusLabel.text = "TV status"
             answerLabel.text = statusReply
             answerLabel.visibility = View.VISIBLE
             speakOut(statusReply, listenForFollowUp = true)
@@ -1225,7 +1159,7 @@ class GeminiOverlay(
             recordConversationTurn(rawText, subReply)
             playChime(ToneGenerator.TONE_PROP_ACK)
             orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-            statusLabel.text = "🎟 TV SUBSCRIPTION TRACKER"
+            statusLabel.text = "Subscriptions"
             answerLabel.text = subReply
             answerLabel.visibility = View.VISIBLE
             onNavigateAction("SUBSCRIPTIONS_REFRESH")
@@ -1246,7 +1180,7 @@ class GeminiOverlay(
         // 4. Live Weather query ("aaj mausam kaisa hai", "weather in Delhi", "weather kya hai", etc.)
         if (q.contains("mausam") || q.contains("mosam") || q.contains("weather") || q.contains("temperature") ||
             q.contains("barish") || q.contains("forecast") || q.contains("thandi") || q.contains("garmi") || q.contains("sardi")) {
-            statusLabel.text = "CHECKING LIVE WEATHER..."
+            statusLabel.text = "Checking the weather…"
             activeJob = scope.launch {
                 // Same cleaning as the weather lookup: "mausam kaisa rahega" or "what's the weather"
                 // name no place, so they get the TV's own location.
@@ -1265,7 +1199,7 @@ class GeminiOverlay(
                 recordConversationTurn(rawText, weatherReply)
                 playChime(ToneGenerator.TONE_PROP_ACK)
                 orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-                statusLabel.text = "☀ LIVE WEATHER"
+                statusLabel.text = "Weather"
                 answerLabel.text = weatherReply
                 answerLabel.visibility = View.VISIBLE
                 speakOut(weatherReply, listenForFollowUp = true)
@@ -1278,7 +1212,7 @@ class GeminiOverlay(
             val report = com.liquidtv.launcher.data.DailyReport.current(context, prefs)
             playChime(ToneGenerator.TONE_PROP_ACK)
             orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-            statusLabel.text = "✦ JARVIS & FRIDAY"
+            statusLabel.text = "Jarvis & Friday"
             answerLabel.text = report
             answerLabel.visibility = View.VISIBLE
             recordConversationTurn(rawText, report)
@@ -1302,7 +1236,7 @@ class GeminiOverlay(
             !q.contains("note") && !q.contains("diary") && !Regex("""\blogs?\b""").containsMatchIn(q) && !q.contains("नोट")) {
             val runner = onRunTvAgent
             if (runner != null) {
-                statusLabel.text = "✦ JARVIS & FRIDAY COLLABORATING..."
+                statusLabel.text = "Jarvis & Friday are working…"
                 activeJob = scope.launch {
                     val report = runner.invoke()
                     // Cancelled by a newer question: the agent swallowed the cancellation and returned
@@ -1310,7 +1244,7 @@ class GeminiOverlay(
                     if (!isActive || visibility != View.VISIBLE) return@launch
                     playChime(ToneGenerator.TONE_PROP_ACK)
                     orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-                    statusLabel.text = "✦ JARVIS & FRIDAY COMPLETE"
+                    statusLabel.text = "Jarvis & Friday are done"
                     answerLabel.text = report
                     answerLabel.visibility = View.VISIBLE
                     speakOut(report, listenForFollowUp = true)
@@ -1633,7 +1567,7 @@ class GeminiOverlay(
             com.liquidtv.launcher.data.LiveTvRepository.findInCommand(rawText)?.let { ch ->
                 playChime(ToneGenerator.TONE_PROP_ACK)
                 orbView.setOrbState(GeminiSparkleView.State.LAUNCHING)
-                statusLabel.text = "PLAYING ${ch.name.uppercase()}..."
+                statusLabel.text = "Playing ${ch.name}…"
                 speakOut("Playing ${ch.name}")
                 postDelayed({
                     if (visibility == View.VISIBLE) {
@@ -1656,7 +1590,7 @@ class GeminiOverlay(
             matchAppLaunch(q, installedApps)?.let { app ->
                 playChime(ToneGenerator.TONE_PROP_ACK)
                 orbView.setOrbState(GeminiSparkleView.State.LAUNCHING)
-                statusLabel.text = "OPENING ${app.label.uppercase()}..."
+                statusLabel.text = "Opening ${app.label}…"
                 speakOut("Opening ${app.label}")
                 postDelayed({
                     if (visibility == View.VISIBLE) {
@@ -1668,7 +1602,7 @@ class GeminiOverlay(
             }
         }
 
-        statusLabel.text = "GEMINI THINKING..."
+        statusLabel.text = "Thinking…"
         setLongAnswerMode(false)
         answerLabel.gravity = Gravity.CENTER
         prefs.addRecentGeminiQuery(rawText)
@@ -1704,7 +1638,7 @@ class GeminiOverlay(
                     val targetName = installedApps.firstOrNull { it.packageName == targetPkg }?.label ?: "YouTube"
                     playChime(ToneGenerator.TONE_PROP_ACK)
                     orbView.setOrbState(GeminiSparkleView.State.LAUNCHING)
-                    statusLabel.text = "PLAYING \"$ytQuery\" ON ${targetName.uppercase()}"
+                    statusLabel.text = "Playing \"$ytQuery\" on $targetName"
                     speakOut("Playing $ytQuery on $targetName")
                     val launched = catalog.playDirectlyOnYouTube(context, ytQuery, targetPkg)
                     if (visibility == View.VISIBLE) {
@@ -1712,7 +1646,7 @@ class GeminiOverlay(
                             dismiss(stopTts = false)
                         } else {
                             orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-                            statusLabel.text = "COULD NOT LAUNCH ${targetName.uppercase()}"
+                            statusLabel.text = "Could not open $targetName"
                         }
                     }
                     return@launch
@@ -1750,13 +1684,13 @@ class GeminiOverlay(
                     orbView.setOrbState(GeminiSparkleView.State.STANDBY)
                     val searchNote = catalog.lastSearchStatus.let {
                         when {
-                            it == "SEARCHED" -> " • 🌐 LIVE GOOGLE SEARCH"
-                            it == "LIVE_WEB" -> " • 🌐 LIVE GOOGLE & WEB"
-                            it.startsWith("ERR") -> " • SEARCH FAILED ($it)"
+                            it == "SEARCHED" -> " • Google Search"
+                            it == "LIVE_WEB" -> " • Google and the web"
+                            it.startsWith("ERR") -> " • search failed ($it)"
                             else -> ""
                         }
                     }
-                    statusLabel.text = if (actionTag != null) "✦ GEMINI TV CONTROL" else "✦ GEMINI AI$searchNote"
+                    statusLabel.text = if (actionTag != null) "TV control" else "Answer$searchNote"
                     showAnswerText(replyText)
                     if (actionTag != null) {
                         speakOut(replyText, listenForFollowUp = false)
@@ -1771,9 +1705,7 @@ class GeminiOverlay(
                     }
                     if (top != null && actionTag == null) {
                         matchedItem = top
-                        resultButton.text = "▶  Play ${top.title}"
-                        resultButton.background = LiquidTheme.solidPill(context, if (resultButton.hasFocus()) 0xFF047857.toInt() else LiquidTheme.ACCENT_GREEN, 16f, focused = resultButton.hasFocus())
-                        trailerButton.background = LiquidTheme.solidPill(context, if (trailerButton.hasFocus()) 0xFFBE123C.toInt() else 0xFFE11D48.toInt(), 16f, focused = trailerButton.hasFocus())
+                        resultButton.text = "Play ${top.title}"
                         actionsRow.visibility = View.VISIBLE
                         showAlternatePicks(picks)
                     }
@@ -1788,7 +1720,7 @@ class GeminiOverlay(
                     recordConversationTurn(rawText, fact)
                     playChime(ToneGenerator.TONE_PROP_ACK)
                     orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-                    statusLabel.text = "✦ GEMINI ANSWER"
+                    statusLabel.text = "Answer"
                     answerLabel.text = fact
                     answerLabel.visibility = View.VISIBLE
                     speakOut(fact, listenForFollowUp = true)
@@ -1805,15 +1737,13 @@ class GeminiOverlay(
                     playChime(ToneGenerator.TONE_PROP_ACK)
                     orbView.setOrbState(GeminiSparkleView.State.STANDBY)
                     val pct = catalog.computeMatchPercent(top)
-                    statusLabel.text = "GEMINI TOP PICKS FOR YOU"
+                    statusLabel.text = "Top picks for you"
                     answerLabel.text = "Top Pick: ${top.title} (${top.year}) • ★ ${top.rating} • $pct% Match on ${top.platform.displayName}\n${top.synopsis}"
                     answerLabel.visibility = View.VISIBLE
                     val spokenRec = "Top pick is ${top.title} on ${top.platform.displayName}, rated ${top.rating}."
                     recordConversationTurn(rawText, spokenRec)
                     speakOut(spokenRec, listenForFollowUp = true)
-                    resultButton.text = "▶  Play on ${top.platform.displayName}"
-                    resultButton.background = LiquidTheme.solidPill(context, if (resultButton.hasFocus()) 0xFF047857.toInt() else LiquidTheme.ACCENT_GREEN, 16f, focused = resultButton.hasFocus())
-                    trailerButton.background = LiquidTheme.solidPill(context, if (trailerButton.hasFocus()) 0xFFBE123C.toInt() else 0xFFE11D48.toInt(), 16f, focused = trailerButton.hasFocus())
+                    resultButton.text = "Play on ${top.platform.displayName}"
                     actionsRow.visibility = View.VISIBLE
                     showAlternatePicks(picks)
                     resultButton.requestFocus()
@@ -1833,14 +1763,12 @@ class GeminiOverlay(
                 answerLabel.text = "${match.title} (${match.year}) • ★ ${match.rating} • ${match.runtimeOrSeasons} • $pct% Match\n${match.synopsis}"
                 answerLabel.visibility = View.VISIBLE
 
-                resultButton.text = "▶  Play on ${match.platform.displayName}"
-                resultButton.background = LiquidTheme.solidPill(context, if (resultButton.hasFocus()) 0xFF047857.toInt() else LiquidTheme.ACCENT_GREEN, 16f, focused = resultButton.hasFocus())
-                trailerButton.background = LiquidTheme.solidPill(context, if (trailerButton.hasFocus()) 0xFFBE123C.toInt() else 0xFFE11D48.toInt(), 16f, focused = trailerButton.hasFocus())
+                resultButton.text = "Play on ${match.platform.displayName}"
                 actionsRow.visibility = View.VISIBLE
                 resultButton.requestFocus()
 
                 if (wantsTrailer) {
-                    statusLabel.text = "OPENING ${match.title.uppercase()} TRAILER ON YOUTUBE"
+                    statusLabel.text = "Opening the ${match.title} trailer on YouTube"
                     speakOut("Opening ${match.title} trailer on YouTube")
                     postDelayed({
                         if (visibility == View.VISIBLE) {
@@ -1849,7 +1777,7 @@ class GeminiOverlay(
                         }
                     }, 650L)
                 } else {
-                    statusLabel.text = "GEMINI ANSWER • ${match.platform.displayName.uppercase()}"
+                    statusLabel.text = "Answer • ${match.platform.displayName}"
                     if (autoLaunch) {
                         speakOut("Playing ${match.title} on ${match.platform.displayName}")
                         postDelayed({
@@ -1873,7 +1801,7 @@ class GeminiOverlay(
                 recordConversationTurn(rawText, generalFallback)
                 playChime(ToneGenerator.TONE_PROP_ACK)
                 orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-                statusLabel.text = "✦ GEMINI ANSWER"
+                statusLabel.text = "Answer"
                 answerLabel.text = generalFallback
                 answerLabel.visibility = View.VISIBLE
                 speakOut(generalFallback, listenForFollowUp = true)
@@ -1902,19 +1830,19 @@ class GeminiOverlay(
                     customPlaybackPkg.isNotBlank()
                 if (useCustomPlayback) {
                     val label = installedApps.firstOrNull { it.packageName == customPlaybackPkg }?.label ?: "Default Player"
-                    statusLabel.text = "PLAYING \"$cleanQuery\" ON ${label.uppercase()}"
+                    statusLabel.text = "Playing \"$cleanQuery\" on $label"
                     speakOut("Playing $cleanQuery on $label")
                     catalog.playDirectlyOnYouTube(context, cleanQuery, customPlaybackPkg)
                     if (visibility == View.VISIBLE) dismiss(stopTts = false)
                 } else if (targetPlatform == Platform.YOUTUBE) {
                     val ytDefaultPkg = prefs.getDefaultAppPackage(DefaultAppRole.TRAILER).ifBlank { Platform.YOUTUBE.packageName }
                     val label = installedApps.firstOrNull { it.packageName == ytDefaultPkg }?.label ?: "YouTube"
-                    statusLabel.text = "PLAYING \"$cleanQuery\" ON ${label.uppercase()}"
+                    statusLabel.text = "Playing \"$cleanQuery\" on $label"
                     speakOut("Playing $cleanQuery on $label")
                     catalog.playDirectlyOnYouTube(context, cleanQuery, ytDefaultPkg)
                     if (visibility == View.VISIBLE) dismiss(stopTts = false)
                 } else {
-                    statusLabel.text = "OPENING ${targetPlatform.displayName.uppercase()} FOR \"$cleanQuery\""
+                    statusLabel.text = "Opening ${targetPlatform.displayName} for \"$cleanQuery\""
                     speakOut("Searching $cleanQuery on ${targetPlatform.displayName}")
                     postDelayed({
                         if (visibility == View.VISIBLE) {
@@ -1925,17 +1853,17 @@ class GeminiOverlay(
                 }
             } else {
                 // Gemini couldn't answer (API limit or network): show live web results instead of "no match".
-                statusLabel.text = "SEARCHING THE WEB..."
+                statusLabel.text = "Searching the web…"
                 val web = if (isChatQuestion || isHowTo || looksGeneralQuestion) catalog.webResultsAnswer(rawText) else null
                 if (visibility != View.VISIBLE) return@launch
                 orbView.setOrbState(GeminiSparkleView.State.STANDBY)
                 if (web != null) {
                     recordConversationTurn(rawText, web)
-                    statusLabel.text = "🌐 WEB RESULTS"
+                    statusLabel.text = "Web results"
                     showAnswerText(web)
                     speakOut("Gemini अभी जवाब नहीं दे पाया, इसलिए web पर मिले नतीजे स्क्रीन पर दिखा रही हूँ।", listenForFollowUp = true)
                 } else {
-                    statusLabel.text = "GEMINI READY — PICK AN ACTION BELOW"
+                    statusLabel.text = "Ready. Pick an action below."
                     val fallbackMsg = "I didn't find a direct match for $rawText. Try asking for weather, an app, a setting, or open Gemini Web."
                     showAnswerText(fallbackMsg)
                     speakOut("Sorry, I could not match $rawText. Try asking something else.", listenForFollowUp = true)
@@ -1981,7 +1909,7 @@ class GeminiOverlay(
             val msg = "All Gemini default apps have been reset to standard TV defaults."
             playChime(ToneGenerator.TONE_PROP_ACK)
             orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-            statusLabel.text = "✦ DEFAULT APPS RESET"
+            statusLabel.text = "Default apps reset"
             answerLabel.text = msg
             answerLabel.visibility = View.VISIBLE
             speakOut("All default apps reset")
@@ -2038,7 +1966,7 @@ class GeminiOverlay(
         val confirm = "Saved ${matchedApp.label} as your ${targetRole.displayLabel}."
         playChime(ToneGenerator.TONE_PROP_ACK)
         orbView.setOrbState(GeminiSparkleView.State.STANDBY)
-        statusLabel.text = "✓  ${targetRole.displayLabel.uppercase()} SAVED"
+        statusLabel.text = "${targetRole.displayLabel} saved"
         answerLabel.text = "$confirm\nRaw command: \"$rawText\""
         answerLabel.visibility = View.VISIBLE
         speakOut("Saved ${matchedApp.label} as your ${targetRole.displayLabel}")
@@ -2162,7 +2090,7 @@ class GeminiOverlay(
             "PLAY" -> {
                 val item = catalog.getItemsByIds(listOf(arg)).firstOrNull() ?: catalog.findBestMatchForVoice(arg) ?: return false
                 TasteProfile.record(item, TasteProfile.Signal.GEMINI_PLAY)
-                showAndSpeak("✦ PLAYING ${item.title.uppercase()}")
+                showAndSpeak("Playing ${item.title}")
                 postDelayed({
                     if (visibility == View.VISIBLE) {
                         dismiss(stopTts = false)
@@ -2173,13 +2101,13 @@ class GeminiOverlay(
             }
             "WATCHLIST_ADD" -> {
                 val item = catalog.getItemsByIds(listOf(arg)).firstOrNull() ?: catalog.findBestMatchForVoice(arg) ?: return false
-                showAndSpeak("✦ SAVED TO WATCHLIST", followUp = true)
+                showAndSpeak("Saved to Watchlist", followUp = true)
                 onNavigateAction("WATCHLIST_ADD:${item.id}")
                 return true
             }
             "OPEN_APP" -> {
                 val app = matchAppFromQuery(arg.lowercase(), installedApps, stripPinWords = false) ?: return false
-                showAndSpeak("✦ OPENING ${app.label.uppercase()}")
+                showAndSpeak("Opening ${app.label}")
                 postDelayed({
                     if (visibility == View.VISIBLE) {
                         dismiss(stopTts = false)
@@ -2195,7 +2123,7 @@ class GeminiOverlay(
                 val platform = Platform.values().firstOrNull {
                     it.displayName.equals(platName, true) || platName.contains(it.displayName, true) || it.displayName.contains(platName, true)
                 } ?: Platform.YOUTUBE
-                showAndSpeak("✦ SEARCHING ${platform.displayName.uppercase()}")
+                showAndSpeak("Searching ${platform.displayName}")
                 postDelayed({
                     if (visibility == View.VISIBLE) {
                         dismiss(stopTts = false)
@@ -2316,9 +2244,9 @@ class GeminiOverlay(
             val chip = makeMiniChip("${item.title} (${item.platform.displayName})") {
                 matchedItem = item
                 val pct = catalog.computeMatchPercent(item)
-                statusLabel.text = "GEMINI PICK • ${item.platform.displayName.uppercase()}"
+                statusLabel.text = "Pick • ${item.platform.displayName}"
                 answerLabel.text = "${item.title} (${item.year}) • ★ ${item.rating} • ${item.runtimeOrSeasons} • $pct% Match\n${item.synopsis}"
-                resultButton.text = "▶  Play on ${item.platform.displayName}"
+                resultButton.text = "Play on ${item.platform.displayName}"
                 resultButton.requestFocus()
             }
             picksRow.addView(chip, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
@@ -2515,7 +2443,7 @@ class GeminiOverlay(
         var enM = 0
         for (v in enInVoices) {
             val male = isMaleIndianToken(v.name)
-            val title = if (male) "🎙  Indian English Male ${++enM}" else "🎙  Indian English Female ${++enF}"
+            val title = if (male) "Indian English Male ${++enM}" else "Indian English Female ${++enF}"
             options.add(
                 GeminiVoiceOption(
                     id = "voice:${v.name}",
@@ -2528,8 +2456,8 @@ class GeminiOverlay(
         }
         if (enInVoices.isEmpty()) {
             listOf(
-                "en-in-x-ena-local" to "🎙  Indian English Female 1",
-                "en-in-x-end-local" to "🎙  Indian English Male 1"
+                "en-in-x-ena-local" to "Indian English Female 1",
+                "en-in-x-end-local" to "Indian English Male 1"
             ).forEach { (voiceName, title) ->
                 options.add(
                     GeminiVoiceOption(

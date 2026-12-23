@@ -39,22 +39,18 @@ class NoticePopup(private val context: Context) {
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(14))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(0xFF0F172A.toInt())
-                setStroke(dp(1), 0x5538BDF8)
-            }
+            background = LiquidTheme.tintedGlass(context, 18f)
         }
         panel.addView(TextView(context).apply {
             this.text = "Jarvis & Friday"
             textSize = LiquidTheme.Type.CAPTION
-            setTextColor(0xFF94A3B8.toInt())
+            setTextColor(LiquidTheme.TEXT_SECONDARY)
             typeface = LiquidTheme.fontRegular(context)
         })
         panel.addView(TextView(context).apply {
             this.text = text
             textSize = LiquidTheme.Type.BODY_LARGE
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
             typeface = LiquidTheme.fontSemibold(context)
             maxWidth = dp(360)
             maxLines = 4
@@ -135,9 +131,10 @@ class NoticePopup(private val context: Context) {
         val on = i == focus
         chip.background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
-            setColor(if (on) LiquidTheme.BUTTON_FOCUS_FILL else 0x18FFFFFF)
+            setColor(if (on) LiquidTheme.BUTTON_FOCUS_FILL else 0)
+            if (!on) setStroke(dp(1), 0x73FFFFFF)
         }
-        chip.setTextColor(if (on) LiquidTheme.BUTTON_FOCUS_INK else 0xFFCBD5E1.toInt())
+        chip.setTextColor(if (on) LiquidTheme.BUTTON_FOCUS_INK else LiquidTheme.TEXT_PRIMARY)
     }
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()

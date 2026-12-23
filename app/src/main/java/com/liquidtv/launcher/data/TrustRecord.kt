@@ -87,7 +87,27 @@ object TrustRecord {
         if (known && (what == null || count <= 0)) return
         val o = root.optJSONObject(today.toString()) ?: JSONObject().also { root.put(today.toString(), it) }
         if (what != null) o.put(what.key, o.optInt(what.key) + count)
-        root.keys().asSequence().toList().filter { (it.toLongOrNull() ?: 0L) < today - KEEP_DAYS }.forEach { root.remove(it) }
+        root.keys().asSequence().toList().filter { k -> k.toLongOrNull()?.let { it < today - KEEP_DAYS } == true }.forEach { root.remove(it) }
+        AgentStore.save(context.filesDir, FILE_NAME, root)
+    }
+
+    private val NOT_A_REPAIR = Regex("""Wi-Fi auto-reconnect & always-on active|Cleaned \d+ old cache files \(0MB\)""")
+
+    /** Per day, how many "repairs" in the finished [notes] (when, text) had changed nothing. */
+    fun overcounted(notes: List<Pair<Long, String>>): Map<Long, Int> = notes
+        .filter { it.first > 0L && "optimized tv" in it.second.lowercase() }
+        .groupBy({ today(it.first) }, { NOT_A_REPAIR.findAll(it.second).count() })
+        .mapValues { it.value.sum() }.filterValues { it > 0 }
+
+    /** Once, after the update that stopped counting them: takes those back out of the record. */
+    fun recountOnce(context: Context) = synchronized(lock) {
+        val root = AgentStore.load(context.filesDir, FILE_NAME)
+        if (root.has("recounted")) return
+        val notes = AgentNotebook.readSnapshot(context).doneItems.map { AgentNotebook.writtenAt(it) to it.text }
+        for ((day, n) in overcounted(notes)) root.optJSONObject(day.toString())?.let { o ->
+            o.put(What.FIXED.key, (o.optInt(What.FIXED.key) - n).coerceAtLeast(0))
+        }
+        root.put("recounted", true)
         AgentStore.save(context.filesDir, FILE_NAME, root)
     }
 

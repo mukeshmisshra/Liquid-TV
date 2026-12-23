@@ -43,6 +43,8 @@ class PictureModePopup(private val context: Context) {
     private var title: TextView? = null
     private val rows = mutableListOf<TextView>()
     private var focusIdx = 0
+    /** Where BACK goes (the Status sheet it was opened from); null when it was opened over an app. */
+    private var onBack: (() -> Unit)? = null
     // Live preview: moving onto a mode shows it on screen at once; OK keeps it, Back / timeout
     // goes back to the mode that was on when the popup opened.
     private var openedMode = -1
@@ -73,7 +75,8 @@ class PictureModePopup(private val context: Context) {
         previewed = false
     }
 
-    fun show() {
+    fun show(onBack: (() -> Unit)? = null) {
+        this.onBack = onBack
         if (root != null) {
             bumpTimer()
             return
@@ -82,17 +85,15 @@ class PictureModePopup(private val context: Context) {
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(10), dp(14), dp(12))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(0xFF0F172A.toInt())
-                setStroke(dp(1), 0x5538BDF8)
-            }
+            // See-through, so the film behind it shows what each mode does.
+            background = LiquidTheme.tintedGlass(context, 18f)
             // The panel itself is the only focusable view; the highlighted row is tracked in
             // focusIdx, so Android's automatic "focus the first row" can't move the highlight.
         }
         title = TextView(context).apply {
             textSize = LiquidTheme.Type.LABEL
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(LiquidTheme.TEXT_PRIMARY)
+            LiquidTheme.legible(this)
             typeface = com.liquidtv.launcher.ui.LiquidTheme.fontSemibold(context)
             letterSpacing = 0.02f
             setPadding(dp(4), 0, 0, dp(8))
@@ -105,7 +106,7 @@ class PictureModePopup(private val context: Context) {
         for (i in 0 until count) {
             val row = TextView(context).apply {
                 textSize = LiquidTheme.Type.BODY
-                setTextColor(0xFFE2E8F0.toInt())
+                setTextColor(LiquidTheme.TEXT_PRIMARY)
                 typeface = com.liquidtv.launcher.ui.LiquidTheme.fontRegular(context)
                 gravity = Gravity.CENTER
                 minWidth = dp(84)
@@ -170,6 +171,7 @@ class PictureModePopup(private val context: Context) {
         }
         root = null
         title = null
+        onBack = null
         rows.clear()
         AutoPictureMode.popupOpen = false
     }
@@ -183,7 +185,11 @@ class PictureModePopup(private val context: Context) {
             KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN -> if (down) moveFocus(+1)
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
                 if (!down && event.repeatCount == 0) activate(focusIdx)
-            KeyEvent.KEYCODE_BACK -> if (!down) hide()
+            KeyEvent.KEYCODE_BACK -> if (!down) {
+                val back = onBack
+                hide()
+                back?.invoke()
+            }
             else -> return false
         }
         if (down) bumpTimer()
@@ -289,7 +295,7 @@ class PictureModePopup(private val context: Context) {
             row.background = pill(i == focusIdx, selected, i >= modes.size)
             row.typeface = if (i == focusIdx || selected) com.liquidtv.launcher.ui.LiquidTheme.fontSemibold(context)
             else com.liquidtv.launcher.ui.LiquidTheme.fontRegular(context)
-            row.setTextColor(if (i == focusIdx) LiquidTheme.BUTTON_FOCUS_INK else 0xFFCBD5E1.toInt())
+            row.setTextColor(if (i == focusIdx) LiquidTheme.BUTTON_FOCUS_INK else LiquidTheme.TEXT_PRIMARY)
         }
     }
 
@@ -304,11 +310,11 @@ class PictureModePopup(private val context: Context) {
             when {
                 focused -> LiquidTheme.BUTTON_FOCUS_FILL // white, as on every other button
                 selected -> 0x553B82F6
-                isToggle -> 0x1838BDF8
-                else -> 0x18FFFFFF
+                else -> 0
             }
         )
         if (selected && !focused) setStroke(dp(2), 0xFF60A5FA.toInt())
+        else if (!focused) setStroke(dp(1), if (isToggle) 0x9938BDF8.toInt() else 0x73FFFFFF)
     }
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()

@@ -2063,6 +2063,12 @@ class CatalogRepository {
         .replace(Regex("(?<![\\w*])\\*(?=\\S)([^*\\n]+?)(?<=\\S)\\*(?![\\w*])"), "$1")
         .trim()
 
+    /**
+     * In the order they are asked. The agents used to start with gemini-3.5-flash, which timed out or
+     * was busy on every one of their calls (22-23 Dec): 20 s lost before flash-lite answered in 2.
+     */
+    private val GEMINI_MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest")
+
     private fun postGeminiPrompt(
         apiKey: String,
         systemText: String,
@@ -2074,12 +2080,7 @@ class CatalogRepository {
         useSearch: Boolean = false,
         reportStatus: Boolean = true
     ): String? {
-        val modelList = if (useThinking) {
-            listOf("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest")
-        } else {
-            listOf("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest")
-        }
-        for (modelId in modelList) {
+        for (modelId in GEMINI_MODELS) {
             val genConfig = JSONObject().apply {
                 put("temperature", temperature)
                 put("maxOutputTokens", maxOutputTokens)
