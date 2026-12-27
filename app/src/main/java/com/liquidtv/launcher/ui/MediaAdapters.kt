@@ -20,7 +20,6 @@ import com.liquidtv.launcher.data.ArtworkLoader
 import com.liquidtv.launcher.data.CatalogRepository
 import com.liquidtv.launcher.data.MediaItem
 import com.liquidtv.launcher.data.PlatformAccess
-import com.liquidtv.launcher.data.DailyPicks
 import com.liquidtv.launcher.data.PrefsManager
 import com.liquidtv.launcher.data.SubscriptionTracker
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +32,16 @@ internal fun distinctTitles(list: List<MediaItem>): List<MediaItem> = list.disti
 /** New cards put in front of the old ones stayed hidden to the left; a list in use (focus in it) is left alone. */
 internal fun RecyclerView.showFromStart() {
     if (!hasFocus()) scrollToPosition(0)
+}
+
+/** Sends the cards kept ready beside the screen back to the pool, where they let go of their pictures. */
+internal fun RecyclerView.dropSpareCards(keep: Int) {
+    setItemViewCacheSize(0)
+    setItemViewCacheSize(keep)
+}
+
+internal inline fun <reified H : RecyclerView.ViewHolder> RecyclerView.forEachCard(run: (H) -> Unit) {
+    for (i in 0 until childCount) (getChildViewHolder(getChildAt(i)) as? H)?.let(run)
 }
 
 /**
@@ -59,15 +68,17 @@ private const val POSTER_TOP_BIAS = 0.2f
 /** Cards show their match % only at or above this; the hero always shows it. */
 private const val TOP_MATCH_PERCENT = 90
 
+/** Titles already on the owner's list ([saved], lower case) go last: they have a row of their own just below. */
+internal fun savedLast(items: List<MediaItem>, saved: Set<String>): List<MediaItem> =
+    if (saved.isEmpty()) items else items.sortedBy { it.title.trim().lowercase() in saved }
+
 class MediaCardAdapter(
     private val scope: CoroutineScope,
     private val catalog: CatalogRepository,
     private val artworkLoader: ArtworkLoader,
     private val onFocusItem: (MediaItem) -> Unit,
     private val onClickItem: (MediaItem, View) -> Unit,
-    private val onLongClickItem: ((MediaItem) -> Unit)? = null,
-    /** The "90% MATCH" badge: advice on what to watch, so not for titles that were already played. */
-    private val showMatch: Boolean = true
+    private val onLongClickItem: ((MediaItem) -> Unit)? = null
 ) : ListAdapter<MediaItem, MediaCardAdapter.Holder>(MEDIA_DIFF) {
 
     /**
@@ -195,6 +206,58 @@ class MediaCardAdapter(
         return Holder(container, image, scrim, bottomCol, sheen, platformPill, matchText, title, sub, borderOverlay)
     }
 
+    override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_ART }) loadArt(holder, getItem(position))
+        else onBindViewHolder(holder, position)
+    }
+
+    /** True while the row is out of sight: its cards show their colours and fetch nothing. */
+    private var asleep = false
+
+    /** The page is out of sight: its posters go, the cards and the remote's place stay. */
+    fun releaseArt() {
+        asleep = true
+        val row = attachedRow ?: return
+        row.dropSpareCards(SPARE_CARDS)
+        row.forEachCard<Holder> { h ->
+            h.artJob?.cancel()
+            if (h.hasArt) {
+                h.hasArt = false
+                currentList.getOrNull(h.bindingAdapterPosition)?.let { h.image.setImageDrawable(colours(it)) }
+            }
+        }
+    }
+
+    fun restoreArt() {
+        if (!asleep) return
+        asleep = false
+        if (itemCount > 0) notifyItemRangeChanged(0, itemCount, PAYLOAD_ART)
+    }
+
+    /** Stands in for a poster. */
+    private fun colours(item: MediaItem) = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(item.accentColor, item.secondaryColor))
+
+    private fun loadArt(holder: Holder, item: MediaItem) {
+        val ctx = holder.container.context
+        holder.artJob?.cancel()
+        if (asleep) return
+        holder.artJob = scope.launch {
+            val show = { bmp: android.graphics.Bitmap? ->
+                if (bmp != null && holder.boundId == item.id) {
+                    showCardArt(holder.image, bmp, LiquidTheme.dp(ctx, CARD_W_DP), LiquidTheme.dp(ctx, CARD_H_DP))
+                    holder.hasArt = true
+                    holder.showText(holder.container.hasFocus())
+                }
+            }
+            // The wide picture without a title; the poster stands in until (or unless) there is one.
+            val wide = artworkLoader.loadBackdrop(item, 320, 200, savedOnly = true)
+            if (wide != null) return@launch show(wide)
+            val poster = artworkLoader.loadArtwork(item, 320, 200)
+            show(poster)
+            show(artworkLoader.loadCardBackdrop(item, 320, 200))
+        }
+    }
+
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val item = getItem(position)
         val ctx = holder.container.context
@@ -205,20 +268,15 @@ class MediaCardAdapter(
         // Match % only on strong matches; a number on every card stops meaning anything.
         val match = catalog.computeMatchPercent(item)
         holder.matchText.text = "$match% MATCH"
-        holder.matchText.visibility = if (!showMatch || expired || match < TOP_MATCH_PERCENT) View.GONE else View.VISIBLE
+        holder.matchText.visibility = if (expired || match < TOP_MATCH_PERCENT) View.GONE else View.VISIBLE
         holder.container.alpha = if (expired) 0.72f else 1f
         holder.title.text = item.title
         // The poster is the whole card for TalkBack: read its title (the title text only shows on focus).
         holder.itemView.contentDescription = item.title
         val normalSub = "${item.year} • ★ ${item.rating} • ${item.tags.firstOrNull() ?: ""}"
-        val reason = DailyPicks.reasonFor(item.id)
         holder.sub.text = normalSub
 
-        val fallback = GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(item.accentColor, item.secondaryColor)
-        )
-        holder.image.setImageDrawable(fallback)
+        holder.image.setImageDrawable(colours(item))
         holder.hasArt = false
 
         // The title is always written on the card: many posters carry no readable name from the
@@ -236,23 +294,8 @@ class MediaCardAdapter(
             holder.scrim.pivotY = LiquidTheme.dpF(ctx, SCRIM_DP)
             holder.scrim.scaleY = if (full) SCRIM_FULL_DP / SCRIM_DP else 1f
         }
-
-        holder.artJob?.cancel()
-        holder.artJob = scope.launch {
-            val show = { bmp: android.graphics.Bitmap? ->
-                if (bmp != null && holder.boundId == item.id) {
-                    showCardArt(holder.image, bmp, LiquidTheme.dp(ctx, CARD_W_DP), LiquidTheme.dp(ctx, CARD_H_DP))
-                    holder.hasArt = true
-                    showText(holder.container.hasFocus())
-                }
-            }
-            // Wide art fits the card whole; a tall poster stands in until (or unless) there is some.
-            val wide = artworkLoader.loadBackdrop(item, 320, 200, savedOnly = true)
-            if (wide != null) return@launch show(wide)
-            val poster = artworkLoader.loadArtwork(item, 320, 200)
-            show(poster)
-            if (poster == null || poster.height > poster.width) show(artworkLoader.loadCardBackdrop(item, 320, 200))
-        }
+        holder.showText = showText
+        loadArt(holder, item)
 
         val normalStroke = if (LiquidTheme.isJetBlack) 0x36FFFFFF else 0x3894A3B8
         val activeAccent = if (LiquidTheme.preset == ThemePreset.JET_BLACK) item.accentColor else LiquidTheme.FOCUS_PRIMARY
@@ -270,8 +313,6 @@ class MediaCardAdapter(
             LiquidTheme.restAsPicture(holder.container, active = focused)
             LiquidTheme.applyFocusSpring(holder.container, focused, 1.13f, 6f)
             if (focused) holder.sheen.triggerSweep() else holder.sheen.clearSweep()
-            // Gemini's reason replaces the meta line while the card is focused.
-            holder.sub.text = if (focused && !reason.isNullOrBlank()) "✦ $reason" else normalSub
             showText(focused)
         }
         updateFocus(holder.container.hasFocus())
@@ -312,6 +353,7 @@ class MediaCardAdapter(
         var boundId: String = ""
         var artJob: Job? = null
         var hasArt = false
+        var showText: (Boolean) -> Unit = {}
     }
 
     companion object {
@@ -319,6 +361,10 @@ class MediaCardAdapter(
         const val VIEW_TYPE_POSTER = 0
         private const val CARD_W_DP = 204f
         private const val CARD_H_DP = 128f
+
+        private const val PAYLOAD_ART = "art"
+        /** Cards each row keeps ready beside the ones on screen. */
+        const val SPARE_CARDS = 3
 
         /** Dark band behind the card's text: title only, and title plus the focused second line. */
         private const val SCRIM_DP = 76f
@@ -385,8 +431,8 @@ class AppTileAdapter(
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val ctx = parent.context
-        val w = LiquidTheme.dp(ctx, if (compactDock) 144f else 166f)
-        val h = LiquidTheme.dp(ctx, if (compactDock) 81f else 94f)
+        val w = LiquidTheme.dp(ctx, if (compactDock) DOCK_W_DP else GRID_W_DP)
+        val h = LiquidTheme.dp(ctx, if (compactDock) DOCK_H_DP else GRID_H_DP)
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -475,7 +521,7 @@ class AppTileAdapter(
             ellipsize = TextUtils.TruncateAt.END
         }
         root.addView(label, LinearLayout.LayoutParams(w, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = LiquidTheme.dp(ctx, 6f)
+            topMargin = LiquidTheme.dp(ctx, if (compactDock) 4f else 6f)
         })
 
         return Holder(root, card, image, sheen, uninstallBadge, expiryBadge, focusRing, label, pinBadge)
@@ -485,6 +531,8 @@ class AppTileAdapter(
         val app = getItem(position)
         val ctx = holder.card.context
         holder.label.text = app.label
+        // The name stands beside the tile, not in it: a screen reader found a button without one.
+        holder.card.contentDescription = app.label
         val pinned = app.isFavorite && !compactDock && !uninstallMode
         // Badges that come and go with focus turn invisible, not "gone": that would lay the whole
         // grid out again in the middle of its scroll.
@@ -539,7 +587,8 @@ class AppTileAdapter(
             if (setPlanOnly) holder.expiryBadge.visibility = onFocusOnly(true, hasFocus)
             holder.pinBadge.visibility = onFocusOnly(pinned, hasFocus)
             LiquidTheme.restAsPicture(holder.root, active = hasFocus)
-            LiquidTheme.applyFocusSpring(holder.root, hasFocus, 1.16f, 5f)
+            // In the grid a tile grows into its gap, never over the next tile.
+            LiquidTheme.applyFocusSpring(holder.root, hasFocus, if (compactDock) 1.16f else 1.12f, 5f)
             if (hasFocus) holder.sheen.triggerSweep() else holder.sheen.clearSweep()
         }
         applyRing(holder.card.hasFocus())
@@ -569,6 +618,13 @@ class AppTileAdapter(
 
     companion object {
         private const val PAYLOAD_BADGES = "badges"
+
+        /** Pinned Apps: six whole tiles across the page. */
+        private const val DOCK_W_DP = 132f
+        private const val DOCK_H_DP = 74f
+        /** Five tiles and four 12dp gaps fill the page from edge to edge. */
+        const val GRID_W_DP = 163.2f
+        private const val GRID_H_DP = 92f
 
         private val APP_DIFF = object : DiffUtil.ItemCallback<AppEntry>() {
             override fun areItemsTheSame(oldItem: AppEntry, newItem: AppEntry) = oldItem.packageName == newItem.packageName

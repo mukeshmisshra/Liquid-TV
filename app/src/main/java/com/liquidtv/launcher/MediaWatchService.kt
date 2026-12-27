@@ -43,6 +43,11 @@ class MediaWatchService : NotificationListenerService() {
             msm?.removeOnActiveSessionsChangedListener(sessionsListener)
         } catch (_: Exception) {
         }
+        // Nothing is heard of a playing show from here on: "playing" left standing held back Jarvis's
+        // jobs and kept the show's picture mode until the TV was restarted.
+        playbackRank = 0
+        com.liquidtv.launcher.data.AppWatch.onPlayback(this, null, null)
+        AutoPictureMode.onMedia(this, null, null, null, active = false)
         super.onListenerDisconnected()
     }
 

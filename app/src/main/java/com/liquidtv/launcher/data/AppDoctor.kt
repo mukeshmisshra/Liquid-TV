@@ -18,12 +18,13 @@ object AppDoctor {
 
     private const val TAG = "LiquidTV_AppDoctor"
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    @Volatile private var lastRestartMs = 0L
+    /** When each app was last restarted: one app's restart says nothing about another. */
+    private val restartedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /** [stillStuck] is asked again when the answer comes: by then the app may have caught up. */
     fun offerRestart(context: Context, pkg: String, name: String, stillStuck: () -> Boolean) {
         // Restarted a moment ago and stuck again: doing it over will not help.
-        if (System.currentTimeMillis() - lastRestartMs < 15 * 60_000L) {
+        if (System.currentTimeMillis() - (restartedAt[pkg] ?: 0L) < 15 * 60_000L) {
             Notices.tell(context, "stuck:$pkg", "$name दोबारा खोलने पर भी अटका हुआ है। Internet ठीक है, गड़बड़ी app की तरफ़ से लगती है।", Notices.Level.NOW)
             return
         }
@@ -43,7 +44,7 @@ object AppDoctor {
     }
 
     fun restart(context: Context, pkg: String) {
-        lastRestartMs = System.currentTimeMillis()
+        restartedAt[pkg] = System.currentTimeMillis()
         scope.launch {
             AppWatch.ownMoveMs = System.currentTimeMillis()
             if (TvSenses.canCloseApps) {

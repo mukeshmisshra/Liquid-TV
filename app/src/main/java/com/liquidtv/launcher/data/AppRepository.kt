@@ -56,7 +56,7 @@ class AppRepository(
             val pkg = ri.activityInfo?.packageName ?: continue
             if (pkg == context.packageName || excludedPackages.contains(pkg) || !seen.add(pkg)) continue
             val label = try {
-                ri.loadLabel(pm).toString()
+                shownName(ri.loadLabel(pm).toString())
             } catch (_: Exception) {
                 pkg
             }
@@ -67,7 +67,8 @@ class AppRepository(
                     null
                 }
             } else null
-            val icon = if (includeDrawables) {
+            // Only shown when there is no banner; loaded for every app, most were never drawn.
+            val icon = if (includeDrawables && banner == null) {
                 try {
                     ri.loadIcon(pm)
                 } catch (_: Exception) {
@@ -130,6 +131,10 @@ class AppRepository(
     }
 
     companion object {
+        /** The TV's own tuner app calls itself "Live TV", like this launcher's tab with the internet channels. */
+        internal fun shownName(label: String): String =
+            if (label.trim().equals("Live TV", ignoreCase = true)) "TV Tuner" else label
+
         private const val LIVE_TV_PKG = "com.mediatek.wwtv.tvcenter"
         private const val LIVE_TV_ACTIVITY = "com.mediatek.wwtv.tvcenter.nav.TurnkeyUiMainActivity"
     }

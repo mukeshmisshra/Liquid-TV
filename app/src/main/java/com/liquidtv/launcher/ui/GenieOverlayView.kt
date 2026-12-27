@@ -66,7 +66,13 @@ class GenieOverlayView(context: Context) : View(context) {
                 invalidate()
             }
             addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
+
                 override fun onAnimationEnd(animation: Animator) {
+                    // Also called for a cancelled animation: another launch took over, so this one must not start too.
+                    if (cancelled) return
                     onLaunchReady()
                     postDelayed({
                         visibility = GONE

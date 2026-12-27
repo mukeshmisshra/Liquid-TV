@@ -115,20 +115,81 @@ class PrefsManager(context: Context) {
         prefs.edit().putBoolean("setup_seen", true).apply()
     }
 
-    fun getGeminiApiKey(): String = prefs.getString(KEY_GEMINI_KEY, "") ?: ""
+    /** The owner's Gemini key. On disk it is locked with the TV's own keystore ([SecretBox]). */
+    fun getGeminiApiKey(): String = synchronized(KEY_LOCK) { readGeminiApiKey() }
 
-    fun setGeminiApiKey(key: String) {
-        prefs.edit().putString(KEY_GEMINI_KEY, key.trim()).apply()
+    private fun readGeminiApiKey(): String {
+        openedKey?.let { return it }
+        val locked = prefs.getString(KEY_GEMINI_LOCKED, "").orEmpty()
+        if (locked.isNotEmpty()) {
+            // Not remembered when it fails: the keystore can be busy just after the TV starts.
+            return SecretBox.open(locked)?.also { openedKey = it }.orEmpty()
+        }
+        // Saved by an older version as plain text: lock it now.
+        val plain = prefs.getString(KEY_GEMINI_KEY, "").orEmpty()
+        if (plain.isNotEmpty()) writeGeminiApiKey(plain)
+        return plain
+    }
+
+    /** False only when the TV's keystore does not work and the key had to stay as it was. */
+    fun setGeminiApiKey(key: String): Boolean = synchronized(KEY_LOCK) { writeGeminiApiKey(key) }
+
+    private fun writeGeminiApiKey(key: String): Boolean {
+        val clean = key.trim()
+        openedKey = clean
+        if (clean.isEmpty()) {
+            prefs.edit().remove(KEY_GEMINI_LOCKED).remove(KEY_GEMINI_KEY).apply()
+            return true
+        }
+        // Opened again before the plain copy goes, so a faulty keystore can never lose the key.
+        val locked = SecretBox.lock(clean)?.takeIf { SecretBox.open(it) == clean }
+        if (locked == null) {
+            prefs.edit().putString(KEY_GEMINI_KEY, clean).remove(KEY_GEMINI_LOCKED).apply()
+            return false
+        }
+        prefs.edit().putString(KEY_GEMINI_LOCKED, locked).remove(KEY_GEMINI_KEY).apply()
+        return true
     }
 
     fun getRecentGeminiQueries(): List<String> {
         val raw = prefs.getString(KEY_GEMINI_RECENT, "") ?: ""
-        return raw.split("||").filter { it.isNotBlank() }.take(3)
+        return raw.split("||").filter { it.isNotBlank() && !SecretBox.looksLikeApiKey(it) }.take(3)
     }
+
+    /** Where the owner was in the launcher ([UiState]). */
+    fun getUiState(): UiState? = UiState.fromJson(prefs.getString(KEY_UI_STATE, null))
+
+    fun setUiState(state: UiState?) {
+        prefs.edit().apply { if (state == null) remove(KEY_UI_STATE) else putString(KEY_UI_STATE, state.toJson()) }.apply()
+    }
+
+    /** Hindi / All India / India + World on the Live TV page. */
+    fun getLiveScope(): LiveScope = LiveScope.values().firstOrNull { it.name == prefs.getString(KEY_LIVE_SCOPE, null) } ?: LiveScope.HINDI
+
+    fun setLiveScope(scope: LiveScope) = prefs.edit().putString(KEY_LIVE_SCOPE, scope.name).apply()
+
+    private fun channelKeys(key: String): List<String> = prefs.getString(key, "").orEmpty().split('\n').filter { it.isNotBlank() }
+
+    fun getKeptChannels(): List<String> = channelKeys(KEY_LIVE_KEPT)
+
+    fun getRecentChannels(): List<String> = channelKeys(KEY_LIVE_RECENT)
+
+    fun isKeptChannel(c: LiveChannel): Boolean = MyChannels.key(c) in getKeptChannels()
+
+    /** True when the channel is kept now. */
+    fun toggleKeptChannel(c: LiveChannel): Boolean {
+        val key = MyChannels.key(c)
+        val next = MyChannels.toggled(getKeptChannels(), key)
+        prefs.edit().putString(KEY_LIVE_KEPT, next.joinToString("\n")).apply()
+        return key in next
+    }
+
+    fun addRecentChannel(c: LiveChannel) =
+        prefs.edit().putString(KEY_LIVE_RECENT, MyChannels.played(getRecentChannels(), MyChannels.key(c)).joinToString("\n")).apply()
 
     fun addRecentGeminiQuery(query: String) {
         val clean = query.trim()
-        if (clean.length < 2) return
+        if (clean.length < 2 || SecretBox.looksLikeApiKey(clean)) return
         val next = (listOf(clean) + getRecentGeminiQueries().filterNot { it.equals(clean, ignoreCase = true) }).take(3)
         prefs.edit().putString(KEY_GEMINI_RECENT, next.joinToString("||")).apply()
     }
@@ -283,7 +344,15 @@ class PrefsManager(context: Context) {
         private const val KEY_WATCHLIST_IDS = "watchlist_ids"
         private const val KEY_THEME_PRESET = "theme_preset"
         private const val KEY_JET_BLACK_THEME = "jet_black_theme"
+        /** The key opened once per start; every part of the app has its own PrefsManager. */
+        private val KEY_LOCK = Any()
+        @Volatile private var openedKey: String? = null
         private const val KEY_GEMINI_KEY = "gemini_api_key"
+        private const val KEY_GEMINI_LOCKED = "gemini_api_key_locked"
+        private const val KEY_UI_STATE = "ui_state"
+        private const val KEY_LIVE_SCOPE = "live_scope"
+        private const val KEY_LIVE_KEPT = "live_kept"
+        private const val KEY_LIVE_RECENT = "live_recent"
         private const val KEY_GEMINI_RECENT = "gemini_recent_queries"
         private const val KEY_ADBLOCK_ENABLED = "adblock_enabled"
         private const val KEY_ADBLOCK_HOST = "adblock_hostname"

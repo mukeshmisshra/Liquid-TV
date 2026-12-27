@@ -49,6 +49,12 @@ object LiquidTheme {
         const val XXL = 32f
     }
 
+    /** Heights, in dp: every button, and the pills inside a filter or tab bar (the bar adds 4dp around them). */
+    object Height {
+        const val BUTTON = 34f
+        const val BAR_PILL = 30f
+    }
+
     /** Corner radius, in dp. */
     object Radius {
         const val BADGE = 8f
@@ -183,13 +189,14 @@ object LiquidTheme {
 
     /**
      * The one panel every popup sheet uses (Status, Clock & Sleep, app actions, Gemini…): clear
-     * glass with the theme's focus colour as the rim. The page behind an open sheet steps aside
+     * glass with the same quiet rim as every other panel. A blue rim (the colour of the remote's
+     * place) made the whole sheet look chosen. The page behind an open sheet steps aside
      * (see MainActivity.syncPageBehindGlass), so what shows through is the wallpaper, not text.
      */
     fun sheetDrawable(context: Context): Drawable = GradientDrawable().apply {
         cornerRadius = dpF(context, 24f)
         setColor(Color.TRANSPARENT)
-        setStroke(dp(context, 2f), FOCUS_PRIMARY)
+        setStroke(dp(context, 1.2f), if (isJetBlack) 0x73FFFFFF else 0x80475569.toInt())
     }
 
     /** Behind an open sheet: a light veil over the wallpaper, so long text on it stays readable. */
@@ -302,8 +309,24 @@ object LiquidTheme {
         tv.isFocusable = true
         tv.isClickable = true
         tv.background = focusStateBackground(glassDrawable(ctx, 14f, false), buttonFocusPill(ctx, 14f))
-        tv.setPadding(dp(ctx, 14f), dp(ctx, 8f), dp(ctx, 14f), dp(ctx, 8f))
+        buttonHeight(tv, 14f)
         tv.setOnFocusChangeListener { v, f -> applyFocusSpring(v, f, scaleTarget, 2f) }
+    }
+
+    /** The one height of all buttons, with [sideDp] left and right of the text. */
+    fun buttonHeight(tv: TextView, sideDp: Float) {
+        val ctx = tv.context
+        tv.minHeight = dp(ctx, Height.BUTTON)
+        tv.gravity = android.view.Gravity.CENTER_VERTICAL or (tv.gravity and android.view.Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK)
+        tv.setPadding(dp(ctx, sideDp), dp(ctx, 4f), dp(ctx, sideDp), dp(ctx, 4f))
+    }
+
+    /** The one height of the tabs and filters inside a bar. */
+    fun barPillHeight(tv: TextView, sideDp: Float) {
+        val ctx = tv.context
+        tv.minHeight = dp(ctx, Height.BAR_PILL)
+        tv.gravity = android.view.Gravity.CENTER
+        tv.setPadding(dp(ctx, sideDp), 0, dp(ctx, sideDp), 0)
     }
 
     /** A line icon before the text of [tv], in the text's own colour; null takes it away. */
@@ -408,6 +431,8 @@ object LiquidTheme {
         val step = maxOf(1, minOf(bmp.width, bmp.height) / 24)
         var sum = 0.0
         var n = 0
+        var dark = 0
+        var pale = 0
         var y = 0
         while (y < bmp.height) {
             var x = 0
@@ -418,13 +443,28 @@ object LiquidTheme {
                     // a navy or black one does not.
                     sum += maxOf(Color.red(c), Color.green(c), Color.blue(c)) / 255.0
                     n++
+                    val light = luminance(Color.red(c), Color.green(c), Color.blue(c))
+                    if (light < 0.09) dark++ else if (light > 0.6) pale++
                 }
                 x += step
             }
             y += step
         }
-        return n > 12 && sum / n < 0.6
+        return (n > 12 && sum / n < 0.6) || wantsLightPlate(n, pale, dark)
     }
+
+    /** How bright the eye sees a colour, 0 to 1 (WCAG's relative luminance). */
+    internal fun luminance(r: Int, g: Int, b: Int): Double {
+        fun part(v: Int) = (v / 255.0).let { if (it <= 0.03928) it / 12.92 else Math.pow((it + 0.055) / 1.055, 2.4) }
+        return 0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b)
+    }
+
+    /**
+     * Much of the logo is too dark for the wallpaper ("ABC" in navy beside a bright red "NEWS") and
+     * nothing in it is pale. White letters on a dark box (Aaj Tak, Aaj Ki Khabar) read well as they are.
+     */
+    internal fun wantsLightPlate(all: Int, pale: Int, dark: Int): Boolean =
+        all > 12 && dark > all * 0.4 && pale < all * 0.05
 
     /**
      * Logos with white or pale parts on their outside (9XM's "9X", "AASTHA") vanish on the Light

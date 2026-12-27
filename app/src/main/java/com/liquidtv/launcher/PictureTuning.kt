@@ -401,6 +401,21 @@ object PictureTuning {
     /** What was last written into (or found right in) each picture mode: those values are not the owner's doing. */
     private val lastWritten = java.util.concurrent.ConcurrentHashMap<Int, Map<String, Int>>()
 
+    /** Whether [lastWritten] of a mode are night values: bass the owner chose on top of them is a night choice. */
+    private val writtenAtNight = java.util.concurrent.ConcurrentHashMap<Int, Boolean>()
+
+    /**
+     * Keeps what the owner has just changed in the TV's settings, before anything of ours is written
+     * again. Only Friday's scan did this, so a change made shortly before the evening's next step, or
+     * before an app with another picture mode was opened, was written over and lost.
+     */
+    fun keepOwnerChanges(c: Context, mode: Int): List<String> {
+        val settled = System.currentTimeMillis() - lastModeChangeMs > 6_000L
+        if (!isManaged(mode) || !settled || AutoPictureMode.popupOpen) return emptyList()
+        if (!ownerChanged(RemoteButtonService.lastSettingsKeyMs, lastApplyMs, lastCleanScanMs)) return emptyList()
+        return adoptOwnerValues(c, mode)
+    }
+
     /** Every set of values LiquidTV itself puts into [mode] over a day. */
     private fun ownValues(c: Context, mode: Int): List<Map<String, Int>> =
         listOfNotNull(lastWritten[mode], expected(c, mode, night = true)) +
@@ -469,7 +484,7 @@ object PictureTuning {
         val baseKey = baseMode(mode)
         val cr = c.contentResolver
         val want = expected(c, mode, night = false, evening = 0)
-        val night = isNight()
+        val night = writtenAtNight[mode] ?: isNight()
         val soundKey = soundProfile(baseKey, newsOn)
         val lines = mutableListOf<String>()
         val tunable = (TUNED[baseKey].orEmpty().keys + CALIBRATED[baseKey].orEmpty().keys + FACTORY_CAL.keys +
@@ -615,7 +630,7 @@ object PictureTuning {
             val now = try { Settings.Global.getInt(cr, k, Int.MIN_VALUE) } catch (_: Exception) { Int.MIN_VALUE }
             if (now == Int.MIN_VALUE || now == v) null else "${k.removePrefix("tv_picture_").removePrefix("picture_")} $now->$v"
         }
-        if (off.isEmpty()) lastWritten[mode] = want
+        if (off.isEmpty()) { lastWritten[mode] = want; writtenAtNight[mode] = isNight() }
         return off
     }
 
@@ -632,6 +647,7 @@ object PictureTuning {
         }
         val want = expected(c, mode)
         lastWritten[mode] = want
+        writtenAtNight[mode] = isNight()
         want.forEach { (k, v) ->
             try {
                 if (Settings.Global.getInt(cr, k, Int.MIN_VALUE) != v) {

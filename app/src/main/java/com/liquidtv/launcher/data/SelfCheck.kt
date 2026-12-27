@@ -71,11 +71,50 @@ object SelfCheck {
         AgentStore.save(context.filesDir, FILE_NAME, root)
     }
 
+    /**
+     * What we set at [setAtMs] and left in place ([ours]) is not what the TV has now ([live]), and the
+     * owner was in the TV's settings in between: their choice. Without that visit the TV itself dropped it.
+     */
+    fun ownerMovedAway(ours: Map<String, String>, setAtMs: Long, live: Map<String, String?>, settingsVisitMs: Long): Boolean =
+        settingsVisitMs > setAtMs && ours.any { (k, v) -> !same(live[k], v) }
+
+    /** The values we left in place under [name], and when we set them. */
+    private fun oursOf(root: JSONObject, name: String): Pair<Map<String, String>, Long> {
+        val o = root.optJSONObject("ours")?.optJSONObject(name) ?: return emptyMap<String, String>() to 0L
+        val v = o.optJSONObject("values") ?: JSONObject()
+        return v.keys().asSequence().associateWith { v.optString(it) } to o.optLong("at")
+    }
+
+    /** The values we left in place under [name]; null forgets them. */
+    private fun setOurs(root: JSONObject, name: String, values: Map<String, String>?) {
+        val o = root.optJSONObject("ours") ?: JSONObject().also { root.put("ours", it) }
+        if (values == null) o.remove(name) else o.put(name, JSONObject().put("values", JSONObject(values as Map<*, *>)).put("at", System.currentTimeMillis()))
+    }
+
+    /** The owner's last press in the TV's settings, kept over a restart of the app. */
+    fun noteSettingsVisit(context: Context, atMs: Long) =
+        context.getSharedPreferences("self_check", Context.MODE_PRIVATE).edit().putLong("settings_visit", atMs).apply()
+
+    private fun lastSettingsVisit(context: Context): Long =
+        maxOf(com.liquidtv.launcher.RemoteButtonService.lastSettingsKeyMs, context.getSharedPreferences("self_check", Context.MODE_PRIVATE).getLong("settings_visit", 0L))
+
     /** Writes [values] to the TV's settings and remembers what was there. False when nothing changed or it was refused. */
     fun put(context: Context, name: String, table: Table, values: Map<String, String>): Boolean {
         if (isBlocked(context, name)) return false
         val before = values.keys.associateWith { read(context, table, it) }
         if (values.all { (k, v) -> same(before[k], v) }) return false
+        // Set once already and changed since, however long ago: that was the owner's choice, not a fault to
+        // repair. The change itself is only watched for three days, and a later undo used to be put back.
+        val undone = synchronized(lock) {
+            val root = load(context)
+            val (ours, at) = oursOf(root, name)
+            ownerMovedAway(ours, at, ours.keys.associateWith { read(context, table, it) }, lastSettingsVisit(context)).also { if (it) { setOurs(root, name, null); AgentStore.save(context.filesDir, FILE_NAME, root) } }
+        }
+        if (undone) {
+            block(context, name)
+            Log.i(TAG, "$name was changed after we set it: left as it is")
+            return false
+        }
         if (!values.all { (k, v) -> write(context, table, k, v) }) {
             before.forEach { (k, v) -> v?.let { write(context, table, k, it) } }
             return false
@@ -93,6 +132,7 @@ object SelfCheck {
             // Several steps in a row (a threshold moved bit by bit): the first value is what to go back to.
             val c = Change(name, table, old?.before?.plus(before.filterKeys { it !in old.before }) ?: before, after, now, old?.troubleBefore ?: trouble)
             root.put("changes", JSONArray().also { a -> (changes(root).filterNot { it.name == name } + c).takeLast(12).forEach { a.put(toJson(it)) } })
+            if (table != Table.POLICY) setOurs(root, name, after)
             AgentStore.save(context.filesDir, FILE_NAME, root)
         }
     }
@@ -103,18 +143,21 @@ object SelfCheck {
         if (list.isEmpty()) return emptyList()
         val lines = mutableListOf<String>()
         val done = mutableSetOf<String>()
+        val gone = mutableSetOf<String>()
         for (c in list) {
             val values = c.after.keys.associateWith { read(context, c.table, it) }
-            val byOwner = com.liquidtv.launcher.RemoteButtonService.lastSettingsKeyMs > c.atMs
+            val byOwner = lastSettingsVisit(context) > c.atMs
             when (judge(c, values, byOwner, AppWatch.troubleSince(context, c.atMs), now)) {
                 Verdict.WAIT -> continue
                 Verdict.FINE -> Unit
                 Verdict.OWNER_UNDID -> {
+                    gone += c.name
                     block(context, c.name, now)
                     TrustRecord.add(context, TrustRecord.What.WRONG)
                     lines += "Owner undid ${c.name}: left as the owner set it"
                 }
                 Verdict.TAKE_BACK -> {
+                    gone += c.name
                     c.before.forEach { (k, v) -> write(context, c.table, k, v) }
                     block(context, c.name, now)
                     TrustRecord.add(context, TrustRecord.What.WRONG)
@@ -126,6 +169,7 @@ object SelfCheck {
         if (done.isNotEmpty()) synchronized(lock) {
             val root = load(context)
             root.put("changes", JSONArray().also { a -> changes(root).filterNot { it.name in done && list.any { l -> l.name == it.name && l.atMs == it.atMs } }.forEach { a.put(toJson(it)) } })
+            gone.forEach { setOurs(root, it, null) }
             AgentStore.save(context.filesDir, FILE_NAME, root)
         }
         lines.forEach { Log.i(TAG, it) }

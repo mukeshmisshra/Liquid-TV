@@ -6,7 +6,9 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -47,8 +49,20 @@ class ArtworkLoader(context: Context) {
                 }
             }
 
-            val urlStr = item.posterUrl?.takeIf { it.isNotBlank() } ?: fetchArtworkUrl(item) ?: return@withContext null
-            val bytes = downloadBytes(urlStr) ?: return@withContext null
+            // A title without any poster asked four sites again at every start and every scroll.
+            val missFile = File(cacheDir, "${item.id}_${ver}_poster.miss")
+            if (isFresh(missFile)) return@withContext null
+            val asked = Answers()
+            val urlStr = item.posterUrl?.takeIf { it.isNotBlank() } ?: fetchArtworkUrl(item, asked)
+            if (urlStr == null) {
+                if (asked.all) remember(missFile)
+                return@withContext null
+            }
+            val (status, body) = downloadWithStatus(urlStr)
+            val bytes = body ?: run {
+                if (status == 404 || status == 410) remember(missFile)
+                return@withContext null
+            }
             try {
                 // Clean up older cached posters for this id (without touching _bg backdrop files).
                 cacheDir.listFiles()?.forEach { f ->
@@ -56,7 +70,7 @@ class ArtworkLoader(context: Context) {
                         f.delete()
                     }
                 }
-                diskFile.writeBytes(bytes)
+                WholeFile.save(diskFile, bytes)
             } catch (_: Exception) {
             }
 
@@ -65,58 +79,110 @@ class ArtworkLoader(context: Context) {
             }
         }
 
+    /** Whether every site asked gave a real answer: only then is "there is none" worth remembering. */
+    private class Answers { var all = true }
+
+    /** A miss is asked about again after three days. */
+    private fun isFresh(miss: File) = miss.exists() && System.currentTimeMillis() - miss.lastModified() < 3L * 24 * 3600_000L
+
+    private fun remember(miss: File) = try {
+        miss.writeText("")
+        miss.setLastModified(System.currentTimeMillis())
+    } catch (_: Exception) {
+        false
+    }
+
     /**
-     * Wide (16:9) art for the hero: a show's TVMaze background, else the trailer's full-HD frame.
-     * Null when neither exists (the hero then shows the poster). A miss is remembered for a week.
+     * Wide (16:9) art for the hero and the cards: JustWatch's picture, which has no title written on it
+     * (the launcher writes the title itself), else a show's TVMaze background, else the trailer's frame.
+     * Null when neither exists (the hero then shows the poster). A miss is remembered for three days.
      */
-    suspend fun loadBackdrop(item: MediaItem, widthPx: Int, heightPx: Int, savedOnly: Boolean = false): Bitmap? = withContext(Dispatchers.IO) {
-        val cacheKey = "bg_${item.id}_${widthPx}x$heightPx"
+    suspend fun loadBackdrop(item: MediaItem, widthPx: Int, heightPx: Int, savedOnly: Boolean = false, smallOnly: Boolean = false): Bitmap? = withContext(Dispatchers.IO) {
+        val cacheKey = "bg_${item.id}_${item.year}_${widthPx}x$heightPx"
         memoryCache.get(cacheKey)?.let { return@withContext it }
         // The year is in the name: a movie updated to its sequel must not reuse the first film's frame.
-        // bg3 for the JustWatch titles: bg2 could be another show of the same name.
-        val tag = if (item.id.startsWith(JUSTWATCH_ID)) "bg3" else "bg2"
+        // bg4: the pictures without a title. bg2 and bg3 were the older ones, many with it (see [olderBackdrops]).
+        val tag = "bg4"
         val diskFile = File(cacheDir, "${item.id}_${item.year}_$tag.jpg")
         val missFile = File(cacheDir, "${item.id}_${item.year}_$tag.miss")
         if (diskFile.exists() && diskFile.length() > 1024) {
             decodeSampledFile(diskFile.absolutePath, widthPx, heightPx)?.let { memoryCache.put(cacheKey, it); return@withContext it }
         }
         if (savedOnly) return@withContext null
-        if (missFile.exists() && System.currentTimeMillis() - missFile.lastModified() < 3L * 24 * 3600_000L) return@withContext null
+        // One lookup per title: the big card and the title's own card asked for the same picture side
+        // by side and downloaded it twice. The second one finds it saved.
+        backdropTurns[Math.floorMod(diskFile.name.hashCode(), backdropTurns.size)].withLock {
+            memoryCache.get(cacheKey)?.let { return@withContext it }
+            if (diskFile.exists() && diskFile.length() > 1024) {
+                decodeSampledFile(diskFile.absolutePath, widthPx, heightPx)?.let { memoryCache.put(cacheKey, it); return@withContext it }
+            }
+            fetchBackdrop(item, widthPx, heightPx, cacheKey, diskFile, missFile, smallOnly)
+        }
+    }
+
+    private val backdropTurns = Array(32) { Mutex() }
+
+    private suspend fun fetchBackdrop(item: MediaItem, widthPx: Int, heightPx: Int, cacheKey: String, diskFile: File, missFile: File, smallOnly: Boolean): Bitmap? = withContext(Dispatchers.IO) {
+        if (isFresh(missFile)) return@withContext null
+        // JustWatch alone said it has none: on a metered connection nothing else is asked, so without
+        // this the same question went out for the same card every time it was scrolled to.
+        val noCleanFile = File(cacheDir, "${item.id}_${item.year}_bg4clean.miss")
+        val noClean = isFresh(noCleanFile)
+        if (noClean && smallOnly) return@withContext null
         // "answered" = every source gave a real answer (an image or an HTTP error), so the miss can be
         // remembered. A source that could not be reached (no Wi-Fi yet, timeout) means try again next time.
         var answered = true
-        val candidates = listOfNotNull(
-            if (!item.isMovie) tvMazeBackgroundUrl(item).also { if (it == null) answered = false }?.takeIf { it.isNotBlank() } else null,
-            item.trailerVideoId?.takeIf { it.isNotBlank() }?.let { "https://i.ytimg.com/vi/$it/maxresdefault.jpg" }
-        )
+        // One after the other: the next source is asked only when the one before had nothing.
+        val candidates = sequence {
+            val clean = if (noClean) "" else PlayLinks.pictureUrl(item)
+            if (clean == null) answered = false else if (clean.isNotBlank()) yield(clean) else if (!noClean) remember(noCleanFile)
+            if (smallOnly) {
+                answered = false // the others are still to be asked, on a connection without a limit
+                return@sequence
+            }
+            if (!item.isMovie) {
+                val show = tvMazeBackgroundUrl(item)
+                if (show == null) answered = false else if (show.isNotBlank()) yield(show)
+            }
+            item.trailerVideoId?.takeIf { it.isNotBlank() }?.let { yield("https://i.ytimg.com/vi/$it/maxresdefault.jpg") }
+        }
         for (url in candidates) {
             val (status, bytes) = downloadWithStatus(url)
             if (status < 0) answered = false
             if (bytes == null) continue
             val bmp = decodeSampled(bytes, widthPx, heightPx) ?: continue
             if (bmp.width < bmp.height * 1.4f) continue // not wide art
-            try { diskFile.writeBytes(bytes) } catch (_: Exception) { }
+            try {
+                if (WholeFile.save(diskFile, bytes)) olderBackdrops(item).forEach { it.delete() }
+            } catch (_: Exception) { }
             memoryCache.put(cacheKey, bmp)
             android.util.Log.i("LiquidTV_Art", "Backdrop for ${item.title}: ${bmp.width}x${bmp.height}")
             return@withContext bmp
         }
         android.util.Log.i("LiquidTV_Art", "No backdrop for ${item.title} (lookup answered=$answered)")
         // Remembered only when the lookup really answered: a slow or dropped connection tries again next time.
-        if (answered) try { missFile.writeText(""); missFile.setLastModified(System.currentTimeMillis()) } catch (_: Exception) { }
+        if (answered) remember(missFile)
         null
     }
+
+    private fun olderBackdrops(item: MediaItem) =
+        listOf("bg3", "bg2").flatMap { tag -> listOf("jpg", "miss").map { File(cacheDir, "${item.id}_${item.year}_$tag.$it") } }.filter { it.exists() }
 
     private val cardArtTurn = Semaphore(1)
 
     /**
      * Wide art for a small card, so a tall poster isn't cut through the faces. A saved picture shows
-     * at once; new ones are fetched one at a time, and not at all on a metered connection.
+     * at once; new ones are fetched one at a time. On a metered connection (a phone's hotspot) only
+     * JustWatch's, about 40 KB and once per title; else an older picture stands in.
      */
     suspend fun loadCardBackdrop(item: MediaItem, widthPx: Int, heightPx: Int): Bitmap? {
         loadBackdrop(item, widthPx, heightPx, savedOnly = true)?.let { return it }
-        if (DataSaver.isMetered(appContext)) return null
         delay(700) // cards that only scroll past never start a download
-        return cardArtTurn.withPermit { loadBackdrop(item, widthPx, heightPx) }
+        val metered = DataSaver.isMetered(appContext)
+        return cardArtTurn.withPermit { loadBackdrop(item, widthPx, heightPx, smallOnly = metered) }
+            ?: withContext(Dispatchers.IO) {
+                olderBackdrops(item).firstOrNull { it.name.endsWith(".jpg") }?.let { decodeSampledFile(it.absolutePath, widthPx, heightPx) }
+            }
     }
 
     /** The full story and main cast for the Details sheet; blank parts when nothing reliable was found. */
@@ -153,11 +219,12 @@ class ArtworkLoader(context: Context) {
         return null
     }
 
-    /** The show's background image URL; "" when TVMaze answered without one; null when it could not be reached. */
+    /** The show's background image URL; "" when TVMaze answered without the show or one; null when it could not be reached. */
     private fun tvMazeBackgroundUrl(item: MediaItem): String? = try {
-        val show = tvMazeShow(item)
+        val asked = Answers()
+        val show = tvMazeShow(item, asked)
         val id = show?.optInt("id", 0) ?: 0
-        if (id <= 0) null else {
+        if (id <= 0) "".takeIf { asked.all } else {
             val imagesText = downloadText("https://api.tvmaze.com/shows/$id/images")
             val images = JSONArray(imagesText ?: throw java.io.IOException("TVMaze not reachable"))
             (0 until images.length()).map { images.getJSONObject(it) }
@@ -177,25 +244,25 @@ class ArtworkLoader(context: Context) {
      * its own id; otherwise the first match that had started by the item's year is taken (an item's
      * year can be its latest season's), and none rather than a show from later years.
      */
-    private fun tvMazeShow(item: MediaItem): JSONObject? = try {
+    private fun tvMazeShow(item: MediaItem, asked: Answers? = null): JSONObject? = try {
         val tvId = item.id.removePrefix("live_tv_").toIntOrNull()?.takeIf { item.id.startsWith("live_tv_") }
         if (tvId != null) {
-            downloadText("https://api.tvmaze.com/shows/$tvId")?.let { JSONObject(it) }
+            downloadText("https://api.tvmaze.com/shows/$tvId", asked)?.let { JSONObject(it) }
         } else {
             val encoded = URLEncoder.encode(item.artworkTerm, "UTF-8")
-            val arr = downloadText("https://api.tvmaze.com/search/shows?q=$encoded")?.let { JSONArray(it) }
+            val arr = downloadText("https://api.tvmaze.com/search/shows?q=$encoded", asked)?.let { JSONArray(it) }
             pickTvMazeMatch(arr, item.year, item.artworkTerm)
         }
     } catch (_: Exception) {
         null
     }
 
-    private fun fetchArtworkUrl(item: MediaItem): String? {
+    private fun fetchArtworkUrl(item: MediaItem, asked: Answers): String? {
         val encoded = URLEncoder.encode(item.artworkTerm, "UTF-8")
         // Use TVMaze for shows, iTunes Search for movies (no API key required)
         if (!item.isMovie) {
             try {
-                val obj = tvMazeShow(item)
+                val obj = tvMazeShow(item, asked)
                 if (obj != null) {
                     val img = obj.optJSONObject("image")
                     val url = img?.optString("medium")?.takeIf { it.isNotBlank() }
@@ -210,7 +277,7 @@ class ArtworkLoader(context: Context) {
             try {
                 val entity = if (item.isMovie) "movie" else "tvSeason"
                 val json = downloadText(
-                    "https://itunes.apple.com/search?term=$encoded&country=$country&entity=$entity&limit=3"
+                    "https://itunes.apple.com/search?term=$encoded&country=$country&entity=$entity&limit=3", asked
                 )
                 if (json != null) {
                     val results: JSONArray = JSONObject(json).optJSONArray("results") ?: continue
@@ -240,7 +307,7 @@ class ArtworkLoader(context: Context) {
         for (slug in wikiSlugs) {
             try {
                 val encSlug = URLEncoder.encode(slug, "UTF-8").replace("+", "_")
-                val json = downloadText("https://en.wikipedia.org/api/rest_v1/page/summary/$encSlug") ?: continue
+                val json = downloadText("https://en.wikipedia.org/api/rest_v1/page/summary/$encSlug", asked) ?: continue
                 val obj = JSONObject(json)
                 val thumb = obj.optJSONObject("thumbnail")?.optString("source")
                     ?: obj.optJSONObject("originalimage")?.optString("source")
@@ -251,57 +318,26 @@ class ArtworkLoader(context: Context) {
         return null
     }
 
-    private fun downloadText(urlStr: String): String? {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4500
-                readTimeout = 4500
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "LiquidTV/1.0 (https://liquidtv.local)")
-            }
-            if (conn.responseCode == 200) {
-                conn.inputStream.bufferedReader().use { it.readText() }
-            } else null
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
-        }
+    /** The page's text, or null. A page that isn't there is an answer too; no connection or a busy site is none, and [asked] notes it. */
+    private fun downloadText(urlStr: String, asked: Answers? = null): String? {
+        val (status, body) = downloadWithStatus(urlStr, timeoutMs = 4500)
+        if (status != 200 && status != 404) asked?.all = false
+        return body?.toString(Charsets.UTF_8)
     }
 
     /** HTTP status (-1 when the server could not be reached) and the body when it was 200. */
-    private fun downloadWithStatus(urlStr: String): Pair<Int, ByteArray?> {
+    private fun downloadWithStatus(urlStr: String, timeoutMs: Int = 5000): Pair<Int, ByteArray?> {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 5000
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
                 setRequestProperty("User-Agent", "LiquidTV/1.0 (https://liquidtv.local)")
             }
             val code = conn.responseCode
             code to (if (code == 200) conn.inputStream.use { it.readBytes() } else null)
         } catch (_: Exception) {
             -1 to null
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
-    private fun downloadBytes(urlStr: String): ByteArray? {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 5000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "LiquidTV/1.0 (https://liquidtv.local)")
-            }
-            if (conn.responseCode == 200) {
-                conn.inputStream.use { it.readBytes() }
-            } else null
-        } catch (_: Exception) {
-            null
         } finally {
             conn?.disconnect()
         }

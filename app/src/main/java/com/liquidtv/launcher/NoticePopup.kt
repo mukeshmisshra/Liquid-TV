@@ -109,7 +109,8 @@ class NoticePopup(private val context: Context) {
 
     /** True if the key was used. A press that was already on its way when the card appeared is not an answer. */
     fun handleKey(event: KeyEvent): Boolean {
-        if (!takesKeys || SystemClock.uptimeMillis() - shownAt < SETTLE_MS) return false
+        // By when the button went down: letting go of one held since before the card used to answer it.
+        if (!takesKeys || event.downTime < shownAt + SETTLE_MS) return false
         val down = event.action == KeyEvent.ACTION_DOWN
         when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT -> if (down) move(-1)

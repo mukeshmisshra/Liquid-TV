@@ -12,7 +12,7 @@ import java.util.Locale
  * Second autonomous agent ('Friday'), the bug hunter: scans the TV for broken states each cycle,
  * applies safe fixes (BugHunter), checks that they held, and keeps a case file of what comes back
  * (BugLedger). She asks Gemini about causes only when the bugs are ones she hasn't thought about
- * lately. While the TV is idle she also keeps trending shows, today's picks and the wallpaper fresh.
+ * lately. While the TV is idle she also keeps trending shows and the wallpaper fresh.
  */
 object TvContentOptimizerAgent {
 
@@ -135,10 +135,9 @@ object TvContentOptimizerAgent {
             scan.issues.forEach { bug ->
                 val job = bug.partnerJob ?: return@forEach
                 val odd = Normal.Measure.values().firstOrNull { it.bugId == bug.id }
-                // An experiment counts only when it really runs, and heavy work waits while something plays.
+                // Heavy work waits while something plays. Jarvis notes the experiment once it did something.
                 if (odd != null && watchingNow && job in TeamRules.HEAVY) return@forEach
                 AgentTeam.requestJob(context, "Friday", "Jarvis", job, "${bug.id}: ${bug.text.take(90)}")
-                if (odd != null) Normal.tried(context, odd, job, now)
             }
             // Bug notes whose bug is gone from this scan are done.
             val updatedAt = try { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime } catch (_: Exception) { 0L }
@@ -157,7 +156,7 @@ object TvContentOptimizerAgent {
                 }
             }
 
-            // 5. Fresh shows, picks and wallpaper, never while the owner is watching something.
+            // 5. Fresh shows and wallpaper, never while the owner is watching something.
             val screenOn = (context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive == true
             val watching = TeamRules.isWatching(com.liquidtv.launcher.MediaWatchService.playbackRank, screenOn)
             if (online && !watching) {
@@ -166,7 +165,7 @@ object TvContentOptimizerAgent {
                 val slowNow = Calendar.getInstance().get(Calendar.HOUR_OF_DAY) in NetHealth.slowHours(AgentBrain.netSamples(context))
                 val beforeStart = AgentBrain.habits(context).isBeforeUsualStart(Habits.hourNumber(now))
                 if (TeamRules.contentRefreshDue(age, DataSaver.isMetered(context), beforeStart, slowNow)) {
-                    if (catalog.researchLiveTrendingShowsAndMovies(context).isNotBlank()) DailyPicks.refreshIfNeeded(context, catalog, prefs, force = true)
+                    catalog.researchLiveTrendingShowsAndMovies(context)
                 }
                 GoogleWallpaperController.ensureSystemBackdropActive(context)
                 GoogleWallpaperController.renewSavedWallpaper(context, WALLPAPER_MAX_AGE_MS)

@@ -58,10 +58,25 @@ class RemoteButtonService : AccessibilityService() {
             val phase = PictureTuning.timePhase()
             if (lastPhase != phase) {
                 lastPhase = phase
+                keepOwnerPicture()
                 pictureHandler.removeCallbacks(applyTuning)
                 pictureHandler.post(applyTuning)
             }
             pictureHandler.postDelayed(this, msUntilNextQuarter().coerceAtMost(10 * 60_000L))
+        }
+    }
+
+    /** What the owner has just changed in the TV's own picture and sound settings stays theirs. */
+    private fun keepOwnerPicture() {
+        val kept = try {
+            PictureTuning.keepOwnerChanges(this, PictureTuning.currentMode(this))
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (kept.isEmpty()) return
+        val app = applicationContext
+        kotlin.concurrent.thread {
+            kept.forEach { com.liquidtv.launcher.data.AgentNotebook.recordDone(app, "Kept owner's picture choice: $it", author = "Friday") }
         }
     }
 
@@ -194,6 +209,11 @@ class RemoteButtonService : AccessibilityService() {
         val evt = event ?: return
         val pkg = evt.packageName?.toString()
         if (evt.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            // Leaving the TV's settings: keep the owner's changes before the next app brings its own picture mode.
+            if (pkg != null && pkg !in SETTINGS_UI_PACKAGES && foregroundPkg in SETTINGS_UI_PACKAGES) {
+                com.liquidtv.launcher.data.SelfCheck.noteSettingsVisit(this, lastSettingsKeyMs)
+                keepOwnerPicture()
+            }
             AutoPictureMode.onForegroundApp(this, pkg, evt.className?.toString())
             com.liquidtv.launcher.data.YouTubeAdSkip.onApp(this, AutoPictureMode.screenApp)
             com.liquidtv.launcher.data.AppWatch.onWindow(this, pkg, evt.className?.toString(), evt.text)
@@ -474,6 +494,8 @@ class RemoteButtonService : AccessibilityService() {
             val p = svc.noticePopup ?: NoticePopup(svc).also { svc.noticePopup = it }
             return p.show(text, buttons, showMs, closed)
         }
+
+        fun closeNotice() { activeInstance?.get()?.noticePopup?.close() }
 
         /** Re-enables the accessibility service when Android TV clears it after an update/reboot (uses WRITE_SECURE_SETTINGS). */
         fun ensureEnabled(context: android.content.Context): Boolean {

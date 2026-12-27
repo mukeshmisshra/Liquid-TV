@@ -30,10 +30,11 @@ object OwnerReport {
         rule("Auto picture mode बंद पड़ा है", "media_watch"),
         rule("पिक्चर की सेटिंग बार-बार बदल रही है", "picture_drift"),
         rule("TV की storage भर रही है", "low_storage"),
+        // Before "low_ram", which is also a part of its name.
+        rule("TV की memory कम पड़ने से LiquidTV बार-बार बंद हुआ", "app_killed_low_ram"),
         rule("TV की memory कम पड़ रही है", "low_ram"),
         rule("Wi-Fi जुड़ा है पर internet नहीं चल रहा", "wifi_no_internet"),
         rule("LiquidTV अटक गया था", "app_froze"),
-        rule("TV की memory कम पड़ने से LiquidTV बार-बार बंद हुआ", "app_killed_low_ram"),
         rule("LiquidTV अचानक बंद हुआ था", "app_crash")
     )
 

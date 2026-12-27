@@ -164,8 +164,15 @@ object Normal {
         store(context, usualOf(root), openOf(root).map { if (it.measure == m) f(it) else it })
     }
 
-    fun tried(context: Context, m: Measure, way: String, now: Long = System.currentTimeMillis()) =
-        change(context, m) { o -> if (o.trials.any { it.way == way }) o else o.copy(trials = o.trials + Trial(way, now)) }
+    /**
+     * [way] was run for [m]. One that found nothing to change can't be the cure, but it is done: left
+     * out, the same way came up again in every cycle and the next one was never tried.
+     */
+    fun tried(context: Context, m: Measure, way: String, changed: Boolean = true, now: Long = System.currentTimeMillis()) =
+        change(context, m) { it.withTrial(way, changed, now) }
+
+    fun Oddity.withTrial(way: String, changed: Boolean, now: Long): Oddity =
+        if (trials.any { it.way == way }) this else copy(trials = trials + Trial(way, now, if (changed) null else false))
 
     fun think(context: Context, causes: Map<Measure, String>) = causes.forEach { (m, c) -> change(context, m) { it.copy(cause = c) } }
 }

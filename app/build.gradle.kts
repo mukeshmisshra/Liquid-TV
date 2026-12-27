@@ -11,8 +11,8 @@ android {
         applicationId = "com.liquidtv.launcher"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "1.7.5"
+        versionCode = 15
+        versionName = "1.7.6"
         // TVs are ARM. Leaving out x86 keeps Conscrypt's native library from doubling the APK.
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }

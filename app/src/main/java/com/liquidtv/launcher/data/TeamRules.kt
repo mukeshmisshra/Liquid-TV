@@ -85,7 +85,7 @@ object TeamRules {
         if (failures <= 0) 0L else (30 * 60_000L shl (failures - 1).coerceAtMost(3)).coerceAtMost(4 * 3600_000L)
 
     /**
-     * Whether trending shows and today's picks are due for a refresh. Best done in the quiet hour
+     * Whether trending shows are due for a refresh. Best done in the quiet hour
      * before the TV is usually switched on; put off during hours the internet is known to be slow.
      */
     fun contentRefreshDue(ageMs: Long, metered: Boolean, beforeUsualStart: Boolean, slowHour: Boolean): Boolean {
@@ -113,6 +113,14 @@ object TeamRules {
     fun blendGain(previous: Double?, latestMb: Long): Double = if (previous == null) latestMb.toDouble() else previous * 0.7 + latestMb * 0.3
 
     private val STATUS_LINE = Regex("""^(AdBlock: |City synced: )|MB RAM free$|^Live trending|^Cleaned \d+ old cache files \(0MB\)""")
+
+    /** The actions Jarvis's instructions to Gemini offer, and the only ones its plan may ask for. */
+    val PLAN_ACTIONS = linkedSetOf(
+        "ENABLE_ADBLOCK", "SET_ANIM_SNAPPY", "SWEEP_STALE_CACHE", "TRIM_RAM_SOFT", "SYNC_LOCATION_WEATHER", "KEEP_WIFI_AWAKE", "COMFORT_SLEEP_TIMEOUT", "PROTECT_VOLUME_SAFE"
+    )
+
+    /** "SWEEP_STALE_CACHE, none" from Gemini's [AGENT_ACTIONS: …] tag as a set of known actions. */
+    fun plannedActions(list: String): Set<String> = list.split(',').map { it.trim().uppercase() }.filter { it in PLAN_ACTIONS }.toSet()
 
     /** The lines that say something was changed, without the ones that only state how things are. */
     fun realWork(lines: List<String>): List<String> = lines.filterNot { STATUS_LINE.containsMatchIn(it) }

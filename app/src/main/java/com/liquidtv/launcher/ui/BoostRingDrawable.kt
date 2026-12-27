@@ -27,20 +27,20 @@ class BoostRingDrawable(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeWidth = strokePx
-        this.color = color
+        this.color = this@BoostRingDrawable.color
     }
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeWidth = strokePx * 2.4f
-        this.color = color
+        this.color = this@BoostRingDrawable.color
         alpha = 0x70
         maskFilter = BlurMaskFilter(strokePx * 2f, BlurMaskFilter.Blur.NORMAL)
     }
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = strokePx
-        this.color = color
+        this.color = this@BoostRingDrawable.color
         alpha = 0x30
     }
     private val oval = RectF()

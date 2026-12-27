@@ -26,6 +26,21 @@ class PageSnapTest {
     @Test fun `going down stops at the end of the page`() =
         assertEquals(300, snap(390, 300, 1130, 1300))
 
+    @Test fun `the trending part is a screen that stays still`() {
+        fun own(scrollY: Int, delta: Int, top: Int, max: Int = 1090) = snappedScroll(scrollY, delta, top, top + 170, tops, viewport, max, ownScreen = 1090 until 1560)
+        // From the row above onto its filters: all of it comes into view, though a few pixels would do.
+        assertEquals(1090 - 840, own(840, 12, 1100))
+        // Its two rows, down and up again: nothing moves.
+        assertEquals(0, own(1090, 0, 1180))
+        assertEquals(0, own(1090, 40, 1400))
+        assertEquals("not past the end of the page", 700 - 590, own(590, 12, 1100, max = 700))
+        // On down to the row below it, and back: that one scrolls like any other row.
+        assertEquals(120, own(1090, 120, 1600, max = 1210))
+        assertEquals(1090 - 1210, own(1210, 0, 1400, max = 1210))
+        // Back up out of it: as anywhere else.
+        assertEquals(840 - 1090, own(1090, 870 - 1090, 896))
+    }
+
     @Test fun `going up shows the row's heading`() =
         assertEquals(590 - 700, snap(700, 630 - 26 - 700, 630, 800))
 

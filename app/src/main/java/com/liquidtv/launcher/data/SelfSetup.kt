@@ -9,7 +9,9 @@ import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.bouncycastle.asn1.x500.X500Name
@@ -165,7 +167,13 @@ object SelfSetup {
         set(Step.WAITING_FOR_CODE, "Waiting for the pairing code…")
     }
 
+    /** The pairing under way. */
+    @Volatile private var work: kotlinx.coroutines.Job? = null
+
     fun cancel() {
+        // Left the setup: no permission may be taken after that.
+        work?.cancel()
+        work = null
         deadline = 0L
         if (step != Step.DONE) set(Step.IDLE, "")
     }
@@ -180,7 +188,7 @@ object SelfSetup {
                 if (info == failedPairing) return
                 pairingPort = info.port
                 set(Step.PAIRING, "Pairing with this TV…")
-                scope.launch { pairThenGrant(app, info) }
+                work = scope.launch { pairThenGrant(app, info) }
             }
             Step.CONNECTING -> {
                 val addr = PairingScreen.connectAddress(texts) ?: return
@@ -204,6 +212,8 @@ object SelfSetup {
                 false
             }
         }
+        // The steps that talk to the TV can't be interrupted: look before each one that changes something.
+        currentCoroutineContext().ensureActive()
         if (!paired) {
             failedPairing = info
             deadline = System.currentTimeMillis() + WAIT_MS
@@ -233,11 +243,13 @@ object SelfSetup {
             }
             @Suppress("UNREACHABLE_CODE") false
         } ?: false
+        currentCoroutineContext().ensureActive()
         if (!connected) {
             return failAndReturn(context, "Paired, but could not connect. Keep Wireless debugging on and press Start again.")
         }
         set(Step.GRANTING, "Giving LiquidTV full control…")
         for (cmd in SelfSetupCommands.grants(context.packageName)) {
+            currentCoroutineContext().ensureActive()
             val out = runShell(adb, cmd)
             Log.i(TAG, "$cmd -> ${out.trim()}")
         }

@@ -2,7 +2,7 @@
 
 A home-screen launcher for Android TV / Google TV (Android 8+, built and tested on a 1 GB RAM Android 14 TV).
 
-- **For You / Trending / Apps / Live TV** home, with Play that opens the show inside Netflix, Prime Video, JioHotstar or SonyLIV
+- **For You / Live TV / Apps** home, with Trending inside For You, and Play that opens the show inside Netflix, Prime Video, JioHotstar or SonyLIV
 - **Jarvis & Friday**: two background helpers that look after the TV (Wi-Fi reconnect, internet health, storage, apps
   that hang or close by themselves), follow rules you speak ("keep the volume low after 10 at night"), ask before
   they restart an app, and report in plain Hindi what they really did
@@ -67,7 +67,8 @@ Then restart LiquidTV (press HOME). With `WRITE_SECURE_SETTINGS` it keeps the re
 *Strict* (HaGeZi Ultimate) or *AdGuard*.
 
 **Gemini assistant:** open Gemini on the top bar and add your own key with the 🔑 Key button
-(free key from [Google AI Studio](https://aistudio.google.com/apikey)). No key ships with the app.
+(free key from [Google AI Studio](https://aistudio.google.com/apikey)). No key ships with the app;
+yours is stored encrypted on the TV (Android Keystore).
 
 ## Jarvis & Friday: rules and stuck apps
 

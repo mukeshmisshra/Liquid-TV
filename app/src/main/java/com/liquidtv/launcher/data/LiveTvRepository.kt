@@ -8,6 +8,8 @@ import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -60,6 +62,8 @@ enum class LiveScope(val label: String) {
  * ones only).
  */
 enum class LiveFilter(val label: String) {
+    /** The owner's own list ([MyChannels]), filled apart from the playlists' groups. */
+    MINE("★ My Channels"),
     ALL("All"),
     NEWS("News"),
     BUSINESS("Business"),
@@ -75,6 +79,7 @@ enum class LiveFilter(val label: String) {
         if (!scope.includes(c)) return false
         val g = c.group.lowercase()
         return when (this) {
+            MINE -> false
             ALL -> true
             NEWS -> "news" in g || "business" in g
             // Business news only, following the scope button like every filter: Hindi (CNBC
@@ -120,7 +125,8 @@ object LiveTvRepository {
     @Volatile var channels: List<LiveChannel> = emptyList()
         private set
 
-    private val logoCache = object : LruCache<String, Bitmap>(3 * 1024 * 1024) {
+    /** Logos are kept at the size they are shown (~50 KB each), so this holds about eight rows of them. */
+    private val logoCache = object : LruCache<String, Bitmap>(2 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -145,6 +151,8 @@ object LiveTvRepository {
             val f = async { refreshFile(BUSINESS_URL, bizFile) }
             a.await(); b.await(); c.await(); d.await(); e.await(); f.await()
         }
+        // Nothing new came in: the list that is loaded is the same one, no need to read it all again.
+        if (!stale && channels.isNotEmpty()) return@withContext channels
         readAll(dir, stale)
     }
 
@@ -242,9 +250,8 @@ object LiveTvRepository {
         q = " " + normalize(q) + " "
         if (PLAY_WORDS.none { q.contains(" $it ") } && !q.contains(" channel ")) return null
         for (w in PLAY_WORDS + FILLER_WORDS) q = q.replace(" $w ", " ")
-        val wanted = q.replace(Regex("\\s+"), " ").trim()
+        val wanted = q.replace(SPACES, " ").trim()
         if (wanted.length < 2) return null
-        val list = channels
         // Filler words ("tv", "live"…) are taken out of the command, so take them out of channel
         // names too: "India TV lagao" → "india", and India TV's key is also "india".
         fun key(c: LiveChannel): String {
@@ -252,19 +259,20 @@ object LiveTvRepository {
             val core = (" $n ").let { var t = it; for (w in FILLER_WORDS) t = t.replace(" $w ", " "); t }.trim()
             return core.ifBlank { n }
         }
-        val exact = list.filter { key(it) == wanted || normalize(it.name) == wanted }
+        // Once per channel: this runs on the main thread, and each name used to be worked out up to four times.
+        val list = channels.map { it to key(it) }
+        val exact = list.filter { (c, k) -> k == wanted || normalize(c.name) == wanted }
         val pool = exact.ifEmpty {
             // "aaj tak news hd" still finds Aaj Tak, but only when every other word is a generic
             // one, so "rang de basanti play karo" doesn't start the channel called Rang.
-            val inside = list.filter {
-                val k = key(it)
+            val inside = list.filter { (_, k) ->
                 k.length >= 4 && " $wanted ".contains(" $k ") &&
                     " $wanted ".replace(" $k ", " ").trim().split(' ').filter { w -> w.isNotBlank() }.all { w -> w in GENERIC_WORDS }
             }
-            val longest = inside.maxOfOrNull { key(it).length } ?: return null
-            inside.filter { key(it).length == longest }
+            val longest = inside.maxOfOrNull { it.second.length } ?: return null
+            inside.filter { it.second.length == longest }
         }
-        return pool.sortedWith(compareByDescending<LiveChannel> { it.isHindi }.thenByDescending { qualityRank(it.quality) }).firstOrNull()
+        return pool.map { it.first }.sortedWith(compareByDescending<LiveChannel> { it.isHindi }.thenByDescending { qualityRank(it.quality) }).firstOrNull()
     }
 
     /** True when the command asks for the Live TV tab itself ("live channels", "free channels"). */
@@ -286,14 +294,24 @@ object LiveTvRepository {
         "लगाओ" to "lagao", "लगा दो" to "lagao", "चलाओ" to "chalao", "चला दो" to "chalao", "दिखाओ" to "dikhao", "खोलो" to "kholo"
     )
 
-    suspend fun loadLogo(url: String, maxW: Int, maxH: Int, context: Context): Bitmap? = withContext(Dispatchers.IO) {
-        if (url.isBlank()) return@withContext null
-        logoCache.get(url)?.let { return@withContext it }
+    /** A few logos at a time: a fast scroll asked for hundreds at once, and one dead server held every thread. */
+    private val logoTurns = Semaphore(4)
+
+    /** The logo, no bigger than [maxW] x [maxH]. A card that scrolled away cancels its wait. */
+    suspend fun loadLogo(url: String, maxW: Int, maxH: Int, context: Context): Bitmap? {
+        if (url.isBlank()) return null
+        return logoCache.get(url) ?: logoTurns.withPermit { logoCache.get(url) ?: readLogo(url, maxW, maxH, context) }
+    }
+
+    private suspend fun readLogo(url: String, maxW: Int, maxH: Int, context: Context): Bitmap? = withContext(Dispatchers.IO) {
         val file = File(File(context.cacheDir, "live_logos").apply { mkdirs() }, url.hashCode().toUInt().toString(16) + ".img")
-        val bytes = if (file.exists() && file.length() > 64) file.readBytes()
-        else downloadBytes(url)?.also { try { file.writeBytes(it) } catch (_: Exception) { } }
-        bytes ?: return@withContext null
-        decode(bytes, maxW, maxH)?.also { logoCache.put(url, it) }
+        if (file.exists() && file.length() > 64) {
+            decode(file.readBytes(), maxW, maxH)?.let { logoCache.put(url, it); return@withContext it }
+            // Saved, but not a picture (half a file, or a web page sent in its place): asked for once more.
+            file.delete()
+        }
+        val bytes = downloadBytes(url) ?: return@withContext null
+        decode(bytes, maxW, maxH)?.also { logoCache.put(url, it); WholeFile.save(file, bytes) }
     }
 
     fun trimMemory() = logoCache.evictAll()
@@ -316,9 +334,10 @@ object LiveTvRepository {
     /**
      * The channel itself, else another stream of the same channel (e.g. its HD feed), whichever
      * answers first; null when every stream is gone. Only a missing page or no connection counts
-     * as dead: a "forbidden" answer can still play in VLC, so those are tried anyway.
+     * as dead: a "forbidden" answer can still play in VLC, so those are tried anyway. Not [online]:
+     * nothing answers then, which says nothing about a channel, so none is marked "Offline".
      */
-    suspend fun firstWorkingStream(ch: LiveChannel): LiveChannel? = withContext(Dispatchers.IO) {
+    suspend fun firstWorkingStream(ch: LiveChannel, online: Boolean = true): LiveChannel? = withContext(Dispatchers.IO) {
         val key = sameChannelKey(ch.name)
         val others = channels.filter { it !== ch && it.streamUrl != ch.streamUrl && sameChannelKey(it.name) == key }
             .sortedByDescending { qualityRank(it.quality) }
@@ -329,13 +348,13 @@ object LiveTvRepository {
                 deadSince.remove(c.streamUrl)
                 return@withContext c
             }
-            deadSince[c.streamUrl] = System.currentTimeMillis()
+            if (online) deadSince[c.streamUrl] = System.currentTimeMillis()
             Log.i(TAG, "Offline: ${c.name} ${c.streamUrl}")
         }
         null
     }
 
-    private fun sameChannelKey(name: String) = normalize(name).removeSuffix(" hd").removeSuffix(" sd").trim()
+    internal fun sameChannelKey(name: String) = normalize(name).removeSuffix(" hd").removeSuffix(" sd").trim()
 
     private fun isReachable(url: String): Boolean {
         // The launcher doesn't allow plain-http traffic (usesCleartextTraffic=false), so an http
@@ -404,16 +423,23 @@ object LiveTvRepository {
         return usable.filter { it.streamUrl in best }.distinctBy { it.streamUrl }
     }
 
+    // Made once: a new pattern for every line of the lists meant tens of thousands at each start.
+    private val QUALITY = Regex("""\((\d{3,4}p)\)""")
+    private val BRACKETS = Regex("""\[[^\]]*\]""")
+    private val SPACES = Regex("\\s+")
+
     private fun channelFrom(info: String, url: String): LiveChannel? {
         if (!url.startsWith("http")) return null
         val title = info.substringAfterLast("\",", "").ifBlank { info.substringAfterLast(",") }.trim()
         if (title.contains("[Geo-blocked]", ignoreCase = true)) return null
-        val quality = Regex("""\((\d{3,4}p)\)""").find(title)?.groupValues?.get(1).orEmpty()
-        val name = title.replace(Regex("""\(\d{3,4}p\)"""), "")
-            .replace(Regex("""\[[^\]]*\]"""), "")
-            .replace(Regex("\\s+"), " ").trim()
+        val quality = QUALITY.find(title)?.groupValues?.get(1).orEmpty()
+        val name = title.replace(QUALITY, "").replace(BRACKETS, "").replace(SPACES, " ").trim()
         if (name.isBlank()) return null
-        fun attr(key: String) = Regex("""$key="([^"]*)"""").find(info)?.groupValues?.get(1).orEmpty()
+        fun attr(key: String): String {
+            val from = info.indexOf("$key=\"").takeIf { it >= 0 }?.plus(key.length + 2) ?: return ""
+            val to = info.indexOf('"', from)
+            return if (to < 0) "" else info.substring(from, to)
+        }
         return LiveChannel(
             name = name,
             logoUrl = attr("tvg-logo"),
@@ -455,7 +481,15 @@ object LiveTvRepository {
         }
     }
 
-    private fun normalize(s: String) = s.lowercase().replace(Regex("[^a-z0-9\\u0900-\\u097F ]"), " ").replace(Regex("\\s+"), " ").trim()
+    /** Lower case, letters and digits only, single spaces. By hand: it runs for every channel, on the main thread too. */
+    internal fun normalize(s: String): String {
+        val out = StringBuilder(s.length)
+        for (ch in s.lowercase()) {
+            val c = if (ch in 'a'..'z' || ch in '0'..'9' || ch in '\u0900'..'\u097F') ch else ' '
+            if (c != ' ' || (out.isNotEmpty() && out.last() != ' ')) out.append(c)
+        }
+        return out.trimEnd().toString()
+    }
 
     private fun qualityRank(q: String) = q.removeSuffix("p").toIntOrNull() ?: 0
 
@@ -480,13 +514,23 @@ object LiveTvRepository {
         }
     }
 
+    /** The size of a [w] x [h] picture once it fits inside [maxW] x [maxH]; never enlarged. */
+    internal fun fitInside(w: Int, h: Int, maxW: Int, maxH: Int): Pair<Int, Int> {
+        if (w <= 0 || h <= 0) return 1 to 1
+        val scale = minOf(1f, maxW.toFloat() / w, maxH.toFloat() / h)
+        return (w * scale).toInt().coerceAtLeast(1) to (h * scale).toInt().coerceAtLeast(1)
+    }
+
     private fun decode(bytes: ByteArray, reqW: Int, reqH: Int): Bitmap? = try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val (w, h) = fitInside(bounds.outWidth, bounds.outHeight, reqW, reqH)
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= reqW && bounds.outHeight / (sample * 2) >= reqH) sample *= 2
+        while (bounds.outWidth / (sample * 2) >= w && bounds.outHeight / (sample * 2) >= h) sample *= 2
         // ARGB so transparent logos stay transparent on the glass cards.
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        if (bmp == null || (bmp.width <= w && bmp.height <= h)) bmp
+        else Bitmap.createScaledBitmap(bmp, w, h, true).also { if (it !== bmp) bmp.recycle() }
     } catch (_: Exception) {
         null
     }

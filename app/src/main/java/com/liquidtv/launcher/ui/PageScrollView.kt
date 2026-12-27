@@ -12,6 +12,12 @@ import android.widget.ScrollView
  *
  * Down: on to the next section start, as long as the focused row keeps its own heading on screen.
  * Up: to the start of the focused row's section, so its heading (or the whole hero) shows again.
+ *
+ * [ownScreen] (top to bottom) is a section that is a screen by itself: it is shown from its start and
+ * doesn't move while the remote is in it.
+ *
+ * [tail] is the last section and where the page starts while the remote is in it: at the row above,
+ * whole, where the page used to end with that part's first row cut in half.
  */
 internal fun snappedScroll(
     scrollY: Int,
@@ -20,8 +26,12 @@ internal fun snappedScroll(
     focusBottom: Int,
     sectionTops: List<Int>,
     viewport: Int,
-    maxScroll: Int
+    maxScroll: Int,
+    ownScreen: IntRange? = null,
+    tail: Pair<Int, Int>? = null
 ): Int {
+    if (ownScreen != null && focusTop in ownScreen) return minOf(ownScreen.first, maxScroll) - scrollY
+    if (tail != null && focusTop >= tail.first) return minOf(tail.second, maxScroll) - scrollY
     if (delta == 0) return 0
     val own = sectionTops.lastOrNull { it <= focusTop } ?: return delta
     if (delta > 0) {
@@ -42,6 +52,46 @@ class PageScrollView(context: Context) : ScrollView(context) {
     /** The views that start a section, top to bottom, all direct children of the page's column. */
     var sections: List<View> = emptyList()
 
+    /** The section that is shown whole, from its start, while the remote is anywhere in it. */
+    var ownScreen: View? = null
+
+    /** A row inside [ownScreen]: the page starts here while the remote is in the last section. */
+    var tailFrom: View? = null
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        if (tail() != null) post { fitTail() }
+    }
+
+    /** Top of the last section, and of the row the page starts with then; null when [ownScreen] is the last one. */
+    private fun tail(): Pair<Int, Int>? {
+        val own = ownScreen?.takeIf { it.visibility == View.VISIBLE } ?: return null
+        val from = tailFrom?.takeIf { it.visibility == View.VISIBLE } ?: return null
+        val last = sections.lastOrNull { it.visibility == View.VISIBLE }?.takeIf { it !== own } ?: return null
+        return last.top to own.top + from.top
+    }
+
+    /** Room under the last section, so that the page can start at [tailFrom]. */
+    private fun fitTail() {
+        val (lastTop, start) = tail() ?: return
+        val last = sections.lastOrNull { it.visibility == View.VISIBLE } ?: return
+        val room = height - paddingTop - paddingBottom - (getChildAt(0)?.paddingBottom ?: 0) - (lastTop - start)
+        if (height > 0 && last.minimumHeight != room.coerceAtLeast(0)) last.minimumHeight = room.coerceAtLeast(0)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        post { fitOwnScreen() }
+    }
+
+    /** With nothing below it, [ownScreen] must be a screen high, or the page would end before its start is at the top. */
+    fun fitOwnScreen() {
+        val own = ownScreen ?: return
+        val isLast = sections.lastOrNull { it.visibility == View.VISIBLE } === own
+        val fill = if (isLast && height > 0) height - paddingTop - paddingBottom - (getChildAt(0)?.paddingBottom ?: 0) else 0
+        if (own.minimumHeight != fill) own.minimumHeight = fill
+    }
+
     override fun computeScrollDeltaToGetChildRectOnScreen(rect: Rect): Int {
         val focusTop = rect.top
         val focusBottom = rect.bottom
@@ -52,6 +102,7 @@ class PageScrollView(context: Context) : ScrollView(context) {
         // The first section starts at the very top of the page, its padding included.
         val tops = sections.filter { it.visibility == View.VISIBLE }.mapIndexed { i, v -> if (i == 0) 0 else v.top }
         val viewport = height - paddingTop - paddingBottom
-        return snappedScroll(scrollY, delta, focusTop, focusBottom, tops, viewport, (content.height - viewport).coerceAtLeast(0))
+        return snappedScroll(scrollY, delta, focusTop, focusBottom, tops, viewport,
+            (content.height - viewport).coerceAtLeast(0), ownScreen?.takeIf { it.visibility == View.VISIBLE }?.let { it.top until it.bottom }, tail())
     }
 }

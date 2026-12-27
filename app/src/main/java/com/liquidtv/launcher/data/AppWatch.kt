@@ -123,7 +123,18 @@ object AppWatch {
 
     fun all(context: Context): List<AppCase> = synchronized(lock) {
         val root = AgentStore.load(context.filesDir, FILE_NAME)
-        root.keys().asSequence().mapNotNull { k -> root.optJSONObject(k)?.let { fromJson(k, it) } }.toList()
+        root.keys().asSequence().filter { isOwnersApp(context, it) }.mapNotNull { k -> root.optJSONObject(k)?.let { fromJson(k, it) } }.toList()
+    }
+
+    /**
+     * An app the owner can open. The TV's own hidden parts (mtktvapi_agent, its tuner service) come and
+     * go by themselves; as "an app that keeps closing" they could be neither found nor repaired.
+     */
+    private fun isOwnersApp(context: Context, pkg: String): Boolean = try {
+        val pm = context.packageManager
+        (pm.getLeanbackLaunchIntentForPackage(pkg) ?: pm.getLaunchIntentForPackage(pkg)) != null
+    } catch (_: Exception) {
+        false
     }
 
     private fun change(context: Context, pkg: String, f: (AppCase) -> AppCase) = synchronized(lock) {
@@ -214,7 +225,7 @@ object AppWatch {
             if (was == null) return
             val since = frontSinceMs
             stopLoading(null)
-            if (now - lastBoxMs > 15_000 && closedByItself(since, now, RemoteButtonService.lastKeyMs, screenChangedMs, ownMoveMs, homeKeyKnown(context))) {
+            if (now - lastBoxMs > 15_000 && isOwnersApp(context, was) && closedByItself(since, now, RemoteButtonService.lastKeyMs, screenChangedMs, ownMoveMs, homeKeyKnown(context))) {
                 file(context, was, Trouble.CLOSED)
                 Notices.tell(context, "closed:$was", "${label(context, was)} अपने-आप बंद हो गया।${if (isLow(context)) " TV की memory कम पड़ गई थी।" else ""}", Notices.Level.SOON)
             }

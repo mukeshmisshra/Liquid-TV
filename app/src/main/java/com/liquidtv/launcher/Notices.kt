@@ -3,6 +3,7 @@ package com.liquidtv.launcher
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.liquidtv.launcher.data.Consent
 import com.liquidtv.launcher.data.OwnerRules
@@ -27,8 +28,11 @@ object Notices {
     private class Item(
         val key: String, val text: String, val level: Level, val atMs: Long, val topic: Consent.Topic? = null, val overShow: Boolean = false,
         val stillTrue: () -> Boolean = { true }, val yesLabel: String = "हाँ", val noLabel: String = "नहीं", val showMs: Long = 9_000L,
-        val onAnswer: ((Consent.Answer) -> Unit)? = null
-    )
+        val countdown: Boolean = false, val onAnswer: ((Consent.Answer) -> Unit)? = null
+    ) {
+        /** The TV was switched off meanwhile: whatever the card was counting down to is off. */
+        var calledOff = false
+    }
 
     enum class Verdict { SHOW, WAIT, DROP }
 
@@ -59,6 +63,8 @@ object Notices {
     private var current: Item? = null
     private const val PREFS = "agent_notices"
     private const val SAME_MS = 20 * 3600_000L
+    private const val COUNTDOWN_KEEP_MS = 5 * 60_000L
+    private const val KEEP_TRYING_MS = 3 * 3600_000L
 
     /** Shown at most once in 20 hours per [key]. */
     fun tell(context: Context, key: String, text: String, level: Level, showMs: Long = 9_000L) =
@@ -81,8 +87,23 @@ object Notices {
     }
 
     /** A card with one button that calls something off; [onTime] runs when it isn't pressed. */
-    fun countdown(context: Context, key: String, text: String, cancelLabel: String, showMs: Long, onTime: (cancelled: Boolean) -> Unit) =
-        add(context, Item(key, text, Level.OWNERS, System.currentTimeMillis(), yesLabel = cancelLabel, noLabel = "", showMs = showMs) { a -> onTime(a == Consent.Answer.YES) })
+    fun countdown(context: Context, key: String, text: String, cancelLabel: String, showMs: Long, onTime: (cancelled: Boolean) -> Unit) {
+        // Clocks that stand still while the TV sleeps cannot tell how old this is.
+        val asked = SystemClock.elapsedRealtime()
+        add(context, Item(key, text, Level.OWNERS, System.currentTimeMillis(), stillTrue = { SystemClock.elapsedRealtime() - asked < COUNTDOWN_KEEP_MS },
+            yesLabel = cancelLabel, noLabel = "", showMs = showMs, countdown = true) { a -> onTime(a == Consent.Answer.YES) })
+    }
+
+    /**
+     * The TV went to sleep: nothing is left to count down to. The minute used to stand still with the
+     * TV and run out after the next switch-on, which put it straight back to sleep.
+     */
+    fun dropCountdowns() {
+        handler.post {
+            waiting.removeAll { it.countdown }
+            current?.takeIf { it.countdown }?.let { it.calledOff = true; RemoteButtonService.closeNotice() }
+        }
+    }
 
     private fun add(context: Context, item: Item) {
         val app = context.applicationContext
@@ -110,18 +131,25 @@ object Notices {
             val v = if (!item.stillTrue()) Verdict.DROP
                 else Gate.decide(item.level, item.onAnswer != null, item.overShow, screenOn, watching, quiet, now - RemoteButtonService.lastKeyMs, shownToday(context), now - item.atMs)
             if (v == Verdict.WAIT) continue
+            // Could not be shown just now (the picture popup is open): it keeps its place for the next try.
+            if (v == Verdict.SHOW && !show(context, item)) {
+                if (now - item.atMs > KEEP_TRYING_MS) waiting.remove(item)
+                continue
+            }
             waiting.remove(item)
             Log.i(TAG, "$v ${item.key}: ${item.text}")
-            if (v == Verdict.SHOW && show(context, item)) return
+            if (v == Verdict.SHOW) return
         }
         if (waiting.isNotEmpty()) handler.postDelayed(retry, 5_000L)
     }
 
     private fun show(context: Context, item: Item): Boolean {
         val answered = item.onAnswer
+        val since = SystemClock.elapsedRealtime()
         val shown = RemoteButtonService.showNotice(item.text, if (answered == null) emptyList() else listOf(item.yesLabel, item.noLabel).filter { it.isNotBlank() }, item.showMs) { index ->
             current = null
-            answered?.invoke(when (index) { 0 -> Consent.Answer.YES; 1 -> Consent.Answer.NO; else -> Consent.Answer.NONE })
+            val tooLate = item.countdown && (item.calledOff || SystemClock.elapsedRealtime() - since > item.showMs + 20_000L)
+            if (!tooLate) answered?.invoke(when (index) { 0 -> Consent.Answer.YES; 1 -> Consent.Answer.NO; else -> Consent.Answer.NONE })
             handler.postDelayed(retry, 1_500L)
         }
         if (!shown) return false

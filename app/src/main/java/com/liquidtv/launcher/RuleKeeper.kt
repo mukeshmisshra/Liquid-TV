@@ -41,7 +41,7 @@ object RuleKeeper {
             when (i?.action) {
                 // The clock may have moved past a night, evening or morning change while the TV slept.
                 Intent.ACTION_SCREEN_ON -> { RemoteButtonService.service()?.checkTimeOfDay(); AppWatch.onScreen(true); c?.let { YouTubeAdSkip.onScreen(it); TvGuardianAgent.onScreen(it, true) }; handler.removeCallbacks(tick); handler.postDelayed(tick, 6_000L) }
-                Intent.ACTION_SCREEN_OFF -> { AppWatch.onScreen(false); c?.let { YouTubeAdSkip.onScreen(it); TvGuardianAgent.onScreen(it, false) } }
+                Intent.ACTION_SCREEN_OFF -> { Notices.dropCountdowns(); AppWatch.onScreen(false); c?.let { YouTubeAdSkip.onScreen(it); TvGuardianAgent.onScreen(it, false) } }
                 Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> refresh()
                 VOLUME_CHANGED -> onVolumeChanged()
             }
@@ -135,11 +135,13 @@ object RuleKeeper {
     fun stepFor(percent: Int, max: Int): Int = (percent * max / 100).coerceIn(1, max)
 
     private fun lowerVolume(c: Context, r: OwnerRules.Rule, windowDay: Long) {
-        OwnerRules.update(c, r.copy(lastRunDay = windowDay))
         val am = audio(c) ?: return
+        // Muted: nothing to turn down yet. The rule stays due, so it still holds once the sound is back.
+        if (am.isStreamMute(AudioManager.STREAM_MUSIC)) return
+        OwnerRules.update(c, r.copy(lastRunDay = windowDay))
         val target = stepFor(r.value, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
         val now = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        if (now <= target || am.isStreamMute(AudioManager.STREAM_MUSIC)) return
+        if (now <= target) return
         overruled = null
         // Down in small steps, so a show does not suddenly go quiet.
         val steps = (now - 1 downTo target).toList()
@@ -158,6 +160,8 @@ object RuleKeeper {
             if (r.kind != Kind.VOLUME_MAX) continue
             val w = OwnerRules.windowDay(r, day, min) ?: continue
             val am = audio(c) ?: return
+            // The sound came back on inside the rule's hours: now is the time for it.
+            if (r.lastRunDay != w && !am.isStreamMute(AudioManager.STREAM_MUSIC)) refresh()
             if (r.lastRunDay != w || am.getStreamVolume(AudioManager.STREAM_MUSIC) <= stepFor(r.value, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))) continue
             val mark = "${r.id}:$w"
             if (overruled == mark) continue

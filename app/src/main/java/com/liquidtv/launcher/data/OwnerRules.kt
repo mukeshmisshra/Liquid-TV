@@ -148,7 +148,10 @@ object OwnerRules {
             TODAY.containsMatchIn(s) || TOMORROW.containsMatchIn(s) -> Days.ONCE
             else -> default
         }
-        fun once(d: Days, at: Int) = if (d != Days.ONCE) 0L else if (TOMORROW.containsMatchIn(s) || at <= nowMin) today + 1 else today
+        // "Kal subah 6 baje tak" names tomorrow for its end: that night begins today.
+        val endsTomorrow = t.size == 1 && t[0].after in setOf("tak", "तक", "till", "until")
+        fun once(d: Days, from: Int, to: Int = from) =
+            if (d != Days.ONCE) 0L else onceDay(from, to, today, nowMin, TOMORROW.containsMatchIn(s) && !(endsTomorrow && from > to))
         fun window(defaultTo: Int): Pair<Int, Int> = when {
             // "10 baje se 6 baje tak": the first six o'clock after ten.
             t.size >= 2 -> t[0].min to if (t[1].bare) (t[1].min % 720).let { a -> listOf(a, a + 720).minByOrNull { Math.floorMod(it - t[0].min - 1, 1440) }!! } else t[1].min
@@ -171,13 +174,13 @@ object OwnerRules {
             val outside = StringBuilder(s).also { b -> t.reversed().forEach { b.setRange(it.range.first, it.range.last + 1, " ") } }
             val pct = Regex("""(\d{1,3})\s*(?:%|percent|प्रतिशत|se|से|tak|तक|par|pe|पर|above|\s*$)""").find(outside)?.groupValues?.get(1)?.toInt()
             val d = days(Days.ALL)
-            return Rule(Kind.VOLUME_MAX, from, to, d, value = (pct ?: 30).coerceIn(5, 95), day = once(d, to.takeIf { it > from } ?: 1440))
+            return Rule(Kind.VOLUME_MAX, from, to, d, value = (pct ?: 30).coerceIn(5, 95), day = once(d, from, to))
         }
         if (NOTICES.containsMatchIn(s) && DONT.containsMatchIn(s)) {
-            if (t.isEmpty()) return Rule(Kind.NO_NOTICES, 0, 1440, days(Days.ALL), day = today)
+            if (t.isEmpty()) return days(Days.ALL).let { Rule(Kind.NO_NOTICES, 0, 1440, it, day = if (it == Days.ONCE) once(it, 0, 1440) else today) }
             val (from, to) = window(7 * 60)
             val d = days(Days.ALL)
-            return Rule(Kind.NO_NOTICES, from, to, d, day = once(d, to.takeIf { it > from } ?: 1440))
+            return Rule(Kind.NO_NOTICES, from, to, d, day = once(d, from, to))
         }
         if (NEVER.containsMatchIn(s) && DONT.containsMatchIn(s) && OFF.containsMatchIn(s) && t.isEmpty()) {
             val name = s.replace(NEVER, " ").replace(DONT, " ").replace(OFF, " ").replace(APP_WORD, " ")
@@ -197,6 +200,18 @@ object OwnerRules {
             return Rule(Kind.OPEN_APP_AT, t[0].min, t[0].min, d, arg = app.first, label = app.second, day = once(d, t[0].min))
         }
         return null
+    }
+
+    /**
+     * The day a one-time rule belongs to, by the day it begins: a window that holds right now began
+     * today or, after midnight, yesterday; any other begins at its next start. [tomorrow]: the owner said so.
+     */
+    fun onceDay(from: Int, to: Int, today: Long, nowMin: Int, tomorrow: Boolean = false): Long = when {
+        tomorrow -> today + 1
+        to - from >= 1440 || nowMin < from && from <= to -> today
+        from > to -> if (nowMin < to) today - 1 else today
+        nowMin < to -> today
+        else -> today + 1
     }
 
     /** The first time after [nowMin] that a clock shows this hour, morning or evening. */
@@ -224,9 +239,10 @@ object OwnerRules {
 
     /**
      * A rule Gemini understood where [parse] did not: `[RULE: VOLUME_MAX | from=22:00 | to=06:00 |
-     * days=ALL | value=30]`. Anything outside the known kinds and bounds is dropped.
+     * days=ALL | value=30]`. Anything outside the known kinds and bounds is dropped. [asked]: the owner's
+     * own words, because the tag can't say "tomorrow".
      */
-    fun parseTag(tag: String, today: Long, nowMin: Int, findApp: (String) -> Pair<String, String>? = { null }): Rule? {
+    fun parseTag(tag: String, today: Long, nowMin: Int, asked: String = "", findApp: (String) -> Pair<String, String>? = { null }): Rule? {
         val parts = tag.split('|').map { it.trim() }
         val kind = Kind.values().firstOrNull { it.name.equals(parts.firstOrNull(), true) } ?: return null
         val f = parts.drop(1).mapNotNull { p -> p.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0].trim().lowercase() to it[1].trim() } }.toMap()
@@ -241,7 +257,7 @@ object OwnerRules {
         val start = from ?: 0
         val to = clock("to") ?: when (kind) { Kind.VOLUME_MAX -> 360; Kind.NO_NOTICES -> if (from == null) 1440 else 420; else -> start }
         return Rule(kind, start, to, d, (f["value"]?.filter { it.isDigit() }?.toIntOrNull() ?: 30).coerceIn(5, 95), app?.first ?: text, app?.second.orEmpty(),
-            if (d == Days.ONCE) (if (start <= nowMin) today + 1 else today) else 0L)
+            if (d == Days.ONCE) onceDay(start, to, today, nowMin, TOMORROW.containsMatchIn(tidy(asked))) else 0L)
     }
 
     // ---------- saying it back ----------
@@ -362,12 +378,12 @@ object OwnerRules {
     }
 
     /** Applies Gemini's [RULE: ...] tags and returns the text without them. */
-    fun applyTags(context: Context, text: String, findApp: (String) -> Pair<String, String>?): String {
+    fun applyTags(context: Context, text: String, asked: String = "", findApp: (String) -> Pair<String, String>?): String {
         val c = java.util.Calendar.getInstance()
         val min = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
         val tag = Regex("""\[RULE:\s*([^\]]+)\]""", RegexOption.IGNORE_CASE)
         val tags = tag.findAll(text).map { it.groupValues[1] }.toList()
-        val added = tags.mapNotNull { parseTag(it, TrustRecord.today(), min, findApp) }.map { add(context, it) }
+        val added = tags.mapNotNull { parseTag(it, TrustRecord.today(), min, asked, findApp) }.map { add(context, it) }
         val left = text.replace(tag, "").trim()
         // Said yes to, but not a rule the app can keep: do not let the promise stand.
         return if (tags.isNotEmpty() && added.isEmpty()) "$left यह नियम सेव नहीं हो पाया, समय के साथ दोबारा कहिए।".trim() else left

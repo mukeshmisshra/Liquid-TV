@@ -127,9 +127,6 @@ object TasteProfile {
         watchedIds.toList().takeLast(30).mapNotNull(catalogTitle).joinToString(", ")
     }
 
-    /** Most recently played first. */
-    fun recentlyPlayedIds(): List<String> = synchronized(lock) { playedIds.reversed().filterNot { it in watchedIds } }
-
     fun isRecentlyPlayed(title: String): Boolean = synchronized(lock) { recent.takeLast(8).contains(title) }
 
     /** Short English summary for Gemini prompts. */

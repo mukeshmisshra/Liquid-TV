@@ -440,7 +440,7 @@ object TvGuardianAgent {
                     // Things the owner notices are theirs to allow, until they have said yes three times.
                     val topic = OWNERS_CALL[action]
                     if (topic != null) {
-                        val needed = if (action == "PROTECT_VOLUME_SAFE") diag.musicVolumePct > 92 && !diag.isMuted else diag.screenTimeoutMs < 1_200_000
+                        val needed = if (action == "PROTECT_VOLUME_SAFE") isTooLoud(context) else diag.screenTimeoutMs < 1_200_000
                         val next = Consent.next(context, topic)
                         if (!needed || next == Consent.Next.LEAVE) {
                             AgentTeam.recordJobResult(context, "Jarvis", action, if (needed) "not run: the owner said no to this" else "not needed")
@@ -462,7 +462,8 @@ object TvGuardianAgent {
             }
             // Jobs Friday handed to Jarvis (low storage, low RAM, Wi-Fi without internet) run now,
             // in the same cycle, from his safe list only.
-            val handedOver = AgentTeam.takeJobs(context, "Jarvis").map { it.job }.filter { it in AgentTeam.JARVIS_JOBS }.toSet()
+            val jobs = AgentTeam.takeJobs(context, "Jarvis").filter { it.job in AgentTeam.JARVIS_JOBS }
+            val handedOver = jobs.map { it.job }.toSet()
             val helped = mutableListOf<String>()
             // One job at a time, so Friday hears exactly what came of each of her asks.
             for (job in handedOver) {
@@ -477,6 +478,10 @@ object TvGuardianAgent {
                 AgentTeam.recordJobResult(context, "Friday", job,
                     if (did.isEmpty()) "Jarvis ran it, nothing needed changing" else "done: ${did.joinToString(", ")}")
                 helped += did
+                // An experiment on something unusual; it can only be the cure when it changed something.
+                jobs.filter { it.job == job }.forEach { j ->
+                    Normal.Measure.values().firstOrNull { j.why.startsWith("${it.bugId}:") }?.let { Normal.tried(context, it, job, changed = did.isNotEmpty()) }
+                }
             }
             if (helped.isNotEmpty()) {
                 AgentTeam.recordTurn(context, "Jarvis", helped.map { "$it (Friday asked)" }, "Did what Friday asked: ${helped.joinToString(", ")}")
@@ -527,7 +532,30 @@ object TvGuardianAgent {
     private fun askOwner(context: Context, action: String, topic: Consent.Topic, diag: TvDiagnostics, onYes: () -> Unit) {
         val text = if (action == "PROTECT_VOLUME_SAFE") "आवाज़ ${diag.musicVolumePct}% पर है, जो speakers और कानों के लिए बहुत तेज़ है। 75% कर दें?"
             else "TV बिना बटन दबाए ${diag.screenTimeoutMs / 60_000} मिनट में बंद हो जाता है। इसे 30 मिनट कर दें?"
-        com.liquidtv.launcher.Notices.ask(context, topic, text, onYes = onYes)
+        val stillTrue = { action != "PROTECT_VOLUME_SAFE" || isTooLoud(context) }
+        com.liquidtv.launcher.Notices.ask(context, topic, text, stillTrue = stillTrue, onYes = onYes)
+    }
+
+    /** The files the launcher can fetch again. The film lists and the wallpaper stay: without them the home screen comes up empty. */
+    private fun ownCacheFiles(context: Context) = context.cacheDir.walkBottomUp()
+        .filter { it.isFile && !it.name.startsWith("discover_") && !it.name.startsWith("google_tv_backdrop") }.toList()
+
+    /**
+     * Every poster has to come down again afterwards, so at most once a day, only where it gives a
+     * useful amount back, and not once it has failed three times: on a TV that is simply full this
+     * used to empty the poster cache at every check, for nothing.
+     */
+    private fun mayClearOwnCache(context: Context): Boolean {
+        val key = "STORAGE:CLEAR_OWN_CACHE"
+        return AgentBrain.recentRuns(context, key, 24 * 3600_000L) == 0 && AgentBrain.failsInARow(context, key) < 3 &&
+            ownCacheFiles(context).sumOf { it.length() } >= 15L * 1024 * 1024
+    }
+
+    /** How loud the TV is right now: the reading at the start of a check can be minutes old by the time it is acted on. */
+    private fun isTooLoud(context: Context): Boolean {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return !audio.isStreamMute(AudioManager.STREAM_MUSIC) && audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max > 92
     }
 
     /** This check's readings go into what is normal for this TV; what ended is learned from. */
@@ -582,7 +610,7 @@ object TvGuardianAgent {
                 com.liquidtv.launcher.Notices.tell(context, "ram", "TV की memory बहुत कम बची है। सबसे ज़्यादा असर $name का है, काम न हो तो उसे हटा दें।", com.liquidtv.launcher.Notices.Level.SOON)
             }
         }
-        if (!reach("STORAGE", listOf("SWEEP_STALE_CACHE", "CLEAR_OWN_CACHE", "FREE_APP_CACHES")) { TvSenses.freeStorageMb(context) >= BugHunter.LOW_STORAGE_MB }) {
+        if (!reach("STORAGE", listOfNotNull("SWEEP_STALE_CACHE", "CLEAR_OWN_CACHE".takeIf { mayClearOwnCache(context) }, "FREE_APP_CACHES")) { TvSenses.freeStorageMb(context) >= BugHunter.LOW_STORAGE_MB }) {
             val big = TvSenses.biggestApps(context, 2).joinToString(", ") { "${it.first} (${it.second} MB)" }
             com.liquidtv.launcher.Notices.tell(context, "storage", "TV में सिर्फ़ ${TvSenses.freeStorageMb(context)} MB जगह बची है। जो app काम का न हो उसे हटा दें।${if (big.isBlank()) "" else " सबसे बड़े: $big।"}",
                 com.liquidtv.launcher.Notices.Level.SOON, showMs = 14_000L)
@@ -658,19 +686,10 @@ object TvGuardianAgent {
         } catch (_: Exception) {
         }
 
-        val cacheDir = File(context.cacheDir, "posters_v2")
-        val staleDays = staleCacheDays(context, (freeGb * 1024).toLong())
-        val cutoff = System.currentTimeMillis() - staleDays * 24L * 60 * 60_000L
-        var cacheFiles = 0
-        var staleFiles = 0
-        var cacheBytes = 0L
-        cacheDir.listFiles()?.forEach { f ->
-            if (f.isFile) {
-                cacheFiles++
-                cacheBytes += f.length()
-                if (f.lastModified() < cutoff) staleFiles++
-            }
-        }
+        val cached = cachedPictures(context)
+        val cacheFiles = cached.size
+        val cacheBytes = cached.sumOf { it.length() }
+        val staleFiles = stalePictures(context, (freeGb * 1024).toLong()).size
 
         val cr = context.contentResolver
         val animScale = try { Settings.Global.getFloat(cr, Settings.Global.WINDOW_ANIMATION_SCALE, 1f) } catch (_: Exception) { 1f }
@@ -712,7 +731,7 @@ object TvGuardianAgent {
         val report = buildString {
             append("- RAM: ${availMb}MB free / ${totalMb}MB total (lowMemory=${mi.lowMemory})\n")
             append("- Storage: ${String.format(Locale.US, "%.2f", freeGb)}GB free / ${String.format(Locale.US, "%.2f", totalGb)}GB total\n")
-            append("- Poster Cache: $cacheFiles files (${cacheBytes / 1024}KB), $staleFiles stale >${staleDays}d\n")
+            append("- Poster Cache: $cacheFiles files (${cacheBytes / 1024}KB), $staleFiles stale >${staleCacheDays(context, (freeGb * 1024).toLong())}d\n")
             append("- Network: $netInfo, wifiSleepPolicy=$wifiSleep\n")
             append("- AdBlock DNS: ${AdBlockController.currentLabel(context)}, AnimationScale=$animScale\n")
             append("- LocationMode=$locationMode, CachedCity=${city.ifBlank { "none" }}\n")
@@ -746,6 +765,21 @@ object TvGuardianAgent {
         if (freeMb < BugHunter.LOW_STORAGE_MB || AgentBrain.storageDaysLeft(context, BugHunter.LOW_STORAGE_MB) != null) 1
         else AgentBrain.policy(context, AgentBrain.Tunable.STALE_CACHE_DAYS)
 
+    private const val POSTERS = "posters_v2"
+    private const val LOGOS = "live_logos"
+
+    /** Posters and channel logos saved on the TV. */
+    private fun cachedPictures(context: Context, folders: List<String> = listOf(POSTERS, LOGOS)): List<File> =
+        folders.flatMap { File(context.cacheDir, it).listFiles().orEmpty().toList() }.filter { it.isFile }
+
+    /** The ones old enough to go. A channel's logo hardly ever changes, so it stays a month unless storage is short. */
+    private fun stalePictures(context: Context, freeMb: Long): List<File> {
+        val days = staleCacheDays(context, freeMb)
+        fun olderThan(d: Int) = System.currentTimeMillis() - d * 24L * 60 * 60_000L
+        return cachedPictures(context, listOf(POSTERS)).filter { it.lastModified() < olderThan(days) } +
+            cachedPictures(context, listOf(LOGOS)).filter { it.lastModified() < olderThan(if (days <= 1) days else maxOf(days, 30)) }
+    }
+
     /** The launcher is on screen: its posters are in use, so emptying their cache only makes them reload. */
     private fun isLauncherInFront(context: Context): Boolean =
         isScreenOn(context) && com.liquidtv.launcher.AutoPictureMode.screenApp.let { it == null || it == context.packageName }
@@ -753,12 +787,8 @@ object TvGuardianAgent {
     private fun parseAgentPlan(rawText: String): Pair<Set<String>, String> {
         val tagRegex = Regex("\\[AGENT_ACTIONS:\\s*([^\\]]+)\\]", RegexOption.IGNORE_CASE)
         val match = tagRegex.find(rawText)
-        val actions = match?.groupValues?.getOrNull(1)
-            ?.split(",")
-            ?.map { it.trim().uppercase(Locale.US) }
-            ?.filter { it.isNotBlank() && it != "NONE" }
-            ?.toSet()
-            ?: emptySet()
+        // Only what its instructions offer: a web page quoted in the answer can't have Jarvis empty the cache.
+        val actions = TeamRules.plannedActions(match?.groupValues?.getOrNull(1).orEmpty())
         val cleanText = rawText.replace(tagRegex, "").trim()
         return actions to cleanText
     }
@@ -825,14 +855,11 @@ object TvGuardianAgent {
         }
 
         if ("SWEEP_STALE_CACHE" in actions) {
-            val cacheDir = File(context.cacheDir, "posters_v2")
             var swept = 0
             var sweptBytes = 0L
-            val staleDays = staleCacheDays(context, (diag.freeStorageGb * 1024).toLong())
-            val cutoff = System.currentTimeMillis() - staleDays * 24L * 60 * 60_000L
-            cacheDir.listFiles()?.forEach { f ->
+            stalePictures(context, (diag.freeStorageGb * 1024).toLong()).forEach { f ->
                 val size = f.length()
-                if (f.isFile && f.lastModified() < cutoff && f.delete()) {
+                if (f.delete()) {
                     swept++
                     sweptBytes += size
                 }
@@ -878,14 +905,17 @@ object TvGuardianAgent {
         ) executed.add("Screen timeout 30m")
 
         if ("DROP_OWN_CACHES" in actions) {
+            val before = currentAvailMb(context)
             LiveTvRepository.trimMemory()
             if (!isLauncherInFront(context)) artworkLoader.trimForBackground() else artworkLoader.trimToHalf()
             Runtime.getRuntime().gc()
             delay(500)
+            val after = currentAvailMb(context)
+            if (after - before >= MIN_TRIM_GAIN_MB) executed.add("RAM tuned (${before}->${after}MB free)")
         }
         if ("CLEAR_OWN_CACHE" in actions) {
             // Everything LiquidTV can load again, not only what is old.
-            val files = context.cacheDir.walkBottomUp().filter { it.isFile }.toList()
+            val files = ownCacheFiles(context)
             val bytes = files.sumOf { it.length() }
             val n = files.count { it.delete() }
             if (n > 0) executed.add("Cleaned $n old cache files (${bytes / (1024 * 1024)}MB)")
@@ -896,7 +926,7 @@ object TvGuardianAgent {
         }
         if ("RECHECK_INTERNET" in actions && !isInternetValidated(context) && TvSenses.recheckInternet(context)) executed.add("Internet back after a new check")
 
-        if ("PROTECT_VOLUME_SAFE" in actions && diag.musicVolumePct > 92) {
+        if ("PROTECT_VOLUME_SAFE" in actions && isTooLoud(context)) {
             try {
                 val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                 val maxVol = audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
@@ -937,7 +967,6 @@ object TvGuardianAgent {
             }
         }
         return if (intel.isNotBlank()) {
-            DailyPicks.refreshIfNeeded(context, catalog, PrefsManager(context), force = true)
             AgentNotebook.recordDone(context, "Live Trending Shows/Movies searched: ${intel.take(85)}", author = "Jarvis & Friday")
             intel
         } else {

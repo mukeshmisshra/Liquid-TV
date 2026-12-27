@@ -180,6 +180,13 @@ class PictureModePopup(private val context: Context) {
     fun handleKey(event: KeyEvent): Boolean {
         if (root == null) return false
         val down = event.action == KeyEvent.ACTION_DOWN
+        // A mode was chosen and the popup is about to close: another press must not preview the next
+        // mode, which then stayed on instead of the chosen one.
+        if (confirmed) {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK && !down) hide()
+            return event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER || event.keyCode == KeyEvent.KEYCODE_BACK
+        }
         when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_UP -> if (down) moveFocus(-1)
             KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN -> if (down) moveFocus(+1)
@@ -226,6 +233,7 @@ class PictureModePopup(private val context: Context) {
         try {
             Settings.Global.putInt(context.contentResolver, "picture_mode", hw)
         } catch (_: Exception) {
+            confirmed = false
             title?.text = "Could not change picture mode"
             return
         }

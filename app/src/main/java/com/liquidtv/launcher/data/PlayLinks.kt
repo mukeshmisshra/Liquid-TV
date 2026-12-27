@@ -91,20 +91,63 @@ object PlayLinks {
         null
     }
 
+    /** Is this search result the title we mean? Not [strict]: the exact same name will do, whatever the year. */
+    private fun isTheTitle(node: JSONObject, title: String, year: Int, isMovie: Boolean, strict: Boolean): Boolean {
+        if (node.optString("objectType").equals("MOVIE", true) != isMovie) return false
+        val content = node.optJSONObject("content") ?: return false
+        val theirs = content.optString("title")
+        if (!sameTitle(title, theirs)) return false
+        if (!strict) return words(title) == words(theirs)
+        val theirYear = content.optInt("originalReleaseYear", 0)
+        // A series' year here is its first season; ours may be its newest season's.
+        return theirYear == 0 || if (isMovie) kotlin.math.abs(theirYear - year) <= 1 else theirYear <= year + 1
+    }
+
+    /** The first app this launcher knows that streams this title, installed or not, or null. */
+    fun pickPlatform(json: String, title: String, year: Int, isMovie: Boolean): Platform? = try {
+        val edges = JSONObject(json).optJSONObject("data")?.optJSONObject("popularTitles")?.optJSONArray("edges") ?: JSONArray()
+        (0 until edges.length()).mapNotNull { edges.optJSONObject(it)?.optJSONObject("node") }
+            .filter { isTheTitle(it, title, year, isMovie, strict = true) }
+            .firstNotNullOfOrNull { node ->
+                val offers = node.optJSONArray("offers") ?: JSONArray()
+                (0 until offers.length()).mapNotNull { offers.optJSONObject(it) }
+                    .filter { it.optString("monetizationType") in WATCHABLE }
+                    .firstNotNullOfOrNull { PLATFORM_BY_CODE[it.optJSONObject("package")?.optString("shortName")] }
+            }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** [pickPlatform] from JustWatch now; null also when it could not be reached. */
+    fun whereToWatch(title: String, year: Int, isMovie: Boolean): Platform? =
+        ask(title.replace(Regex("""(?i)\s*\bseason\s*\d+"""), "").trim(), OFFERS)?.let { pickPlatform(it, title, year, isMovie) }
+
+    /** The first wide picture of this title in a JustWatch answer: scenes and faces, with no title written on them. */
+    fun pickPicture(json: String, title: String, year: Int, isMovie: Boolean): String? = try {
+        val edges = JSONObject(json).optJSONObject("data")?.optJSONObject("popularTitles")?.optJSONArray("edges") ?: JSONArray()
+        val nodes = (0 until edges.length()).mapNotNull { edges.optJSONObject(it)?.optJSONObject("node") }
+        val node = nodes.firstOrNull { isTheTitle(it, title, year, isMovie, strict = true) }
+            ?: if (isMovie) null else nodes.firstOrNull { isTheTitle(it, title, year, isMovie, strict = false) }
+        node?.optJSONObject("content")?.optJSONArray("backdrops")?.optJSONObject(0)?.optString("backdropUrl")
+            ?.takeIf { it.startsWith("/backdrop/") }?.let { "https://images.justwatch.com$it" }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** [pickPicture] for [item]: "" when JustWatch has none, null when it could not be reached. */
+    fun pictureUrl(item: MediaItem): String? {
+        val json = ask(plainTitle(item), PICTURES) ?: return null
+        return pickPicture(json, item.title, item.year, item.isMovie).orEmpty()
+    }
+
+    private fun plainTitle(item: MediaItem) = item.title.replace(Regex("""(?i)\s*\bseason\s*\d+"""), "").trim()
+
     private fun pickPass(edges: JSONArray, title: String, year: Int, isMovie: Boolean, preferred: Platform,
                          installed: Set<String>, strict: Boolean): String? {
         var result: String? = null
         for (i in 0 until edges.length()) {
             val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
-            if (node.optString("objectType").equals("MOVIE", true) != isMovie) continue
-            val content = node.optJSONObject("content") ?: continue
-            if (!sameTitle(title, content.optString("title"))) continue
-            if (strict) {
-                val theirYear = content.optInt("originalReleaseYear", 0)
-                // A series' year here is its first season; ours may be its newest season's.
-                val yearOk = theirYear == 0 || if (isMovie) kotlin.math.abs(theirYear - year) <= 1 else theirYear <= year + 1
-                if (!yearOk) continue
-            } else if (words(title) != words(content.optString("title"))) continue
+            if (!isTheTitle(node, title, year, isMovie, strict)) continue
             val offers = node.optJSONArray("offers") ?: continue
             val links = (0 until offers.length()).mapNotNull { offers.optJSONObject(it) }
                 .filter { it.optString("monetizationType") in WATCHABLE }
@@ -153,7 +196,7 @@ object PlayLinks {
         cache[k]?.let { (link, at) ->
             if (now - at < (if (link != null) KEEP_MS else MISS_MS)) return@withContext link
         }
-        val json = search(item.title.replace(Regex("""(?i)\s*\bseason\s*\d+"""), "").trim()) ?: return@withContext cache[k]?.first
+        val json = ask(plainTitle(item), OFFERS) ?: return@withContext cache[k]?.first
         val installed = ALLOWED_PACKAGES.filter { isInstalled(context, it) }.toSet()
         val link = pick(json, item.title, item.year, item.isMovie, item.platform, installed)
         cache[k] = link to now
@@ -169,8 +212,7 @@ object PlayLinks {
         false
     }
 
-    private fun search(query: String): String? {
-        val gql = """
+    private val OFFERS = """
             query Q(${'$'}country: Country!, ${'$'}filter: TitleFilter, ${'$'}first: Int!) {
               popularTitles(country: ${'$'}country, filter: ${'$'}filter, first: ${'$'}first) {
                 edges { node { objectType
@@ -181,6 +223,19 @@ object PlayLinks {
               }
             }
         """.trimIndent()
+
+    private val PICTURES = """
+            query P(${'$'}country: Country!, ${'$'}filter: TitleFilter, ${'$'}first: Int!) {
+              popularTitles(country: ${'$'}country, filter: ${'$'}filter, first: ${'$'}first) {
+                edges { node { objectType
+                  content(country: ${'$'}country, language: "en") { title originalReleaseYear backdrops(profile: S640, format: JPG) { backdropUrl } }
+                } }
+              }
+            }
+        """.trimIndent()
+
+    /** JustWatch's answer to a search for [query], or null when it could not be reached. */
+    private fun ask(query: String, gql: String): String? {
         val body = JSONObject().put("query", gql).put("variables", JSONObject()
             .put("country", "IN").put("first", 6).put("filter", JSONObject().put("searchQuery", query)))
             .toString().toByteArray(Charsets.UTF_8)
