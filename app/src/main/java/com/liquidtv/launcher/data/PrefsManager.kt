@@ -12,6 +12,9 @@ enum class DefaultAppRole(val key: String, val displayLabel: String, val fallbac
     FILES("default_app_files", "Default File Manager", "nextapp.fx")
 }
 
+/** The pins in the order [shown] on screen. Pins of apps that are not installed now stay, behind them: nobody sees those. */
+internal fun pinOrder(saved: List<String>, shown: List<String>): List<String> = shown + (saved - shown.toSet())
+
 class PrefsManager(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("liquidtv_prefs", Context.MODE_PRIVATE)
@@ -51,16 +54,8 @@ class PrefsManager(context: Context) {
         return added
     }
 
-    fun movePinnedPackage(pkg: String, delta: Int): Boolean {
-        val list = getPinnedPackages().toMutableList()
-        val idx = list.indexOf(pkg)
-        if (idx < 0) return false
-        val nextIdx = idx + delta
-        if (nextIdx !in list.indices) return false
-        list.removeAt(idx)
-        list.add(nextIdx, pkg)
-        prefs.edit().putString(KEY_PINNED_APPS, list.joinToString(",")).apply()
-        return true
+    fun savePinOrder(shown: List<String>) {
+        prefs.edit().putString(KEY_PINNED_APPS, pinOrder(getPinnedPackages(), shown).joinToString(",")).apply()
     }
 
     fun getWatchlistIds(): List<String> {

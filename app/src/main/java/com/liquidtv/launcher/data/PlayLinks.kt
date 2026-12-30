@@ -250,7 +250,7 @@ object PlayLinks {
                 setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             conn.outputStream.use { it.write(body) }
-            if (conn.responseCode == 200) conn.inputStream.bufferedReader().use { it.readText() } else null
+            if (conn.responseCode == 200) conn.inputStream.use { it.readAtMost()?.toString(Charsets.UTF_8) } else null
         } catch (_: Exception) {
             null
         } finally {

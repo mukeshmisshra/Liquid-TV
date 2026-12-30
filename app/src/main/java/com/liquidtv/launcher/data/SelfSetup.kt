@@ -18,14 +18,12 @@ import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
-import java.io.File
 import java.math.BigInteger
-import java.security.KeyFactory
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
 import java.security.cert.Certificate
-import java.security.cert.CertificateFactory
-import java.security.spec.PKCS8EncodedKeySpec
+import java.security.cert.X509Certificate
 import java.util.Date
 
 /** What the TV's "Pair device with pairing code" dialog shows. */
@@ -67,42 +65,28 @@ object SelfSetupCommands {
     const val WIRELESS_DEBUGGING_OFF = "settings put global adb_wifi_enabled 0"
 }
 
-/** ADB client key kept in LiquidTV's private files, so pairing is needed only once per TV. */
-private class LiquidAdbManager(context: Context) : AbsAdbConnectionManager() {
-    private val dir = File(context.filesDir, "adbkey").apply { mkdirs() }
-    private val keyFile = File(dir, "key.pk8")
-    private val certFile = File(dir, "cert.der")
+internal fun setupCertificate(kp: KeyPair): X509Certificate {
+    val name = X500Name("CN=LiquidTV")
+    val now = System.currentTimeMillis()
+    val holder = JcaX509v3CertificateBuilder(
+        name, BigInteger.valueOf(now), Date(now - 86_400_000L), Date(now + 3650L * 86_400_000L), name, kp.public
+    ).build(JcaContentSignerBuilder("SHA256withRSA").build(kp.private))
+    return JcaX509CertificateConverter().getCertificate(holder)
+}
+
+/**
+ * Pairs with a key made for this one setup and never written down: whoever holds it can run any
+ * command on the TV, and once the permissions are given nothing needs it again.
+ */
+private class LiquidAdbManager : AbsAdbConnectionManager() {
     private val privateKey: PrivateKey
     private val certificate: Certificate
 
     init {
         setApi(Build.VERSION.SDK_INT)
-        var key: PrivateKey? = null
-        var cert: Certificate? = null
-        try {
-            if (keyFile.exists() && certFile.exists()) {
-                key = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(keyFile.readBytes()))
-                cert = CertificateFactory.getInstance("X.509").generateCertificate(certFile.inputStream())
-            }
-        } catch (_: Exception) {
-            key = null
-            cert = null
-        }
-        if (key == null || cert == null) {
-            val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
-            val kp = kpg.generateKeyPair()
-            val name = X500Name("CN=LiquidTV")
-            val now = System.currentTimeMillis()
-            val holder = JcaX509v3CertificateBuilder(
-                name, BigInteger.valueOf(now), Date(now - 86_400_000L), Date(now + 3650L * 86_400_000L), name, kp.public
-            ).build(JcaContentSignerBuilder("SHA256withRSA").build(kp.private))
-            cert = JcaX509CertificateConverter().getCertificate(holder)
-            key = kp.private
-            keyFile.writeBytes(key.encoded)
-            certFile.writeBytes(cert.encoded)
-        }
-        privateKey = key!!
-        certificate = cert!!
+        val kp = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        certificate = setupCertificate(kp)
+        privateKey = kp.private
     }
 
     override fun getPrivateKey(): PrivateKey = privateKey
@@ -200,7 +184,7 @@ object SelfSetup {
 
     private suspend fun pairThenGrant(context: Context, info: PairingInfo) {
         val adb = try {
-            LiquidAdbManager(context)
+            LiquidAdbManager()
         } catch (e: Exception) {
             return set(Step.FAILED, "Could not make a pairing key (${e.javaClass.simpleName}).")
         }

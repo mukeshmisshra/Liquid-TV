@@ -164,6 +164,7 @@ class MainActivity : android.app.Activity() {
     private var lastReturnFocus: View? = null
     private var lastSheetClosedAt = 0L
     private lateinit var dockRow: RecyclerView
+    private lateinit var pinnedHeader: TextView
     /** The channels kept with a long OK, for the star on their cards. */
     private var keptChannels: Set<String> = emptySet()
     /** Live TV opened on My Channels by itself (nobody chose it): if none of them is on air, All is shown. */
@@ -647,6 +648,8 @@ class MainActivity : android.app.Activity() {
         if (lastResumeChecksMs == 0L || nowMs - lastResumeChecksMs >= RESUME_CHECKS_INTERVAL_MS) {
             lastResumeChecksMs = nowMs
             scope.launch(Dispatchers.IO) {
+                // Up to 1.7.7 "Set up this TV" left its key to the TV's command line here.
+                java.io.File(filesDir, "adbkey").deleteRecursively()
                 WifiAutoReconnectManager.enforceAutoJoinSettings(this@MainActivity)
                 AdBlockController.ensureActiveIfPreferred(this@MainActivity, prefs)
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -678,6 +681,7 @@ class MainActivity : android.app.Activity() {
 
     override fun onPause() {
         launcherResumed = false
+        endMove()
         launcherPausedAtMs = System.currentTimeMillis()
         heroRotateHandler.removeCallbacks(heroRotateTick)
         WifiAutoReconnectManager.setLauncherForeground(false)
@@ -1785,7 +1789,7 @@ class MainActivity : android.app.Activity() {
         // 2. Pinned Apps. Plans and "Add / Remove" are the row's last tiles: a "Subscriptions" button
         // used to sit at the far right above the row, so UP from some tiles went there and from
         // others to Play Now.
-        val pinnedHeader = sectionHeader("Pinned Apps")
+        pinnedHeader = sectionHeader("Pinned Apps")
         col.addView(pinnedHeader, sectionHeaderParams(10f))
 
         val dockRv = horizontalRecycler()
@@ -3358,21 +3362,8 @@ class MainActivity : android.app.Activity() {
                 loadApps()
             }
         )
-        if (app.isFavorite) {
-            val pinned = prefs.getPinnedPackages()
-            val idx = pinned.indexOf(app.packageName)
-            if (idx > 0) {
-                actions.add(Triple(R.drawable.ic_line_arrow_left, "Move left") {
-                    prefs.movePinnedPackage(app.packageName, -1)
-                    loadApps()
-                })
-            }
-            if (idx in 0 until pinned.lastIndex) {
-                actions.add(Triple(R.drawable.ic_line_arrow_right, "Move right") {
-                    prefs.movePinnedPackage(app.packageName, +1)
-                    loadApps()
-                })
-            }
+        if (app.isFavorite && currentFocus?.let { isInside(it, dockRow) } == true && allApps.count { it.isFavorite } > 1) {
+            actions.add(Triple(R.drawable.ic_line_move, "Move") { startMove(app) })
         }
         val trackedSvc = SubscriptionTracker.serviceForApp(app.packageName, app.label)
         val hasSavedPlan = SubscriptionTracker.getStatus(prefs, trackedSvc).expiryMs != null
@@ -3400,6 +3391,58 @@ class MainActivity : android.app.Activity() {
             actions = actions.map { (_, label, fn) -> label to fn },
             icons = actions.map { it.first }
         )
+    }
+
+    /** The pinned app being moved with LEFT and RIGHT, until OK or BACK puts it down; null when none is. */
+    private var movingPin: AppEntry? = null
+    /** The dock's tiles in the order shown while one is moved. */
+    private var dockOrder: List<AppEntry> = emptyList()
+    private var lastPinStepAt = 0L
+
+    private fun startMove(app: AppEntry) {
+        movingPin = app
+        dockOrder = dockAdapter.currentList
+        dockAdapter.movingPkg = app.packageName
+        pinnedHeader.text = "Pinned Apps   •   Left or Right to move, OK when done"
+    }
+
+    private fun endMove() {
+        if (movingPin == null) return
+        movingPin = null
+        dockAdapter.movingPkg = null
+        pinnedHeader.text = "Pinned Apps"
+        prefs.savePinOrder(dockOrder.filter { it.isFavorite }.map { it.packageName })
+        loadApps()
+    }
+
+    /** Every key goes here while [app] is moved; false hands it on. */
+    private fun moveKey(app: AppEntry, event: KeyEvent): Boolean {
+        val down = event.action == KeyEvent.ACTION_DOWN
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                // Held down it takes a step every 150 ms: slow enough to stop at the right place.
+                if (!down || (event.repeatCount > 0 && event.eventTime - lastPinStepAt < 150)) return true
+                lastPinStepAt = event.eventTime
+                val from = dockOrder.indexOfFirst { it.packageName == app.packageName }
+                val to = if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) from - 1 else from + 1
+                // Only among the pinned apps: Subscriptions and "Add / Remove" stay last.
+                if (from < 0 || dockOrder.getOrNull(to)?.isFavorite != true) return true
+                dockOrder = dockOrder.toMutableList().apply { add(to, removeAt(from)) }
+                // Two tiles stay in sight before it: the list keeps the tile with focus in its place, which hid
+                // everything it had passed, and it looked like the first one all along.
+                dockAdapter.submitList(dockOrder) {
+                    (dockRow.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset((to - 2).coerceAtLeast(0), 0)
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> Unit
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BACK ->
+                if (down && event.repeatCount == 0) endMove()
+            else -> {
+                if (down) endMove()
+                return false
+            }
+        }
+        return true
     }
 
     private fun confirmUninstallApp(app: AppEntry) {
@@ -4766,6 +4809,7 @@ class MainActivity : android.app.Activity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         installListFocusGuard()
         placeToRestore = null
+        movingPin?.let { if (moveKey(it, event)) return true }
         if (event.action == KeyEvent.ACTION_DOWN && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
             lastMoveKeyAt = android.os.SystemClock.uptimeMillis()
             if ((event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) && gridIsCatchingUp()) return true

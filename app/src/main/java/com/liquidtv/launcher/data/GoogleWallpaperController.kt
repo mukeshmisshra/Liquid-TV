@@ -181,7 +181,7 @@ object GoogleWallpaperController {
                 setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             if (conn.responseCode == 200) {
-                val html = conn.inputStream.bufferedReader().use { it.readText() }
+                val html = conn.inputStream.use { it.readAtMost()?.toString(Charsets.UTF_8) }.orEmpty()
                 val decoded = html
                     .replace("\\\\", "\\")
                     .replace("\\x22", "\"")
@@ -224,7 +224,7 @@ object GoogleWallpaperController {
                 setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             if (conn.responseCode == 200) {
-                conn.inputStream.use { it.readBytes() }
+                conn.inputStream.use { it.readAtMost() }
             } else {
                 null
             }

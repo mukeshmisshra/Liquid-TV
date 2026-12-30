@@ -261,7 +261,7 @@ object LatestRelease {
                 setRequestProperty("User-Agent", "LiquidTV/1.0")
             }
             when (conn.responseCode) {
-                200 -> conn.inputStream.bufferedReader().use { it.readText() }
+                200 -> conn.inputStream.use { it.readAtMost()?.toString(Charsets.UTF_8) }
                 404 -> "{}" // not on TVMaze: remembered as "nothing newer"
                 else -> null
             }

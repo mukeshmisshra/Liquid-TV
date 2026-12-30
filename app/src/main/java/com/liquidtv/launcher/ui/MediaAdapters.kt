@@ -389,6 +389,14 @@ class AppTileAdapter(
     /** The subscription badges the cards show now, to refresh them only when they change. */
     private var shownBadges: List<Pair<String, Int>?> = emptyList()
 
+    /** The app being moved along the row: arrows stand beside its name. */
+    var movingPkg: String? = null
+        set(value) {
+            val touched = setOf(field, value)
+            field = value
+            currentList.forEachIndexed { i, app -> if (app.packageName in touched) notifyItemChanged(i, PAYLOAD_BADGES) }
+        }
+
     private fun badgesNow(list: List<AppEntry> = currentList): List<Pair<String, Int>?> =
         list.map { if (!uninstallMode) SubscriptionTracker.getBadgeForApp(prefs, it) else null }
 
@@ -530,7 +538,7 @@ class AppTileAdapter(
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val app = getItem(position)
         val ctx = holder.card.context
-        holder.label.text = app.label
+        holder.label.text = if (app.packageName == movingPkg) "◀  ${app.label}  ▶" else app.label
         // The name stands beside the tile, not in it: a screen reader found a button without one.
         holder.card.contentDescription = app.label
         val pinned = app.isFavorite && !compactDock && !uninstallMode

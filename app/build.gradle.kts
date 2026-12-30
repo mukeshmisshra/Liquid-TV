@@ -11,8 +11,8 @@ android {
         applicationId = "com.liquidtv.launcher"
         minSdk = 26
         targetSdk = 34
-        versionCode = 16
-        versionName = "1.7.7"
+        versionCode = 17
+        versionName = "1.7.8"
         // TVs are ARM. Leaving out x86 keeps Conscrypt's native library from doubling the APK.
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
@@ -58,5 +58,5 @@ dependencies {
     // Own-TV setup: pair with the TV's Wireless debugging and grant LiquidTV's permissions (Apache-2.0).
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("org.conscrypt:conscrypt-android:2.5.3")
-    implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.87")
 }

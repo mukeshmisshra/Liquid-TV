@@ -47,4 +47,12 @@ class SelfSetupTest {
         assertTrue(cmds.contains("cmd notification allow_listener com.liquidtv.launcher/com.liquidtv.launcher.MediaWatchService"))
         assertEquals("pm grant com.liquidtv.launcher android.permission.WRITE_SECURE_SETTINGS", cmds.first())
     }
+
+    @Test fun theSetupKeyGetsAValidCertificate() {
+        val kp = java.security.KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val cert = setupCertificate(kp)
+        cert.checkValidity()
+        cert.verify(kp.public) // throws when the signature is not its own key's
+        assertEquals(kp.public, cert.publicKey)
+    }
 }

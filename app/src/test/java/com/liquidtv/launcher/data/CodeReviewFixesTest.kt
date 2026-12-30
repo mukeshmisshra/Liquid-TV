@@ -3,6 +3,7 @@ package com.liquidtv.launcher.data
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -10,6 +11,14 @@ import java.nio.file.Files
 
 /** The findings of the full code review that can be checked without a TV. */
 class CodeReviewFixesTest {
+    /** A pin of a removed app stood unseen between two tiles: moving past it looked like a button that did nothing. */
+    @Test
+    fun movedPinsKeepTheShownOrderAndUnseenPinsGoBehind() {
+        val saved = listOf("netflix", "removed.app", "vlc", "livetv")
+        assertEquals(listOf("livetv", "netflix", "vlc", "removed.app"), pinOrder(saved, listOf("livetv", "netflix", "vlc")))
+        assertEquals(listOf("vlc", "netflix"), pinOrder(listOf("netflix", "vlc"), listOf("vlc", "netflix")))
+    }
+
     private val today = 20_000L
     private fun hm(h: Int, m: Int = 0) = h * 60 + m
     private fun tag(s: String, at: Int, asked: String = "") = OwnerRules.parseTag(s, today, at, asked) { null }!!
@@ -88,5 +97,28 @@ class CodeReviewFixesTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun aDownloadThatIsTooBigIsDropped() {
+        val file = ByteArray(40_000) { it.toByte() }
+        assertArrayEquals(file, file.inputStream().readAtMost(40_000))
+        assertNull(file.inputStream().readAtMost(39_999))
+        // A site that never stops sending.
+        val endless = object : java.io.InputStream() {
+            override fun read() = 1
+            override fun read(b: ByteArray, off: Int, len: Int) = len
+        }
+        assertNull(endless.readAtMost())
+    }
+
+    @Test fun onlyARoughPlaceLeavesTheTv() {
+        assertEquals(28.6, coarse(28.613939), 0.0)
+        assertEquals(-33.9, coarse(-33.868820), 0.0)
+        val catalog = CatalogRepository()
+        assertEquals(Triple(28.6, 77.2, "New Delhi"), catalog.placeFromIpAnswer("""{"success":true,"latitude":28.613939,"longitude":77.209021,"city":"New Delhi"}"""))
+        // Blocked or unknown: no place, rather than somebody else's city.
+        assertNull(catalog.placeFromIpAnswer("""{"success":false,"message":"reserved range"}"""))
+        assertNull(catalog.placeFromIpAnswer("""{"success":true,"city":"Delhi"}"""))
+        assertNull(catalog.placeFromIpAnswer("<html>blocked</html>"))
     }
 }

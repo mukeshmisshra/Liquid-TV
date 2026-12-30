@@ -335,7 +335,7 @@ class ArtworkLoader(context: Context) {
                 setRequestProperty("User-Agent", "LiquidTV/1.0 (https://liquidtv.local)")
             }
             val code = conn.responseCode
-            code to (if (code == 200) conn.inputStream.use { it.readBytes() } else null)
+            code to (if (code == 200) conn.inputStream.use { it.readAtMost() } else null)
         } catch (_: Exception) {
             -1 to null
         } finally {

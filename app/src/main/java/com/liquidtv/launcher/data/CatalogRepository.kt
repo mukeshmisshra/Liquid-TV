@@ -902,7 +902,7 @@ class CatalogRepository {
                 setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             conn.outputStream.use { it.write(body) }
-            if (conn.responseCode == 200) conn.inputStream.bufferedReader().use { it.readText() } else null
+            if (conn.responseCode == 200) conn.inputStream.use { it.readAtMost()?.toString(Charsets.UTF_8) } else null
         } catch (_: Exception) {
             null
         } finally {
@@ -1145,7 +1145,7 @@ class CatalogRepository {
                 readTimeout = 5000
                 setRequestProperty("User-Agent", "Mozilla/5.0")
             }
-            if (conn.responseCode == 200) conn.inputStream.bufferedReader().use { it.readText() } else null
+            if (conn.responseCode == 200) conn.inputStream.use { it.readAtMost()?.toString(Charsets.UTF_8) } else null
         } catch (_: Exception) {
             null
         } finally {
@@ -2278,39 +2278,32 @@ class CatalogRepository {
         }
     }
 
+    /** The city of a TV that has no location of its own. Not known here: a build for one's own TV can name it. */
+    private val HOME_CITY: Triple<Double, Double, String>? = null
+
     private fun resolveDeviceLocationWithFallback(context: Context): Triple<Double, Double, String>? {
         val now = System.currentTimeMillis()
         cachedDeviceGeo?.takeIf { now - cachedGeoAtMs < 30 * 60_000L }?.let { return it }
 
-        val deviceLoc = extractDeviceLatLon(context)
-        var lat = deviceLoc?.first
-        var lon = deviceLoc?.second
-        var place = deviceLoc?.third.orEmpty()
-        // The user's home city (set on request). Used before IP lookup, which is blocked by the
-        // ad-block DNS and on a mobile hotspot points to the carrier's city anyway.
-        if (lat == null || lon == null) {
-            val home = context.getSharedPreferences("liquidtv_home_city", Context.MODE_PRIVATE)
-            lat = home.getFloat("lat", 26.1542f).toDouble()
-            lon = home.getFloat("lon", 85.8918f).toDouble()
-            if (place.isBlank()) place = home.getString("name", "Darbhanga").orEmpty()
+        // The internet address comes last: the ad-block DNS blocks that lookup, and on a mobile hotspot
+        // it points to the carrier's city.
+        val here = extractDeviceLatLon(context) ?: HOME_CITY
+        val resolved = if (here != null && here.third.isNotBlank()) here else {
+            val byAddress = fetchUrl("https://ipwho.is/")?.let(::placeFromIpAnswer)
+            here?.copy(third = byAddress?.third.orEmpty()) ?: byAddress ?: return null
         }
-
-        if (place.isBlank()) {
-            try {
-                val ipRaw = fetchUrl("https://ipwho.is/")
-                if (!ipRaw.isNullOrBlank()) {
-                    val ipObj = JSONObject(ipRaw)
-                    if (ipObj.optBoolean("success", true)) {
-                        place = ipObj.optString("city").ifBlank { ipObj.optString("region") }
-                    }
-                }
-            } catch (_: Exception) {
-            }
-        }
-        val resolved = Triple(lat, lon, place)
         cachedDeviceGeo = resolved
         cachedGeoAtMs = now
         return resolved
+    }
+
+    /** Roughly where ipwho.is says this internet address is, or null when it doesn't know. */
+    internal fun placeFromIpAnswer(raw: String): Triple<Double, Double, String>? = try {
+        val o = JSONObject(raw)
+        if (!o.optBoolean("success", true)) null
+        else Triple(coarse(o.getDouble("latitude")), coarse(o.getDouble("longitude")), o.optString("city").ifBlank { o.optString("region") })
+    } catch (_: org.json.JSONException) {
+        null
     }
 
     private fun extractDeviceLatLon(context: Context): Triple<Double, Double, String>? {
@@ -2336,7 +2329,7 @@ class CatalogRepository {
             } catch (_: Exception) {
                 ""
             }
-            Triple(best.latitude, best.longitude, city)
+            Triple(coarse(best.latitude), coarse(best.longitude), city)
         } catch (_: Exception) {
             null
         }

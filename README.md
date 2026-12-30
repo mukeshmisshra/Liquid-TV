@@ -81,6 +81,21 @@ Then restart LiquidTV (press HOME). With `WRITE_SECURE_SETTINGS` it keeps the re
 (free key from [Google AI Studio](https://aistudio.google.com/apikey)). No key ships with the app;
 yours is stored encrypted on the TV (Android Keystore).
 
+## What leaves the TV
+
+LiquidTV has no server of its own and collects nothing. It does ask other services, and they see what they are asked:
+
+- **Google Gemini**, only with your key: your questions and the last few answers, your city, the names of your apps, your
+  subscriptions, watchlist and viewing taste, the facts you let it remember, and Jarvis & Friday's notes on how the TV is doing.
+  With a free key, Google may use this to improve its products and
+  [people may read it](https://ai.google.dev/gemini-api/terms), so tell it nothing private.
+- **Voice**: the TV's own speech service (usually Google's) turns speech into text.
+- **Weather**: Open-Meteo gets the TV's location rounded to about 10 km. Without a location, ipwho.is or wttr.in go by your
+  internet address.
+- **Shows, pictures and answers**: JustWatch, TVMaze, iTunes, Wikipedia, YouTube, Google News, DuckDuckGo and Brave get the
+  titles or questions that are looked up; channel logos come from the channels' own sites.
+- **Ad blocking**, when it is on: ControlD or AdGuard sees the names of the sites the whole TV opens.
+
 ## Jarvis & Friday: rules and stuck apps
 
 - **Your rules:** press the mic and say what you want in Hindi or Hinglish (with a Gemini key other wordings

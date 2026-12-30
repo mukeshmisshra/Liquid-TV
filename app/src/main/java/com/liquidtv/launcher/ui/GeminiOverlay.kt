@@ -698,7 +698,11 @@ class GeminiOverlay(
         if (apiKeyMode && typed.length > 12) return saveApiKey(typed)
         apiKeyMode = !apiKeyMode
         if (apiKeyMode) {
-            statusLabel.text = "Gemini API key (optional)"
+            // Still listening, it wrote "Heard nothing" over the text below, or took talk in the room for a question.
+            closeMic()
+            orbView.setOrbState(GeminiSparkleView.State.STANDBY)
+            // Said where the key goes in, so nobody finds out afterwards: https://ai.google.dev/gemini-api/terms
+            statusLabel.text = "Optional. Your questions, city, app list, watchlist and what Gemini remembers go to Google.\nWith a free key, people at Google may read them."
             val hasKey = prefs.getGeminiApiKey().isNotBlank()
             transcriptLabel.text = if (hasKey) "API Key saved. Paste a new key or submit 'clear' to remove:" else "Paste your Gemini AI Studio API key and press Ask (optional):"
             queryInput.hint = "AIza... or AQ..."

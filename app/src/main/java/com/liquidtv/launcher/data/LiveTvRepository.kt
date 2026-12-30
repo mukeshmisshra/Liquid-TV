@@ -506,7 +506,7 @@ object LiveTvRepository {
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "LiquidTV/1.1 (Android TV launcher)")
             }
-            if (conn.responseCode == 200) conn.inputStream.use { it.readBytes() } else null
+            if (conn.responseCode == 200) conn.inputStream.use { it.readAtMost() } else null
         } catch (_: Exception) {
             null
         } finally {
