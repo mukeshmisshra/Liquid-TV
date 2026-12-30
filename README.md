@@ -23,6 +23,17 @@ A home-screen launcher for Android TV / Google TV (Android 8+, built and tested 
 
 That gives the launcher, content rows, Play, apps and the assistant.
 
+## Updates
+
+From 1.7.7 on, LiquidTV looks for a newer release on this page while its home screen is open. When there is one, it says
+so for a moment and keeps a dot on **Status**; **Status → Update LiquidTV** downloads it, and Android asks before it installs.
+Older versions have to be updated by hand once, as in *Install*.
+
+Only files signed with the developer's key are accepted: LiquidTV checks the key before it opens the installer, and Android checks
+it again. To check a file yourself, `apksigner verify --print-certs LiquidTV-<version>.apk` has to show this SHA-256:
+
+`932505869c7bf6588ab177546446f476768f6938874c0ec34522b895ac2f7f5f`
+
 ## Full setup (same as the developer's TV)
 
 Ad blocking, the remote's ☰ picture popup, Jarvis & Friday's fixes and "what's playing" need a few

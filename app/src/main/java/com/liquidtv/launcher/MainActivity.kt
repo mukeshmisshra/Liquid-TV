@@ -33,6 +33,7 @@ import com.liquidtv.launcher.data.AdBlockController
 import com.liquidtv.launcher.data.DailyReport
 import com.liquidtv.launcher.data.AdBlockProfile
 import com.liquidtv.launcher.data.AdBlockTestResult
+import com.liquidtv.launcher.data.AppUpdate
 import com.liquidtv.launcher.data.AgentBrain
 import com.liquidtv.launcher.data.AgentNotebook
 import com.liquidtv.launcher.data.AppCategory
@@ -154,6 +155,7 @@ class MainActivity : android.app.Activity() {
     private lateinit var cinemaBtn: TextView
     private lateinit var adBlockPill: TextView
     private lateinit var statusChip: TextView
+    private var updateJob: kotlinx.coroutines.Job? = null
     private var lastCatalogDayKey: String = ""
     private var lastAdBlockResult: AdBlockTestResult? = null
     private lateinit var geminiMiniOrb: GeminiSparkleView
@@ -588,6 +590,26 @@ class MainActivity : android.app.Activity() {
         Toast.makeText(this, "Jarvis & Friday: ${text.lineSequence().take(2).joinToString(" ")}", Toast.LENGTH_LONG).show()
     }
 
+    /** A new LiquidTV on GitHub: said once for a moment; then a dot on Status until it is installed. */
+    private fun lookForUpdate() {
+        scope.launch {
+            if (!AppUpdate.look(this@MainActivity)) return@launch
+            refreshStatusChip()
+            Toast.makeText(this@MainActivity, "LiquidTV ${AppUpdate.waiting} is here. Open Status to update.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun installUpdate() {
+        if (updateJob?.isActive == true) return
+        Toast.makeText(this, "Downloading LiquidTV ${AppUpdate.waiting}…", Toast.LENGTH_SHORT).show()
+        updateJob = scope.launch {
+            val file = AppUpdate.fetch(this@MainActivity)
+            if (file == null) Toast.makeText(this@MainActivity, "The update did not work. Please try again.", Toast.LENGTH_LONG).show()
+            // Not over a show started meanwhile: the file is kept for the next press.
+            else if (launcherResumed) startActivity(AppUpdate.installer(this@MainActivity, file))
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         launcherResumed = true
@@ -598,6 +620,7 @@ class MainActivity : android.app.Activity() {
             startActivity(Intent(this, SetupActivity::class.java))
         }
         showNewDailyReport()
+        lookForUpdate()
         scope.launch {
             val w = catalog.fetchShortWeather(this@MainActivity)
             if (w != null) greetingText?.text = "${greetingLine()}   •   $w"
@@ -1237,15 +1260,16 @@ class MainActivity : android.app.Activity() {
         return bar
     }
 
-    /** The Status chip's sheet: AdBlock, motion, Theme and notes (Inputs and RAM Boost have their own buttons). */
-    private fun showStatusSheet(focusRow: Int = 0) {
+    /** The Status chip's sheet: a waiting update, AdBlock, motion, Theme and notes (Inputs and RAM Boost have their own buttons). */
+    private fun showStatusSheet(focusRow: Int? = null) {
         // A sheet opened from here comes back here, on the same row, with BACK.
         fun child(row: Int, show: () -> Unit) {
             show()
             sheetBack = { showStatusSheet(row) }
         }
         val blocked = lastAdBlockResult?.let { "  (${it.blockedCount} of ${it.totalTested})" } ?: ""
-        val rows = listOf(
+        val update = listOfNotNull(AppUpdate.waiting?.let { Triple(R.drawable.ic_line_input, "Update LiquidTV to $it   ›   ●") { installUpdate() } })
+        val rows = update + listOf(
             Triple(R.drawable.ic_line_tune, "Picture & sound modes   ›") {
                 if (!RemoteButtonService.showPictureModePopup(onBack = { showStatusSheet(0) })) showGlassActionSheet(
                     heading = "Picture modes need Accessibility ON",
@@ -1266,7 +1290,7 @@ class MainActivity : android.app.Activity() {
             heading = "TV Status",
             accent = LiquidTheme.FOCUS_PRIMARY,
             returnFocus = statusChip,
-            initialFocusIdx = focusRow,
+            initialFocusIdx = focusRow?.plus(update.size) ?: 0,
             actions = rows.map { (_, label, fn) -> label to fn },
             icons = rows.map { it.first }
         )
@@ -1427,7 +1451,7 @@ class MainActivity : android.app.Activity() {
 
     /**
      * Status chip: shield, or a warning when ad blocking is off, plus a small dot when something
-     * needs attention (ad blocking off, or memory low).
+     * needs attention (ad blocking off, an update of LiquidTV, or memory low).
      */
     private fun refreshStatusChip() {
         if (!::statusChip.isInitialized) return
@@ -1435,21 +1459,18 @@ class MainActivity : android.app.Activity() {
         val lowRam = appRepo.isMemoryLow()
         setLineIcon(statusChip, if (adOff) R.drawable.ic_line_warning else R.drawable.ic_line_shield)
         val start = statusChip.compoundDrawablesRelative[0]
-        val dot = if (adOff || lowRam) {
+        val update = AppUpdate.waiting != null
+        val dot = if (adOff || update || lowRam) {
             GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (adOff) LiquidTheme.ACCENT_ROSE else LiquidTheme.ACCENT_GOLD)
+                setColor(if (adOff) LiquidTheme.ACCENT_ROSE else if (update) LiquidTheme.ACCENT_CYAN else LiquidTheme.ACCENT_GOLD)
                 val d = LiquidTheme.dp(this@MainActivity, 8f)
                 setBounds(0, 0, d, d)
             }
         } else null
         statusChip.setCompoundDrawablesRelative(start, null, dot, null)
-        statusChip.contentDescription = when {
-            adOff && lowRam -> "Status: ad blocking off, memory low"
-            adOff -> "Status: ad blocking off"
-            lowRam -> "Status: memory low"
-            else -> "Status"
-        }
+        val notes = listOfNotNull("ad blocking off".takeIf { adOff }, "update ready".takeIf { update }, "memory low".takeIf { lowRam })
+        statusChip.contentDescription = if (notes.isEmpty()) "Status" else "Status: ${notes.joinToString()}"
     }
 
     private fun marginEndParams(dp: Float): LinearLayout.LayoutParams {

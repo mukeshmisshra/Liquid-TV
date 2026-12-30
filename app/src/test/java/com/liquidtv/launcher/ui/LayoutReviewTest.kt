@@ -71,8 +71,9 @@ class LayoutReviewTest {
     }
 
     @Test fun `the TV's own tuner is not called like the Live TV tab`() {
-        assertEquals("TV Tuner", AppRepository.shownName("Live TV"))
-        assertEquals("Netflix", AppRepository.shownName("Netflix"))
+        assertEquals("TV Tuner", AppRepository.shownName("com.mediatek.wwtv.tvcenter", "Live TV"))
+        assertEquals("Live TV", AppRepository.shownName("app.livetv.home", "Live TV"))
+        assertEquals("Netflix", AppRepository.shownName("com.netflix.ninja", "Netflix"))
     }
 
     private fun answer(vararg nodes: String) = """{"data":{"popularTitles":{"edges":[${nodes.joinToString(",") { """{"node":$it}""" }}]}}}"""
