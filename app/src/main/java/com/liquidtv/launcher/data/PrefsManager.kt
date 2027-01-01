@@ -189,7 +189,8 @@ class PrefsManager(context: Context) {
         prefs.edit().putString(KEY_GEMINI_RECENT, next.joinToString("||")).apply()
     }
 
-    fun isAdBlockEnabled(): Boolean = prefs.getBoolean(KEY_ADBLOCK_ENABLED, true)
+    /** Ad blocking on or off, as picked in LiquidTV; null while nobody has picked. */
+    fun adBlockChoice(): Boolean? = if (prefs.contains(KEY_ADBLOCK_ENABLED)) prefs.getBoolean(KEY_ADBLOCK_ENABLED, false) else null
 
     fun setAdBlockEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_ADBLOCK_ENABLED, enabled).apply()

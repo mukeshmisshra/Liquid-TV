@@ -650,6 +650,7 @@ class MainActivity : android.app.Activity() {
             scope.launch(Dispatchers.IO) {
                 // Up to 1.7.7 "Set up this TV" left its key to the TV's command line here.
                 java.io.File(filesDir, "adbkey").deleteRecursively()
+                com.liquidtv.launcher.data.SystemUpdates.giveBackOnce(this@MainActivity)
                 WifiAutoReconnectManager.enforceAutoJoinSettings(this@MainActivity)
                 AdBlockController.ensureActiveIfPreferred(this@MainActivity, prefs)
                 kotlinx.coroutines.withContext(Dispatchers.Main) {

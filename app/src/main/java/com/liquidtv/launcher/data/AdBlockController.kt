@@ -112,11 +112,24 @@ object AdBlockController {
         }
     }
 
+    /**
+     * Whether ad blocking is to be kept on. It sends the name of every site the TV opens to the resolver, so it is
+     * never switched on unasked. [choice] is what was picked in LiquidTV. Without one, a preset that is on already
+     * counts as picked: up to 1.7.8 LiquidTV switched it on by itself.
+     */
+    fun isWanted(choice: Boolean?, mode: String?, host: String?): Boolean =
+        choice ?: (mode == "hostname" && AdBlockProfile.fromHostname(host) !in setOf(AdBlockProfile.OFF, AdBlockProfile.CUSTOM))
+
     fun ensureActiveIfPreferred(context: Context, prefs: PrefsManager) {
-        hardenPrivacyFlags(context)
-        if (!prefs.isAdBlockEnabled()) return
         val currentMode = Settings.Global.getString(context.contentResolver, "private_dns_mode")
         val currentHost = Settings.Global.getString(context.contentResolver, "private_dns_specifier")
+        val choice = prefs.adBlockChoice()
+        if (!isWanted(choice, currentMode, currentHost)) return
+        if (choice == null) {
+            prefs.setAdBlockHostname(AdBlockProfile.fromHostname(currentHost).hostname)
+            prefs.setAdBlockEnabled(true)
+        }
+        hardenPrivacyFlags(context)
         val targetHost = prefs.getAdBlockHostname()
         if (currentMode != "hostname" || currentHost.isNullOrBlank()) {
             try {

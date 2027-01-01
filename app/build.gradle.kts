@@ -11,8 +11,8 @@ android {
         applicationId = "com.liquidtv.launcher"
         minSdk = 26
         targetSdk = 34
-        versionCode = 17
-        versionName = "1.7.8"
+        versionCode = 18
+        versionName = "1.7.9"
         // TVs are ARM. Leaving out x86 keeps Conscrypt's native library from doubling the APK.
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
@@ -20,6 +20,15 @@ android {
     packaging {
         // BouncyCastle is only used to make one X.509 certificate; its post-quantum tables are dead weight.
         resources.excludes += listOf("org/bouncycastle/pqc/**", "org/bouncycastle/x509/**")
+    }
+
+    // Where the developer's key lies and its password are only told for a release; any other build gets the debug key.
+    val releaseKey = System.getenv("LIQUIDTV_KEYSTORE")
+    if (releaseKey != null) signingConfigs.create("release") {
+        storeFile = file(releaseKey)
+        storePassword = System.getenv("LIQUIDTV_KEY_PASSWORD")
+        keyAlias = "androiddebugkey"
+        keyPassword = storePassword
     }
 
     buildTypes {
@@ -30,7 +39,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKey != null) "release" else "debug")
         }
         debug {
             isMinifyEnabled = false

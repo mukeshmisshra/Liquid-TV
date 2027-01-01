@@ -828,12 +828,6 @@ object TvGuardianAgent {
         executed: MutableList<String>
     ) {
         val cr = context.contentResolver
-        // Keep A/B automatic Android TV OS OTA updates permanently disabled across Wi-Fi and mobile data
-        try {
-            Settings.Global.putInt(cr, "ota_disable_automatic_update", 1)
-        } catch (_: Exception) {
-        }
-
         if ("ENABLE_ADBLOCK" in actions) {
             val before = AdBlockController.currentProfile(context)
             AdBlockController.ensureActiveIfPreferred(context, prefs)

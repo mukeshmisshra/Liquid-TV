@@ -74,7 +74,7 @@ adb shell cmd notification allow_listener com.liquidtv.launcher/com.liquidtv.lau
 Then restart LiquidTV (press HOME). With `WRITE_SECURE_SETTINGS` it keeps the remote helper and the
 "what's playing" listener switched on by itself after updates and reboots.
 
-**Ad blocking:** open **Status → Ad blocking** in LiquidTV and pick *Standard* (HaGeZi Pro++, recommended),
+**Ad blocking** is off until you choose it: open **Status → Ad blocking** in LiquidTV and pick *Standard* (HaGeZi Pro++, recommended),
 *Strict* (HaGeZi Ultimate) or *AdGuard*.
 
 **Gemini assistant:** open Gemini on the top bar and add your own key with the 🔑 Key button
@@ -109,6 +109,8 @@ LiquidTV has no server of its own and collects nothing. It does ask other servic
 ## Notes
 
 - Picture/sound modes and the Inputs panel use TV-maker settings; on other TV brands some of these may do nothing.
+- LiquidTV leaves the TV's own system updates alone. Up to 1.7.8 it switched them off once it had full control; updating to
+  1.7.9 switches them on again, once. To keep them off, use **Developer options → Automatic system updates**.
 - Signed with a development (debug) certificate. Updating keeps your settings; a reinstall resets them.
 - `tools/tvpicture` is an optional computer-side tool to read and tune the picture over ADB (see its README).
 
